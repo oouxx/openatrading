@@ -16,6 +16,7 @@ export function StockSearchBox({
   ariaLabel = "搜索股票代码或名称",
   className,
   excludeIndexes = false,
+  autoFocus = false,
   onPick,
 }: {
   placeholder?: string
@@ -24,6 +25,8 @@ export function StockSearchBox({
   className?: string
   /** 只列可交易标的：五档 / 下单格的换股票框用（指数不能交易，列出来只会白点一下）。 */
   excludeIndexes?: boolean
+  /** 弹层里打开时直接聚焦输入框，不用再点一下。 */
+  autoFocus?: boolean
   onPick: (code: string, name: string) => void
 }) {
   const [query, setQuery] = useState("")
@@ -94,6 +97,7 @@ export function StockSearchBox({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         aria-label={ariaLabel}
+        autoFocus={autoFocus}
         className="bg-canvas border-hairline focus-visible:border-brand/60 text-caption h-7 w-full rounded-md pl-7"
         onFocus={() => {
           if (query.trim() && results.length > 0) setOpen(true)
