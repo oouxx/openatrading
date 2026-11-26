@@ -57,7 +57,8 @@ function OrderField({
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-baseline justify-between gap-2">
-        <label htmlFor={id} className="text-secondary text-caption">
+        {/* 窄格里 label 会被内联提示挤到逐字换行（"股/数"），它比提示重要，不许折 */}
+        <label htmlFor={id} className="text-secondary text-caption shrink-0 whitespace-nowrap">
           {label}
         </label>
         {hint}
@@ -179,8 +180,9 @@ export function BuyTicketForm({
   const quoteSymbol = extractStockCode(symbol) ?? ""
   const { data: quote, isLoading: quoteLoading } = useRealtimeQuote(quoteSymbol)
   const livePx = typeof quote?.last_px === "number" && quote.last_px > 0 ? quote.last_px : null
+  // 交易状态不是 TRADE 时不拿现价预填：可能是停牌，也可能只是收盘了——上游
+  // 分不出来，所以只保守地"不自动带入"，不据此给用户下任何结论。
   const suspended = !!quote?.trade_status && quote.trade_status !== "TRADE"
-  // 停牌时现价不能作为成交参考，强制用户手填
   const autoPx = suspended ? null : livePx
   const price = priceOverride ?? (autoPx === null ? "" : autoPx.toFixed(2))
   // 代码填了、行情也拉完了，却还是拿不到现价：只能手动填，得说清楚
@@ -298,12 +300,18 @@ export function BuyTicketForm({
     attempted && !priceOk
       ? quoteLoading
         ? "现价获取中，请稍候或手动输入价格"
-        : suspended
-          ? "停牌中不自动带入现价，请手动填写"
-          : "请填写买入价格"
+        : "请填写买入价格"
       : null
 
   const quickShares = buyShareOptions(maxShares)
+  // 能买几手要先有价格才算得出来。价格没填/不可用时 `maxShares` 是 0，
+  // 此时报「可用资金不足一手」是错的——资金是够的，只是还没有价格可算。
+  const sharesHint =
+    cash === null || !priceOk ? undefined : maxShares < BOARD_LOT ? (
+      <span className="text-warning text-caption">可用资金不足一手</span>
+    ) : (
+      <span className="text-tertiary text-caption">最多 {maxShares} 股</span>
+    )
 
   const handleSubmit = async () => {
     setAttempted(true)
@@ -329,7 +337,7 @@ export function BuyTicketForm({
 
   return (
     <form
-      className="flex min-w-0 flex-col gap-3"
+      className="@container flex min-w-0 flex-col gap-3"
       onSubmit={(e) => {
         e.preventDefault()
         void handleSubmit()
@@ -407,19 +415,8 @@ export function BuyTicketForm({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3">
-        <OrderField
-          label="股数"
-          id="buy-shares"
-          hint={
-            cash !== null && maxShares < BOARD_LOT ? (
-              <span className="text-warning text-caption">可用资金不足一手</span>
-            ) : maxShares >= BOARD_LOT ? (
-              <span className="text-tertiary text-caption">最多 {maxShares} 股</span>
-            ) : undefined
-          }
-          error={sharesError}
-        >
+      <div className="grid gap-3 @[22rem]:grid-cols-2">
+        <OrderField label="股数" id="buy-shares" hint={sharesHint} error={sharesError}>
           <Input
             id="buy-shares"
             ref={sharesRef}
@@ -437,9 +434,7 @@ export function BuyTicketForm({
           hint={
             /* 现价由五档面板实时给出；这里只在用户手动改过价格时给一个
                回到现价的动作，避免同一个数字在一屏里出现两次 */
-            suspended ? (
-              <span className="text-warning text-caption">停牌，需手填价格</span>
-            ) : livePx !== null && priceOverride !== null ? (
+            livePx !== null && priceOverride !== null ? (
               <Button
                 type="button"
                 variant="link"
@@ -580,7 +575,7 @@ export function SellTicketForm({
 
   return (
     <form
-      className="flex min-w-0 flex-col gap-3"
+      className="@container flex min-w-0 flex-col gap-3"
       onSubmit={(e) => {
         e.preventDefault()
         void handleSubmit()
@@ -605,7 +600,7 @@ export function SellTicketForm({
         </p>
       )}
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid gap-3 @[22rem]:grid-cols-2">
         <OrderField
           label="股数"
           id="sell-shares"
