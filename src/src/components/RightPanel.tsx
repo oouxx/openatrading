@@ -297,7 +297,7 @@ export default function RightPanel({
                 role="dialog"
                 aria-modal="true"
                 aria-label={marketViewLabel(popoutView)}
-                className="bg-surface border-hairline shadow-modal flex h-[min(600px,90vh)] w-[min(896px,90vw)] flex-col rounded-lg border"
+                className="bg-surface border-hairline shadow-modal flex h-[min(600px,90vh)] w-[min(896px,90vw)] flex-col rounded-lg border [will-change:transform]"
                 drag
                 dragMomentum={false}
                 dragListener={false}

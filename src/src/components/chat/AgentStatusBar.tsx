@@ -89,10 +89,11 @@ export default function AgentStatusBar({ phase, errorMessage }: AgentStatusBarPr
       {/* Animated progress bar (during active phases) */}
       {(phase === "starting" || phase === "processing") && (
         <div className="bg-hairline h-[2px] flex-1 overflow-hidden rounded-full">
+          {/* 宽度固定、只动 transform：动 width 会让这条状态栏（及其所在的消息流）
+              每帧重排，同屏过渡跟着掉帧。 */}
           <div
-            className={`h-full rounded-full ${vis.barColor} transition-[width,background-color] duration-1000`}
+            className={`h-full w-1/2 origin-left rounded-full transition-[background-color] duration-300 [will-change:transform] ${vis.barColor}`}
             style={{
-              width: phase === "processing" ? "60%" : "20%",
               animation:
                 phase === "processing"
                   ? "agent-progress 2s ease-in-out infinite"

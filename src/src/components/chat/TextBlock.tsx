@@ -1,4 +1,5 @@
 import {
+  memo,
   useState,
   useCallback,
   useEffect,
@@ -174,6 +175,12 @@ const getMdComponents = (isStreaming: boolean): Components => ({
   ),
 })
 
+// 两套组件表在模块级固化：`getMdComponents()` 每次渲染调用都会造出一批新的组件
+// 引用，React 会把每个代码块/表格当成新类型卸载重挂，流式时每个 delta 都白重挂一次。
+const MD_COMPONENTS = getMdComponents(false)
+const MD_COMPONENTS_STREAMING = getMdComponents(true)
+const MD_REMARK_PLUGINS = [remarkGfm]
+
 // ── Streaming Indicator ────────────────────────────────
 // A subtle pulsing cursor shown at the end of streaming text (Claude-style).
 
@@ -215,7 +222,7 @@ interface TextBlockProps {
   isStreaming?: boolean
 }
 
-export default function TextBlock({ content, isStreaming }: TextBlockProps) {
+export default memo(function TextBlock({ content, isStreaming }: TextBlockProps) {
   const [highlightPlugin, setHighlightPlugin] = useState<HighlightPlugin | null>(null)
 
   // Highlighting pulls in highlight.js/lowlight (~200 kB). Defer that chunk
@@ -252,13 +259,13 @@ export default function TextBlock({ content, isStreaming }: TextBlockProps) {
   return (
     <div className="markdown-prose">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={MD_REMARK_PLUGINS}
         rehypePlugins={rehypePlugins}
-        components={getMdComponents(isStreaming)}
+        components={isStreaming ? MD_COMPONENTS_STREAMING : MD_COMPONENTS}
       >
         {content}
       </ReactMarkdown>
       {isStreaming && <StreamingIndicator />}
     </div>
   )
-}
+})

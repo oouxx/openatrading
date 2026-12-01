@@ -201,6 +201,52 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     })
   }, [])
 
+  // ── Streaming 更新合帧 ─────────────────────────────────────────────────
+  //
+  // 一次流式回复每秒会推来几十个事件。原来每个事件都 setState 一次，整条消息
+  // 列表（包括每个历史 Markdown 块的重新解析）跟着重渲染，同时进行的过渡
+  // （侧栏展开、弹窗、面板拖拽）只能跟它抢主线程。reducer 仍然逐事件执行，
+  // 只把「通知 React」这一步合并成每帧一次。
+  const flushRafRef = useRef<number | null>(null)
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const flushScrollRef = useRef(false)
+  // 交给 rAF/定时器调用的稳定入口，避免把每次渲染的新闭包塞进调度器。
+  const flushTurnsRef = useRef<() => void>(() => {})
+
+  const cancelScheduledFlush = useCallback(() => {
+    if (flushRafRef.current !== null) {
+      cancelAnimationFrame(flushRafRef.current)
+      flushRafRef.current = null
+    }
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current)
+      flushTimerRef.current = null
+    }
+  }, [])
+
+  const flushTurns = useCallback(() => {
+    cancelScheduledFlush()
+    setThreadTurns(new Map(threadTurnsRef.current))
+    if (flushScrollRef.current) {
+      flushScrollRef.current = false
+      scrollDown()
+    }
+  }, [cancelScheduledFlush, scrollDown])
+  // 调度器里只持有这个 ref：每次渲染的新闭包不进入已排队的帧。
+  useEffect(() => {
+    flushTurnsRef.current = flushTurns
+  }, [flushTurns])
+
+  const scheduleTurnsFlush = useCallback((scroll: boolean) => {
+    if (scroll) flushScrollRef.current = true
+    if (flushRafRef.current !== null || flushTimerRef.current !== null) return
+    flushRafRef.current = requestAnimationFrame(() => flushTurnsRef.current())
+    // 窗口隐藏/最小化时 rAF 会被挂起：定时器兜底，后台会话状态不会停更。
+    flushTimerRef.current = setTimeout(() => flushTurnsRef.current(), 120)
+  }, [])
+
+  useEffect(() => cancelScheduledFlush, [cancelScheduledFlush])
+
   /** Unconditionally scroll to bottom — used after loading session history
    *  (switching sessions, page refresh) where content is replaced and the
    *  user's previous scroll position is no longer meaningful. */
@@ -243,12 +289,9 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       (sessionId: string, turns: TranscriptTurn[]) => {
         if (isTauri) return
         threadTurnsRef.current.set(sessionId, turns)
-        setThreadTurns(new Map(threadTurnsRef.current))
-        if (sessionId === activeThreadId) {
-          scrollDown()
-        }
+        scheduleTurnsFlush(sessionId === activeThreadId)
       },
-      [activeThreadId, scrollDown]
+      [activeThreadId, scheduleTurnsFlush]
     ),
     onTerminal: useCallback(
       (sessionId: string) => {
@@ -327,9 +370,10 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
           const currentTurns = threadTurnsRef.current.get(threadId) ?? []
           const { turns: newTurns, terminal } = applyEvent(currentTurns, event)
           threadTurnsRef.current.set(threadId, newTurns)
-          setThreadTurns(new Map(threadTurnsRef.current))
-          scrollDown()
+          scheduleTurnsFlush(true)
           if (terminal) {
+            // 收尾要立刻落地：停止按钮与状态条不该再多等一帧。
+            flushTurnsRef.current()
             setSessionStreaming(threadId, false)
             onReload?.()
           }
@@ -346,7 +390,23 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       }
       return transport
     },
-    [scrollDown, setSessionStreaming, onReload]
+    [scheduleTurnsFlush, setSessionStreaming, onReload]
+  )
+
+  // 权限响应回调用稳定引用：它逐个传到渲染单元里，每次渲染都新建箭头函数会让
+  // `TurnRenderer` 的 memo 全部失效，整段历史 Markdown 又得重新解析一遍。
+  const respondToPermissionActive = useCallback(
+    (id: string, approved: boolean): Promise<void> => {
+      if (!activeThreadId) return Promise.resolve()
+      if (isTauri) {
+        return (
+          transportsRef.current.get(activeThreadId)?.respondToPermission(id, approved) ??
+          Promise.resolve()
+        )
+      }
+      return wsAgent.respondToPermission(activeThreadId, id, approved)
+    },
+    [activeThreadId, wsAgent]
   )
 
   // ── Send ──────────────────────────────────────────────────────────────
@@ -1178,15 +1238,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
                             sessionId={activeThreadId}
                             blocks={blocks}
                             isStreaming={isLast && isStreamingActive}
-                            respondToPermission={
-                              isTauri
-                                ? (id: string, approved: boolean) =>
-                                    transportsRef.current
-                                      .get(activeThreadId ?? "")
-                                      ?.respondToPermission(id, approved)
-                                : (id: string, approved: boolean) =>
-                                    wsAgent.respondToPermission(activeThreadId ?? "", id, approved)
-                            }
+                            respondToPermission={respondToPermissionActive}
                           />
                         </div>
                         {unit.complete && (
@@ -1422,7 +1474,36 @@ interface TurnRendererProps {
   respondToPermission: (id: string, approved: boolean) => Promise<void>
 }
 
-function TurnRenderer({ sessionId, blocks, isStreaming, respondToPermission }: TurnRendererProps) {
+/** block 逐个按引用比：内容没变就命中。 */
+function sameBlocks(a: TranscriptBlock[], b: TranscriptBlock[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+/**
+ * 只有真正变化的那一段才重渲染。
+ *
+ * 流式时 `mergeAssistantTurns` 每帧重建渲染单元和 blocks 数组：引用变了、内容
+ * 却往往没变。默认的浅比较在这里会全部失效，整段历史 Markdown 跟着重新解析，
+ * 主线程被拉满，同屏的任何过渡都会掉帧。
+ */
+function sameTurnProps(prev: TurnRendererProps, next: TurnRendererProps): boolean {
+  return (
+    prev.sessionId === next.sessionId &&
+    prev.isStreaming === next.isStreaming &&
+    prev.respondToPermission === next.respondToPermission &&
+    sameBlocks(prev.blocks, next.blocks)
+  )
+}
+
+const TurnRenderer = memo(function TurnRenderer({
+  sessionId,
+  blocks,
+  isStreaming,
+  respondToPermission,
+}: TurnRendererProps) {
   // Claude.ai 活动时间线：thinking 与 tool call 按发生顺序串在一条垂直
   // 时间线上；文字/系统通知/权限卡不在时间线内（flush 后独立渲染）。
   const nodes: React.ReactNode[] = []
@@ -1516,7 +1597,7 @@ function TurnRenderer({ sessionId, blocks, isStreaming, respondToPermission }: T
   flushActivity()
 
   return <>{nodes}</>
-}
+}, sameTurnProps)
 
 // ── Permission request card (§11.2) ──────────────────────────────────────
 

@@ -767,19 +767,47 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     const updateLayout = () => {
       const chart = chartRef.current
       if (!chart) return
-      setTickLayout({
+      const next = {
         leftW: chart.priceScale("left", 0).width(),
         rightW: chart.priceScale("right", 0).width(),
         width: el.clientWidth,
-      })
+      }
+      // 值没变就别产生新对象：拖动分隔条时这个回调每帧都跑，一次多余的
+      // setState 就是整张图表叠层重渲染一次。
+      setTickLayout((prev) =>
+        prev &&
+        prev.leftW === next.leftW &&
+        prev.rightW === next.rightW &&
+        prev.width === next.width
+          ? prev
+          : next
+      )
+    }
+    // 拖分隔条 / 展开侧栏时 ResizeObserver 每个尺寸变化都触发，而图表重绘是
+    // 纯 canvas 全量重画。合并到一帧一次，宽度没变就完全不碰图表。
+    let rafId: number | null = null
+    let lastWidth = -1
+    const apply = () => {
+      rafId = null
+      const chart = chartRef.current
+      if (!chart) return
+      const width = el.clientWidth
+      if (width !== lastWidth) {
+        lastWidth = width
+        chart.applyOptions({ width })
+      }
+      updateLayout()
     }
     const ro = new ResizeObserver(() => {
-      chartRef.current?.applyOptions({ width: el.clientWidth })
-      updateLayout()
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(apply)
     })
     ro.observe(el)
     updateLayout()
-    return () => ro.disconnect()
+    return () => {
+      ro.disconnect()
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
   }, [period, symbol, theme])
 
   // Data fill: intraday pre-draws the full-session grid and fills values as the

@@ -64,7 +64,13 @@
     animation: skeleton-shimmer 1.5s ease-in-out infinite;
   }
 
-  /* --- reasoning / chain-of-thought --- */
+  /* --- reasoning / chain-of-thought ---
+   * 展开/收起动的是 height（Radix 折叠需要真实高度），每帧都会改动文档流。
+   * `contain: layout` 把内部布局隔离出去：一次展开只重排这一块，不牵动整条
+   * 消息列表，也不会连带触发下游的滚动锚点重算。 */
+  .reasoning-content {
+    contain: layout;
+  }
   .reasoning-content[data-state="open"] {
     animation: reasoning-slide-down 200ms ease-out;
   }

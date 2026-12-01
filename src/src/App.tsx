@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react"
+import { MotionConfig } from "motion/react"
 import { isTauri } from "@/lib/env"
 import { Routes, Route, Navigate } from "react-router-dom"
 import { AppModeProvider } from "@/contexts/AppModeProvider"
@@ -17,22 +18,27 @@ function PageFallback() {
 
 export default function App() {
   return (
-    <AppModeProvider>
-      <div className="bg-canvas min-h-screen">
-        <Suspense fallback={<PageFallback />}>
-          <Routes>
-            {isTauri ? (
-              <Route path="/" element={<AppShell />} />
-            ) : (
-              <>
-                <Route path="/" element={<LandingPage />} />
-                <Route path="/app" element={<AppShell />} />
-              </>
-            )}
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </Suspense>
-      </div>
-    </AppModeProvider>
+    // `reducedMotion="user"`：系统开了「减少动态效果」时，Motion 只保留
+    // 透明度过渡，跳过位移/缩放。和 styles/animations.css 的媒体查询是同一
+    // 套开关——CSS 侧的过渡早就关了，JS 侧的动画（弹窗、淡入）不能漏。
+    <MotionConfig reducedMotion="user">
+      <AppModeProvider>
+        <div className="bg-canvas min-h-screen">
+          <Suspense fallback={<PageFallback />}>
+            <Routes>
+              {isTauri ? (
+                <Route path="/" element={<AppShell />} />
+              ) : (
+                <>
+                  <Route path="/" element={<LandingPage />} />
+                  <Route path="/app" element={<AppShell />} />
+                </>
+              )}
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
+        </div>
+      </AppModeProvider>
+    </MotionConfig>
   )
 }
