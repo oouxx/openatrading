@@ -10,16 +10,28 @@ use tokio::sync::Mutex;
 use crate::context::AppContext;
 use crate::llm::SessionHandle;
 use crate::social::current_model_display;
+use crate::social::telegram_render;
+
+/// 流式刷新的最小间隔：Telegram 对同一消息的 edit 有频率限制，1.2s 足够顺滑。
+const STREAM_EDIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1200);
+/// 检查节拍：事件到达后最多再等这么久才触发一次 edit。
+const STREAM_TICK: std::time::Duration = std::time::Duration::from_millis(250);
+/// 流式预览的 UTF-16 上限（低于 4096，留出标签余量）。
+const STREAM_PREVIEW_UTF16: usize = 3900;
 
 pub struct TelegramBotConfig {
     pub bot_token: String,
     pub chat_id: String,
+    /// 边生成边编辑消息；关闭则等整轮结束再发。
+    pub streaming: bool,
 }
 
 pub struct TelegramBot {
     bot_token: String,
     chat_id: String,
     ctx: AppContext,
+    /// 是否流式编辑消息。
+    streaming: bool,
     /// 当前对话的 pi-rs 会话 id；`None` = 下一条消息新建。
     ///
     /// 会话内容由 pi-rs 自己持久化（`$PI_RS_HOME/agent/sessions/*.jsonl`），
@@ -71,6 +83,10 @@ struct GetUpdatesResponse {
 
 #[derive(Deserialize)]
 struct SendMessageResponse {
+    #[serde(default)]
+    ok: bool,
+    error_code: Option<i64>,
+    description: Option<String>,
     result: Option<TgMessageObj>,
 }
 
@@ -202,6 +218,7 @@ impl TelegramBot {
         Self {
             bot_token: config.bot_token,
             chat_id: config.chat_id,
+            streaming: config.streaming,
             ctx,
             session_id: Arc::new(Mutex::new(None)),
             client: reqwest::Client::new(),
@@ -462,18 +479,104 @@ impl TelegramBot {
     }
 
     /// 在当前对话里提问，把答复编辑进占位消息。
+    ///
+    /// 流式：边生成边用纯文本刷新同一条消息（半截 markdown 常常解析失败），
+    /// 整轮结束后再用 HTML 渲染一次终稿；非流式：等整轮结束直接发终稿。
+    /// 两种情况长答复都按 4096 上限拆成多条。
     async fn ask(&self, question: &str, msg_id: i64) -> Result<()> {
         let handle = self.session().await?;
-        handle
-            .prompt(question, PromptOptions::default())
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let answer = handle
-            .last_assistant_text()
-            .await
-            .unwrap_or_else(|| "（本轮没有输出）".to_string());
-        self.edit_message(msg_id, &answer).await?;
+        let answer = if self.streaming {
+            self.ask_streaming(&handle, question, msg_id).await?
+        } else {
+            handle
+                .prompt(question, PromptOptions::default())
+                .await
+                .map_err(anyhow::Error::msg)?;
+            handle
+                .last_assistant_text()
+                .await
+                .unwrap_or_else(|| "（本轮没有输出）".to_string())
+        };
+
+        let mut chunks = telegram_render::split(&answer).into_iter();
+        if let Some(first) = chunks.next() {
+            self.edit_rich(msg_id, &first).await?;
+        }
+        for chunk in chunks {
+            self.send_rich(&chunk).await?;
+        }
         Ok(())
+    }
+
+    /// 流式提问：订阅会话事件，按节流刷新占位消息，返回整轮的文本。
+    async fn ask_streaming(
+        &self,
+        handle: &SessionHandle,
+        question: &str,
+        msg_id: i64,
+    ) -> Result<String> {
+        let (_tx, mut events) = handle.subscribe().await;
+
+        let mut prompt_task = {
+            let handle = handle.clone();
+            let question = question.to_string();
+            tokio::spawn(async move { handle.prompt(&question, PromptOptions::default()).await })
+        };
+
+        let mut text = String::new();
+        let mut last_sent = String::new();
+        let mut last_edit = std::time::Instant::now();
+        let mut events_open = true;
+        let mut ticker = tokio::time::interval(STREAM_TICK);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+
+        let outcome = loop {
+            tokio::select! {
+                result = &mut prompt_task => break result,
+                _ = ticker.tick() => {
+                    let due = last_edit.elapsed() >= STREAM_EDIT_INTERVAL;
+                    if due && !text.is_empty() && text != last_sent {
+                        // 流式期间不带 parse_mode：半截 markdown 会让 Telegram 解析失败。
+                        if self
+                            .post_edit(msg_id, &streaming_preview(&text), None)
+                            .await
+                            .is_ok()
+                        {
+                            last_sent.clone_from(&text);
+                            last_edit = std::time::Instant::now();
+                        }
+                    }
+                }
+                event = events.recv(), if events_open => match event {
+                    Some(payload) => {
+                        if let Some(delta) = text_delta(&payload) {
+                            text.push_str(&delta);
+                        }
+                    }
+                    None => events_open = false,
+                },
+            }
+        };
+
+        match outcome {
+            Ok(result) => result.map_err(anyhow::Error::msg)?,
+            Err(error) => return Err(anyhow::anyhow!("prompt task failed: {error}")),
+        }
+
+        // 收尾：把队列里剩下的增量吃完，再以会话里的最终文本为准。
+        while let Ok(payload) = events.try_recv() {
+            if let Some(delta) = text_delta(&payload) {
+                text.push_str(&delta);
+            }
+        }
+        if text.trim().is_empty() {
+            text = handle
+                .last_assistant_text()
+                .await
+                .unwrap_or_else(|| "（本轮没有输出）".to_string());
+        }
+        Ok(text)
     }
 
     // ── /model 交互菜单 ───────────────────────────
@@ -496,10 +599,12 @@ impl TelegramBot {
             .send()
             .await?;
 
-        let body: SendMessageResponse = resp
-            .json()
-            .await
-            .unwrap_or(SendMessageResponse { result: None });
+        let body: SendMessageResponse = resp.json().await.unwrap_or(SendMessageResponse {
+            ok: false,
+            error_code: None,
+            description: None,
+            result: None,
+        });
 
         Ok(body.result.map_or(-1, |r| r.message_id))
     }
@@ -642,45 +747,141 @@ impl TelegramBot {
         Ok(())
     }
 
+    /// 普通文本消息（状态、帮助、错误）：不带 parse_mode，原样显示。
     async fn send_message(&self, text: &str) -> Result<i64> {
-        let url = format!("https://api.telegram.org/bot{}/sendMessage", self.bot_token);
-        let resp = self
-            .client
-            .post(&url)
-            .json(&serde_json::json!({
-                "chat_id": self.chat_id,
-                "text": text,
-                "parse_mode": "Markdown",
-            }))
-            .send()
-            .await?;
-
-        let body: SendMessageResponse = resp
-            .json()
-            .await
-            .unwrap_or(SendMessageResponse { result: None });
-
-        let msg_id = body.result.map_or(-1, |r| r.message_id);
-        Ok(msg_id)
+        self.post_send(text, None).await
     }
 
+    /// 把一段模型输出发成消息：GFM → Telegram HTML，解析失败退回纯文本。
+    async fn send_rich(&self, markdown: &str) -> Result<i64> {
+        let html = telegram_render::to_html(markdown);
+        match self.post_send(&html, Some("HTML")).await {
+            Ok(id) => Ok(id),
+            Err(error) => {
+                crate::log::warn!("[telegram-bot] HTML 发送失败（{error}），回退纯文本");
+                self.post_send(markdown, None).await
+            }
+        }
+    }
+
+    /// 把一段模型输出编辑进已有消息（同样是 HTML，失败回退纯文本）。
+    async fn edit_rich(&self, message_id: i64, markdown: &str) -> Result<()> {
+        let html = telegram_render::to_html(markdown);
+        match self.post_edit(message_id, &html, Some("HTML")).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                crate::log::warn!("[telegram-bot] HTML 编辑失败（{error}），回退纯文本");
+                self.post_edit(message_id, markdown, None).await
+            }
+        }
+    }
+
+    /// 普通文本编辑（状态、错误）。
     async fn edit_message(&self, message_id: i64, text: &str) -> Result<()> {
+        self.post_edit(message_id, text, None).await
+    }
+
+    async fn post_send(&self, text: &str, parse_mode: Option<&str>) -> Result<i64> {
+        let url = format!("https://api.telegram.org/bot{}/sendMessage", self.bot_token);
+        let mut payload = serde_json::json!({
+            "chat_id": self.chat_id,
+            "text": text,
+        });
+        if let Some(mode) = parse_mode {
+            payload["parse_mode"] = serde_json::Value::String(mode.to_string());
+        }
+
+        let body: SendMessageResponse = self
+            .client
+            .post(&url)
+            .json(&payload)
+            .send()
+            .await?
+            .json()
+            .await
+            .unwrap_or(SendMessageResponse {
+                ok: false,
+                error_code: None,
+                description: None,
+                result: None,
+            });
+
+        if !body.ok {
+            let code = body.error_code.unwrap_or_default();
+            let description = body.description.unwrap_or_default();
+            anyhow::bail!("sendMessage 失败（{code}）: {description}");
+        }
+        Ok(body.result.map_or(-1, |r| r.message_id))
+    }
+
+    async fn post_edit(&self, message_id: i64, text: &str, parse_mode: Option<&str>) -> Result<()> {
         let url = format!(
             "https://api.telegram.org/bot{}/editMessageText",
             self.bot_token
         );
-        self.client
+        let mut payload = serde_json::json!({
+            "chat_id": self.chat_id,
+            "message_id": message_id,
+            "text": text,
+        });
+        if let Some(mode) = parse_mode {
+            payload["parse_mode"] = serde_json::Value::String(mode.to_string());
+        }
+
+        let body: SendMessageResponse = self
+            .client
             .post(&url)
-            .json(&serde_json::json!({
-                "chat_id": self.chat_id,
-                "message_id": message_id,
-                "text": text,
-                "parse_mode": "Markdown",
-            }))
+            .json(&payload)
             .send()
-            .await?;
+            .await?
+            .json()
+            .await
+            .unwrap_or(SendMessageResponse {
+                ok: false,
+                error_code: None,
+                description: None,
+                result: None,
+            });
+
+        // 内容没变时 Telegram 返回 400 "message is not modified"，不是错误。
+        if !body.ok {
+            let code = body.error_code.unwrap_or_default();
+            let description = body.description.unwrap_or_default();
+            if description.contains("message is not modified") {
+                return Ok(());
+            }
+            anyhow::bail!("editMessageText 失败（{code}）: {description}");
+        }
         Ok(())
     }
+}
+
+/// 从会话事件里取一段流式文本（`message_update` → `text_delta`）。
+fn text_delta(payload: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let update = value.get("assistant_message_event")?;
+    if update.get("type")?.as_str()? != "text_delta" {
+        return None;
+    }
+    Some(update.get("delta")?.as_str()?.to_string())
+}
+
+/// 流式预览：超长时保留尾部（最新生成的内容），前加省略号。
+fn streaming_preview(text: &str) -> String {
+    if telegram_render::utf16_len(text) <= STREAM_PREVIEW_UTF16 {
+        return text.to_string();
+    }
+    let mut budget = STREAM_PREVIEW_UTF16 - 1; // 省略号占 1 个 UTF-16
+    let mut start = text.len();
+    for (index, ch) in text.char_indices().rev() {
+        let units = ch.len_utf16();
+        if units > budget {
+            break;
+        }
+        budget -= units;
+        start = index;
+    }
+    format!("…{}", &text[start..])
 }
 
 /// 退避等待；期间收到停止信号立即返回 `true`（调用方应结束轮询）。
@@ -695,6 +896,40 @@ async fn wait_or_stop(shutdown: &mut tokio::sync::watch::Receiver<bool>, secs: u
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// 流式增量只认 `message_update` 里的 `text_delta`。
+    #[test]
+    fn text_delta_reads_only_text_streams() {
+        let envelope = r#"{"schema_version":1,"seq":7,"kind":"session","type":"message_update",
+            "assistant_message_event":{"type":"text_delta","content_index":0,"delta":"你好"}}"#;
+        assert_eq!(text_delta(envelope).as_deref(), Some("你好"));
+
+        let thinking = r#"{"kind":"session","type":"message_update",
+            "assistant_message_event":{"type":"thinking_delta","delta":"想"}}"#;
+        assert_eq!(text_delta(thinking), None);
+
+        let tool = r#"{"kind":"session","type":"tool_execution_start","tool_name":"bash"}"#;
+        assert_eq!(text_delta(tool), None);
+        assert_eq!(text_delta("not json"), None);
+    }
+
+    /// 流式预览超长时保留尾部（最新内容），且不超过上限。
+    #[test]
+    fn streaming_preview_keeps_tail_within_limit() {
+        assert_eq!(streaming_preview("短文本"), "短文本");
+
+        let long = format!("开头{}结尾", "字".repeat(5000));
+        let preview = streaming_preview(&long);
+        assert!(preview.starts_with('…'));
+        assert!(preview.ends_with("结尾"));
+        assert!(telegram_render::utf16_len(&preview) <= STREAM_PREVIEW_UTF16);
+
+        // emoji 占 2 个 UTF-16，不能切坏
+        let emoji = "🙂".repeat(3000);
+        let preview = streaming_preview(&emoji);
+        assert!(telegram_render::utf16_len(&preview) <= STREAM_PREVIEW_UTF16);
+        assert!(preview.ends_with('🙂'));
+    }
 
     #[test]
     fn test_model_menu_markdown_sanitize() {

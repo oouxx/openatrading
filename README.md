@@ -336,7 +336,7 @@ pi-rs 内置的扩展可以在 Web 面板「设置 → 扩展」里逐个开关�
 
 桌面端还可在「设置 → 远程访问」按需开启 MCP 服务与 Telegram 机器人（默认关闭）：MCP 复用 `[mcp_server].bind`，Telegram 复用 `[social.telegram]` 凭据。两者都运行在桌面进程内，关闭开关立即停止。
 
-Telegram 机器人保持一条持续对话：会话由 pi-rs 落盘到 `$PI_RS_HOME/agent/sessions`（Web 会话列表里能看到并续上），直接发消息即可对话，`/new` 开新对话（旧对话留在列表中），`/model` 切换模型（对当前对话立即生效，同时写进默认值）。
+Telegram 机器人保持一条持续对话：会话由 pi-rs 落盘到 `$PI_RS_HOME/agent/sessions`（Web 会话列表里能看到并续上），直接发消息即可对话，`/new` 开新对话（旧对话留在列表中），`/model` 切换模型（对当前对话立即生效，同时写进默认值）。答复默认**流式**刷新同一条消息（生成中用纯文本、结束后转 HTML 渲染），长答复自动拆成多条；`[social.telegram] streaming = false` 可关掉流式。
 
 - **调度类型** — `daily` / `weekly` / `every_minutes` / `cron`（6 字段）
 - **运行范围** — `new_thread`（独立会话，跑完即弃）或 `existing_thread`（复用指定会话）

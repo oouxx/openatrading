@@ -28,6 +28,9 @@ pub struct TelegramConfig {
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub bot_polling: bool,
+    /// 边生成边编辑消息（流式）；关闭则生成完再一次性发送。
+    #[serde(default = "default_true")]
+    pub streaming: bool,
     pub bot_token: Option<String>,
     pub chat_id: Option<String>,
 }

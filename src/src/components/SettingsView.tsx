@@ -93,6 +93,7 @@ interface SocialConfig {
   notify_on_news: boolean
   telegram_bot_token: string
   telegram_chat_id: string
+  telegram_streaming: boolean
   discord_bot_token: string
   discord_channel_id: string
 }
@@ -240,6 +241,7 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
     notify_on_news: true,
     telegram_bot_token: "",
     telegram_chat_id: "",
+    telegram_streaming: true,
     discord_bot_token: "",
     discord_channel_id: "",
   })
@@ -475,12 +477,18 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
     } else {
       // ponytail: 非敏感项从 localStorage 读回（由 setConfig 写入）。
       // 凭据类（bot_token / chat_id）不读——它们不该有本地副本。
-      const keys = ["notify_channel", "notify_on_collect", "notify_on_news"] as const
+      const keys = [
+        "notify_channel",
+        "notify_on_collect",
+        "notify_on_news",
+        "telegram_streaming",
+      ] as const
       const stored: Record<string, string | boolean> = {}
       for (const key of keys) {
         const val = localStorage.getItem(`openatrading-${key}`)
         if (val !== null) {
-          stored[key] = key.startsWith("notify_on_") ? val === "true" : val
+          const isBool = key.startsWith("notify_on_") || key === "telegram_streaming"
+          stored[key] = isBool ? val === "true" : val
         }
       }
       if (Object.keys(stored).length > 0) setSocial((s) => ({ ...s, ...stored }))
@@ -881,6 +889,23 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                       }}
                       placeholder="-1001234567890"
                       className={inputCls}
+                    />
+                  }
+                />
+                <SettingRow
+                  label="流式输出"
+                  hint="边生成边更新消息；关闭则生成完再发，重启机器人生效"
+                  control={
+                    <Switch
+                      checked={social.telegram_streaming}
+                      onCheckedChange={async (checked) => {
+                        setSocial((s) => ({ ...s, telegram_streaming: checked }))
+                        try {
+                          await setConfig("social.telegram", "streaming", String(checked))
+                        } catch (err) {
+                          console.error("保存配置失败", err)
+                        }
+                      }}
                     />
                   }
                 />

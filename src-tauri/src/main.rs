@@ -94,7 +94,11 @@ async fn start_desktop_telegram(
         .ok_or_else(|| "请先填写 Telegram Chat ID".to_string())?;
 
     let bot = openatrading_core::social::TelegramBot::new(
-        openatrading_core::social::TelegramBotConfig { bot_token, chat_id },
+        openatrading_core::social::TelegramBotConfig {
+            bot_token,
+            chat_id,
+            streaming: tg.streaming,
+        },
         app_state.ctx.clone(),
     );
     let (tx, rx) = tokio::sync::watch::channel(false);
@@ -623,6 +627,10 @@ async fn get_config() -> Result<serde_json::Value, String> {
                         .as_ref()
                         .map(|v| serde_json::Value::String(v.clone()))
                         .unwrap_or(serde_json::Value::Null),
+                );
+                m.insert(
+                    "telegram_streaming".into(),
+                    serde_json::Value::Bool(tg.streaming),
                 );
             }
             if let Some(dc) = &s.discord {

@@ -122,5 +122,6 @@ pub fn build_adapters(social: &Option<crate::config::SocialConfig>) -> Vec<Arc<d
 
 pub mod adapter_handler;
 pub mod telegram_bot;
+mod telegram_render;
 
 pub use telegram_bot::{TelegramBot, TelegramBotConfig};
