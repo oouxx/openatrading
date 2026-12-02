@@ -93,10 +93,8 @@ async fn start_desktop_telegram(
         .filter(|c| !c.is_empty())
         .ok_or_else(|| "请先填写 Telegram Chat ID".to_string())?;
 
-    let roles = app_state.roles.read().await.clone();
     let bot = openatrading_core::social::TelegramBot::new(
         openatrading_core::social::TelegramBotConfig { bot_token, chat_id },
-        roles,
         app_state.ctx.clone(),
     );
     let (tx, rx) = tokio::sync::watch::channel(false);

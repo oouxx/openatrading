@@ -8,14 +8,8 @@ use tokio::sync::Mutex;
 
 use crate::context::AppContext;
 use crate::social::current_model_display;
-use crate::RoleEntry;
 
 const MAX_HISTORY_MESSAGES: usize = 40;
-
-struct ChatSession {
-    role_name: String,
-    history: Vec<serde_json::Value>,
-}
 
 pub struct TelegramBotConfig {
     pub bot_token: String,
@@ -26,8 +20,8 @@ pub struct TelegramBot {
     bot_token: String,
     chat_id: String,
     ctx: AppContext,
-    roles: Vec<RoleEntry>,
-    session: Arc<Mutex<Option<ChatSession>>>,
+    /// 进程内对话历史（`role` / `content` 成对），重启即丢。
+    history: Arc<Mutex<Vec<serde_json::Value>>>,
     client: reqwest::Client,
 }
 
@@ -198,13 +192,12 @@ fn model_menu_rows(
 }
 
 impl TelegramBot {
-    pub fn new(config: TelegramBotConfig, roles: Vec<RoleEntry>, ctx: AppContext) -> Self {
+    pub fn new(config: TelegramBotConfig, ctx: AppContext) -> Self {
         Self {
             bot_token: config.bot_token,
             chat_id: config.chat_id,
             ctx,
-            roles,
-            session: Arc::new(Mutex::new(None)),
+            history: Arc::new(Mutex::new(Vec::new())),
             client: reqwest::Client::new(),
         }
     }
@@ -374,155 +367,43 @@ impl TelegramBot {
     async fn handle_message(&self, text: &str) -> Result<()> {
         let trimmed = text.trim();
 
+        // 普通消息：直接对话；第一条消息就是新会话的起点，历史在内存里累积。
         if !trimmed.starts_with('/') {
-            let session = self.session.lock().await;
-            if let Some(s) = session.as_ref() {
-                let role_name = s.role_name.clone();
-                drop(session);
-
-                let role = if let Some(r) = self.roles.iter().find(|r| r.name == role_name) {
-                    r
-                } else {
-                    let mut session = self.session.lock().await;
-                    *session = None;
-                    drop(session);
-                    self.send_message(&format!(
-                        "❌ 当前会话技能 *{role_name}* 已不可用，请使用 /skill:<名称> [问题] 开始新对话"
-                    ))
-                    .await?;
-                    return Ok(());
-                };
-
-                let msg_id = self
-                    .send_message(&format!("🤔 {} 正在思考...", role.display_name))
-                    .await?;
-
-                if let Err(e) = self.stream_ask(role, trimmed, msg_id).await {
-                    self.edit_message(msg_id, &format!("❌ 处理失败: {e}"))
-                        .await?;
-                }
-            } else {
-                drop(session);
-                self.send_message("尚未开始对话，请使用 /skill:<名称> [问题] 选择技能开始")
+            let msg_id = self.send_message("🤔 正在思考...").await?;
+            if let Err(e) = self.stream_ask(trimmed, msg_id).await {
+                self.edit_message(msg_id, &format!("❌ 处理失败: {e}"))
                     .await?;
             }
             return Ok(());
         }
 
-        // 命令解析：`/skill:<名称> [问题]` 归一化为 `/skill <名称> [问题]`
-        let (cmd, args) = if let Some(space) = trimmed.find(' ') {
-            (&trimmed[..space], &trimmed[space + 1..])
-        } else {
-            (trimmed, "")
-        };
-        let (cmd, args): (&str, String) = if let Some(rest) = cmd.strip_prefix("/skill:") {
-            let rest = rest.trim();
-            if args.is_empty() {
-                ("/skill", rest.to_string())
-            } else {
-                ("/skill", format!("{rest} {args}"))
-            }
-        } else {
-            (cmd, args.to_string())
-        };
+        let cmd = trimmed.split_whitespace().next().unwrap_or(trimmed);
 
         match cmd {
             "/new" => {
-                let mut session = self.session.lock().await;
-                if let Some(old) = session.take() {
-                    let old_role = old.role_name;
-                    drop(session);
-                    self.send_message(&format!("🗑 已清空与 *{old_role}* 的对话历史，开始新会话"))
-                        .await?;
+                let mut history = self.history.lock().await;
+                let had_history = !history.is_empty();
+                history.clear();
+                drop(history);
+
+                let reply = if had_history {
+                    "🗑 已清空对话历史，开始新会话"
                 } else {
-                    drop(session);
-                    self.send_message("当前没有进行中的对话，使用 /skill:<名称> [问题] 开始")
-                        .await?;
-                }
+                    "当前没有进行中的对话，直接发消息即可开始"
+                };
+                self.send_message(reply).await?;
             }
             "/model" => {
                 let text = format!(
-                    "当前模型: *{}*\n\n选��模型供应商:",
+                    "当前模型: *{}*\n\n选择模型供应商:",
                     md_sanitize(&current_model_display())
                 );
                 let rows = to_rows(provider_buttons(), 2);
                 self.send_message_with_keyboard(&text, &rows).await?;
             }
-            "/skill" => {
-                if args.is_empty() {
-                    let session = self.session.lock().await;
-                    let session_info = if let Some(s) = session.as_ref() {
-                        format!(
-                            "\n\n📝 当前会话: *{}* ({} 轮对话)\n直接发送消息即可继续对话",
-                            s.role_name,
-                            s.history.len() / 2
-                        )
-                    } else {
-                        "\n\n💡 尚无进行中的对话".to_string()
-                    };
-                    drop(session);
-
-                    let role_list: Vec<String> = self
-                        .roles
-                        .iter()
-                        .map(|r| format!("• /skill:{} — {}", r.name, r.display_name))
-                        .collect();
-                    self.send_message(&format!(
-                        "用法: /skill:<名称> [问题]\n\n可用技能:\n{}{}",
-                        role_list.join("\n"),
-                        session_info
-                    ))
-                    .await?;
-                    return Ok(());
-                }
-
-                let (skill_name, question) = match args.split_once(' ') {
-                    Some((name, q)) => (name.trim(), q.trim()),
-                    None => (args.trim(), ""),
-                };
-
-                let Some(role) = self.roles.iter().find(|r| r.name == skill_name) else {
-                    let available: Vec<String> =
-                        self.roles.iter().map(|r| r.name.clone()).collect();
-                    self.send_message(&format!(
-                        "❌ 未知技能: {skill_name}\n可用技能: {}",
-                        available.join(", ")
-                    ))
-                    .await?;
-                    return Ok(());
-                };
-
-                {
-                    let mut session = self.session.lock().await;
-                    if session.as_ref().map(|s| s.role_name.as_str()) != Some(skill_name) {
-                        *session = Some(ChatSession {
-                            role_name: skill_name.to_string(),
-                            history: Vec::new(),
-                        });
-                    }
-                }
-
-                if question.is_empty() {
-                    self.send_message(&format!(
-                        "✅ 已选择技能 *{}*，直接发送消息即可开始对话",
-                        role.display_name
-                    ))
-                    .await?;
-                    return Ok(());
-                }
-
-                let msg_id = self
-                    .send_message(&format!("🤔 {} 正在思考...", role.display_name))
-                    .await?;
-
-                if let Err(e) = self.stream_ask(role, question, msg_id).await {
-                    self.edit_message(msg_id, &format!("❌ 处理失败: {e}"))
-                        .await?;
-                }
-            }
             _ => {
                 self.send_message(
-                    "未知命令。可用命令:\n/skill:<名称> [问题] — 选择技能提问\n/new — 清空会话历史\n/model — 查看/切换模型（弹出菜单）",
+                    "未知命令。直接发送消息即可与 agent 对话。\n可用命令:\n/new — 清空会话历史\n/model — 查看/切换模型（弹出菜单）",
                 )
                 .await?;
             }
@@ -531,16 +412,14 @@ impl TelegramBot {
         Ok(())
     }
 
-    async fn stream_ask(&self, role: &RoleEntry, question: &str, msg_id: i64) -> Result<()> {
+    async fn stream_ask(&self, question: &str, msg_id: i64) -> Result<()> {
         let mut user_msg = String::new();
         {
-            let session = self.session.lock().await;
-            if let Some(s) = session.as_ref() {
-                for msg in &s.history {
-                    let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
-                    let c = msg.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    user_msg.push_str(&format!("\n{role}: {c}"));
-                }
+            let history = self.history.lock().await;
+            for msg in history.iter() {
+                let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                user_msg.push_str(&format!("\n{role}: {content}"));
             }
         }
         user_msg.push_str(&format!("\n\nuser: {question}"));
@@ -549,34 +428,28 @@ impl TelegramBot {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let accumulated = self
+        let answer = self
             .ctx
             .pool
             .prompt_once(&cwd, &user_msg)
             .await
             .unwrap_or_else(|e| format!("❌ LLM 调用失败: {e}"));
 
-        let prefix = format!("*{} 回复:*\n\n", role.display_name);
-        let display = format!("{prefix}{accumulated}");
-        self.edit_message(msg_id, &display).await?;
+        self.edit_message(msg_id, &answer).await?;
 
-        {
-            let mut session = self.session.lock().await;
-            if let Some(s) = session.as_mut() {
-                s.history.push(serde_json::json!({
-                    "role": "user",
-                    "content": question,
-                }));
-                s.history.push(serde_json::json!({
-                    "role": "assistant",
-                    "content": accumulated,
-                }));
+        let mut history = self.history.lock().await;
+        history.push(serde_json::json!({
+            "role": "user",
+            "content": question,
+        }));
+        history.push(serde_json::json!({
+            "role": "assistant",
+            "content": answer,
+        }));
 
-                if s.history.len() > MAX_HISTORY_MESSAGES {
-                    let excess = s.history.len() - MAX_HISTORY_MESSAGES;
-                    s.history.drain(0..excess);
-                }
-            }
+        if history.len() > MAX_HISTORY_MESSAGES {
+            let excess = history.len() - MAX_HISTORY_MESSAGES;
+            history.drain(0..excess);
         }
 
         Ok(())

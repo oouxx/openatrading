@@ -173,7 +173,6 @@ pub async fn cmd_gateway_run(cron_only: bool, web_only: bool, no_mcp: bool) -> R
                     bot_token: tg.bot_token.clone().unwrap_or_default(),
                     chat_id: tg.chat_id.clone().unwrap_or_default(),
                 },
-                roles.clone(),
                 bot_ctx,
             );
             handles.push(tokio::spawn(async move {
