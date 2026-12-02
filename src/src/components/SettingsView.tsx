@@ -786,7 +786,10 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                     $PI_RS_HOME/agent/settings.json
                   </code>
                   （开关是 <code className="text-secondary font-number">extensionsEnabled</code>
-                  ，设置写各自的段，如 <code className="text-secondary font-number">webSearch</code>
+                  ，设置写各自的段，如 <code className="text-secondary font-number">
+                    webSearch
+                  </code>{" "}
+                  / <code className="text-secondary font-number">webFetch</code>
                   ）。开关对已打开的会话立即生效：停用后 Agent 不再获得该扩展的工具与命令。
                 </p>
               </div>

@@ -54,6 +54,9 @@ pub struct ExtensionSetting {
     /// Allowed `(value, label)` pairs. Non-empty = dropdown, first entry is
     /// pi-rs's default. Empty = free-form text.
     pub options: &'static [(&'static str, &'static str)],
+    /// True = the value is a credential: the UI masks it (`type="password"`).
+    /// Still stored in plain `settings.json`, exactly as pi-rs expects.
+    pub secret: bool,
 }
 
 /// The pi-rs built-ins exposed in the settings UI.
@@ -80,26 +83,45 @@ pub const BUILTIN_EXTENSIONS: &[BuiltinExtension] = &[
         commands: &[],
         settings: WEB_SEARCH_SETTINGS,
         settings_note: Some(
-            "DeepSeek 凭据取自 Agent 页的 API Key（pi-rs auth.json）或 DEEPSEEK_API_KEY；设置对之后新建的会话生效。",
+            "DeepSeek 密钥用「Agent」页的 API Key 或 DEEPSEEK_API_KEY，不在这里配；Token 留空则回落到 SEARXNG_API_KEY / CRAWL4AI_TOKEN。设置对之后新建的会话生效。",
         ),
     },
 ];
 
-/// `web_search` 的后端配置（pi-rs `settings.json` 的 `webSearch` 段）。
+/// `web_search` / `web_fetch` 的后端配置（pi-rs `settings.json` 的 `webSearch`
+/// 与 `webFetch` 段，两个工具各自选后端，互不影响）。
 ///
-/// 不暴露 `webSearch.deepseek.apiKey`：密钥统一存在 pi-rs 的 `auth.json`
-/// （「Agent」页的 API Key），扩展侧只需要地址与后端选择。
+/// 自建后端的 Token 允许在这里填（`secret` 行）：它们不像 DeepSeek 那样有
+/// `auth.json` 可存，只能落在 `settings.json` 或环境变量里。
 const WEB_SEARCH_SETTINGS: &[ExtensionSetting] = &[
     ExtensionSetting {
         key: "webSearch.provider",
         label: "搜索后端",
-        hint: Some("自动：有 DeepSeek 凭据时走 DeepSeek，否则走本地 Ollama"),
+        hint: Some("自动：按 SearXNG → DeepSeek → Ollama 的顺序选已配置的"),
         placeholder: None,
         options: &[
             ("auto", "自动"),
+            ("searxng", "SearXNG"),
             ("deepseek", "DeepSeek"),
             ("ollama", "Ollama"),
         ],
+        secret: false,
+    },
+    ExtensionSetting {
+        key: "webSearch.searxng.baseUrl",
+        label: "SearXNG 地址",
+        hint: Some("实例需在 search.formats 里启用 json，否则返回 403"),
+        placeholder: Some("http://localhost:8080"),
+        options: &[],
+        secret: false,
+    },
+    ExtensionSetting {
+        key: "webSearch.searxng.apiKey",
+        label: "SearXNG Token",
+        hint: Some("实例本身不校验，放在前置网关鉴权时才需要"),
+        placeholder: None,
+        options: &[],
+        secret: true,
     },
     ExtensionSetting {
         key: "webSearch.deepseek.baseUrl",
@@ -107,6 +129,7 @@ const WEB_SEARCH_SETTINGS: &[ExtensionSetting] = &[
         hint: None,
         placeholder: Some("https://api.deepseek.com"),
         options: &[],
+        secret: false,
     },
     ExtensionSetting {
         key: "webSearch.ollama.host",
@@ -114,6 +137,44 @@ const WEB_SEARCH_SETTINGS: &[ExtensionSetting] = &[
         hint: None,
         placeholder: Some("http://localhost:11434"),
         options: &[],
+        secret: false,
+    },
+    ExtensionSetting {
+        key: "webFetch.provider",
+        label: "抓取后端",
+        hint: Some("自动：配了 Crawl4AI 地址优先，否则用搜索后端的抓取接口"),
+        placeholder: None,
+        options: &[
+            ("auto", "自动"),
+            ("crawl4ai", "Crawl4AI"),
+            ("deepseek", "DeepSeek"),
+            ("ollama", "Ollama"),
+        ],
+        secret: false,
+    },
+    ExtensionSetting {
+        key: "webFetch.crawl4ai.baseUrl",
+        label: "Crawl4AI 地址",
+        hint: None,
+        placeholder: Some("http://localhost:11235"),
+        options: &[],
+        secret: false,
+    },
+    ExtensionSetting {
+        key: "webFetch.crawl4ai.endpoint",
+        label: "Crawl4AI 端点",
+        hint: Some("crawl 更慢且不过滤正文"),
+        placeholder: None,
+        options: &[("md", "/md 正文"), ("crawl", "/crawl 标题+内链")],
+        secret: false,
+    },
+    ExtensionSetting {
+        key: "webFetch.crawl4ai.apiKey",
+        label: "Crawl4AI Token",
+        hint: None,
+        placeholder: None,
+        options: &[],
+        secret: true,
     },
 ];
 

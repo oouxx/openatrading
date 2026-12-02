@@ -302,19 +302,31 @@ pi-rs 内置的扩展可以在 Web 面板「设置 → 扩展」里逐个开关�
 
 省略的 id 视为启用；本应用不管理的扩展 key 会原样保留。停用后 Agent 立即失去该扩展的工具；已打开的会话不需要重启，下一轮就按新的工具集工作。
 
-`subagent` 没有 `settings.json` 配置项（它的配置就是 `$PI_RS_HOME/agent/agents/*.md`）。`web_search`
-的后端在同一个页面的「设置」里改，写入同一份 `settings.json` 的 `webSearch` 段：
+`subagent` 没有 `settings.json` 配置项（它的配置就是 `$PI_RS_HOME/agent/agents/*.md`）。
+`web_search` 与 `web_fetch` 的后端在同一个页面的「设置」里各配各的，写入同一份
+`settings.json` 的 `webSearch` / `webFetch` 两段（pi-rs v1.87.17 起拆分）：
 
 | 设置 | settings.json | 默认 |
 |------|---------------|------|
-| 搜索后端 | `webSearch.provider` | `auto`：有 DeepSeek 凭据走 DeepSeek，否则走本地 Ollama |
+| 搜索后端 | `webSearch.provider` | `auto`：配了 SearXNG 地址走 SearXNG，有 DeepSeek 凭据走 DeepSeek，否则走本地 Ollama |
+| SearXNG 地址 | `webSearch.searxng.baseUrl` | 无（实例需在 `search.formats` 里启用 `json`，否则 403） |
+| SearXNG Token | `webSearch.searxng.apiKey` | 无（仅实例前置鉴权网关时需要） |
 | DeepSeek 地址 | `webSearch.deepseek.baseUrl` | `https://api.deepseek.com` |
 | Ollama 地址 | `webSearch.ollama.host` | `http://localhost:11434` |
+| 抓取后端 | `webFetch.provider` | `auto`：配了 Crawl4AI 地址走 Crawl4AI，否则用搜索后端自带的抓取接口 |
+| Crawl4AI 地址 | `webFetch.crawl4ai.baseUrl` | 无 |
+| Crawl4AI 端点 | `webFetch.crawl4ai.endpoint` | `md`：`POST /md` 只取正文；`crawl`：`POST /crawl` 完整 JSON，带标题与内链（不过滤，也更慢） |
+| Crawl4AI Token | `webFetch.crawl4ai.apiKey` | 无 |
 
-留空即删除该键，回落到 pi-rs 的环境变量（`PI_WEB_SEARCH_PROVIDER` / `DEEPSEEK_BASE_URL` /
-`OLLAMA_HOST`、`OLLAMA_BASE_URL`）与内置默认。密钥不在这里配：显式设置
-`webSearch.deepseek.apiKey`（支持 `${ENV}` 模板）优先，否则用「Agent」页保存的 DeepSeek
-凭据（pi-rs `auth.json`）或 `DEEPSEEK_API_KEY`。扩展设置在建会话时读取，因此对之后新建的会话生效。
+留空即删除该键，回落到 pi-rs 的环境变量（`PI_WEB_SEARCH_PROVIDER`、`SEARXNG_BASE_URL` /
+`SEARXNG_URL`、`DEEPSEEK_BASE_URL`、`OLLAMA_HOST` / `OLLAMA_BASE_URL`、`PI_WEB_FETCH_PROVIDER`、
+`CRAWL4AI_BASE_URL`）与内置默认。DeepSeek 密钥不在这里配：显式设置 `webSearch.deepseek.apiKey`
+（支持 `${ENV}` 模板）优先，否则用「Agent」页保存的 DeepSeek 凭据（pi-rs `auth.json`）或
+`DEEPSEEK_API_KEY`（搜索走 SearXNG 时也用它兼作抓取后备）。SearXNG / Crawl4AI 的 Token 可以在
+面板里直接填（密码框，落在 `settings.json`），留空则回落到 `SEARXNG_API_KEY` / `CRAWL4AI_TOKEN`
+（也认 `CRAWL4AI_API_KEY`）。`webSearch.searxng` 的 `language` / `categories` / `safeSearch` 与
+`webFetch.crawl4ai` 的 `filter` / `query` 只在 `settings.json` 里手写。扩展设置在建
+会话时读取，因此对之后新建的会话生效。
 
 ## Automation
 

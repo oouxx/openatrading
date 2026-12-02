@@ -2,10 +2,10 @@
 //!
 //! pi-rs already owns the canonical `settings.json` fields — `extensionsEnabled`
 //! (`HashMap<extension_id, bool>`) for the toggles and one section per
-//! configurable extension (`webSearch` for `web_search`) — so this module
-//! reuses them instead of introducing a second config file. The agent/session
-//! layer declares the metadata (toggles + settings descriptors) and the filter
-//! logic; core only reads and writes through [`SettingsManager`].
+//! configurable extension (`webSearch` / `webFetch` for `web_search`) — so this
+//! module reuses them instead of introducing a second config file. The
+//! agent/session layer declares the metadata (toggles + settings descriptors) and
+//! the filter logic; core only reads and writes through [`SettingsManager`].
 
 use std::collections::BTreeMap;
 
@@ -234,6 +234,36 @@ mod tests {
         assert_eq!(section, serde_json::json!({ "provider": "deepseek" }));
     }
 
+    /// `webFetch` 与 `webSearch` 是两段：写抓取设置不会混进搜索段。
+    #[test]
+    fn web_fetch_keys_are_their_own_section() {
+        let mut search = serde_json::json!({ "provider": "searxng" });
+        set_section_leaf(
+            &mut search,
+            "webSearch.searxng.baseUrl",
+            "http://searx:8080",
+        );
+
+        let mut fetch = serde_json::json!({});
+        set_section_leaf(&mut fetch, "webFetch.provider", "crawl4ai");
+        set_section_leaf(
+            &mut fetch,
+            "webFetch.crawl4ai.baseUrl",
+            "http://crawl:11235",
+        );
+        assert_eq!(
+            fetch,
+            serde_json::json!({
+                "provider": "crawl4ai",
+                "crawl4ai": { "baseUrl": "http://crawl:11235" }
+            })
+        );
+        assert!(
+            search.get("crawl4ai").is_none(),
+            "抓取设置不应写入搜索段: {search}"
+        );
+    }
+
     #[test]
     fn flatten_reports_dotted_paths() {
         let mut values = BTreeMap::new();
@@ -267,6 +297,15 @@ mod tests {
         );
         assert!(matches!(
             save_extension_setting("web_search", "webSearch.provider", "bing"),
+            Err(ExtensionSettingError::InvalidValue { .. })
+        ));
+        assert!(matches!(
+            save_extension_setting("web_search", "webFetch.provider", "bing"),
+            Err(ExtensionSettingError::InvalidValue { .. })
+        ));
+        // Crawl4AI 端点只有 /md 与 /crawl 两种，其它值在落盘前就拒绝。
+        assert!(matches!(
+            save_extension_setting("web_search", "webFetch.crawl4ai.endpoint", "raw"),
             Err(ExtensionSettingError::InvalidValue { .. })
         ));
     }

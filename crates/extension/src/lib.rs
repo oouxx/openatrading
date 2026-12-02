@@ -22,22 +22,29 @@ use pi_extension_api::{
     create_builtin_source_info, create_synthetic_source_info, ExtensionRegistry,
 };
 
-pub use pi_extensions::web_search::WebSearchConfig;
+pub use pi_extensions::web_search::{WebFetchConfig, WebSearchConfig};
 
 /// Create an `ExtensionRegistry` with all openatrading extensions + pi-rs built-ins.
 ///
-/// `web_search` uses pi-rs's own environment/default resolution; callers that
-/// have the session's pi-rs settings at hand should use
-/// [`create_registry_with`] so `settings.json`'s `webSearch` section applies.
+/// `web_search` / `web_fetch` use pi-rs's own environment/default resolution;
+/// callers that have the session's pi-rs settings at hand should use
+/// [`create_registry_with_configs`] so `settings.json`'s `webSearch` /
+/// `webFetch` sections apply.
 #[must_use]
 pub fn create_registry() -> ExtensionRegistry {
-    create_registry_with(&WebSearchConfig::default())
+    create_registry_with_configs(&WebSearchConfig::default(), &WebFetchConfig::default())
 }
 
-/// Create a registry whose `web_search` extension reads `webSearch` from
-/// pi-rs settings (backend, endpoints, credentials).
+/// Create a registry whose `web_search` / `web_fetch` tools read `webSearch` /
+/// `webFetch` from pi-rs settings (backend, endpoints, credentials).
+///
+/// The two tools pick their backends independently: search can go to a
+/// self-hosted SearXNG while fetch goes to Crawl4AI.
 #[must_use]
-pub fn create_registry_with(web_search: &WebSearchConfig) -> ExtensionRegistry {
+pub fn create_registry_with_configs(
+    web_search: &WebSearchConfig,
+    web_fetch: &WebFetchConfig,
+) -> ExtensionRegistry {
     let mut registry = ExtensionRegistry::new();
     registry.register(
         Box::new(trading::MarketDataExtension::new()),
@@ -49,8 +56,8 @@ pub fn create_registry_with(web_search: &WebSearchConfig) -> ExtensionRegistry {
         create_builtin_source_info("subagent"),
     );
     registry.register(
-        Box::new(pi_extensions::web_search::WebSearchExtension::from_config(
-            web_search,
+        Box::new(pi_extensions::web_search::WebSearchExtension::from_configs(
+            web_search, web_fetch,
         )),
         create_builtin_source_info("web_search"),
     );

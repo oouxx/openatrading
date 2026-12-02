@@ -117,6 +117,8 @@ pub struct ExtensionSettingItem {
     pub value: String,
     /// Non-empty = dropdown; the first entry is pi-rs's default.
     pub options: Vec<ExtensionSettingOptionItem>,
+    /// True = credential: the UI masks it (`type="password"`).
+    pub secret: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -147,6 +149,7 @@ fn extension_setting_items(
                     label: (*label).to_string(),
                 })
                 .collect(),
+            secret: setting.secret,
         })
         .collect()
 }
@@ -1184,14 +1187,33 @@ mod tests {
         );
 
         // 设置行由后端声明（含下拉候选与生效值），前端不按扩展 id 分支。
+        // v1.87.17 起 pi-rs 把抓取拆到 `webFetch`，与 `webSearch` 各自选后端；
+        // 两个自建后端的 Token 没有 auth.json 可存，因此允许在面板里填（遮罩显示）。
         let keys: Vec<&str> = web.settings.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(
             keys,
             [
                 "webSearch.provider",
+                "webSearch.searxng.baseUrl",
+                "webSearch.searxng.apiKey",
                 "webSearch.deepseek.baseUrl",
-                "webSearch.ollama.host"
+                "webSearch.ollama.host",
+                "webFetch.provider",
+                "webFetch.crawl4ai.baseUrl",
+                "webFetch.crawl4ai.endpoint",
+                "webFetch.crawl4ai.apiKey",
             ]
+        );
+        let secret_keys: Vec<&str> = web
+            .settings
+            .iter()
+            .filter(|setting| setting.secret)
+            .map(|setting| setting.key.as_str())
+            .collect();
+        assert_eq!(
+            secret_keys,
+            ["webSearch.searxng.apiKey", "webFetch.crawl4ai.apiKey"],
+            "只有自建后端的 Token 是密码框；DeepSeek 密钥走 auth.json"
         );
         let provider = web
             .settings
@@ -1199,6 +1221,25 @@ mod tests {
             .unwrap_or_else(|| panic!("缺少 provider 设置"));
         assert!(!provider.options.is_empty(), "provider 应是下拉框");
         assert!(provider.hint.is_some(), "provider 需要说明 auto 的含义");
+        assert!(
+            provider
+                .options
+                .iter()
+                .any(|option| option.value == "searxng"),
+            "搜索后端应提供 SearXNG 选项"
+        );
+        let fetch_provider = web
+            .settings
+            .iter()
+            .find(|setting| setting.key == "webFetch.provider")
+            .unwrap_or_else(|| panic!("缺少 webFetch.provider 设置"));
+        assert!(
+            fetch_provider
+                .options
+                .iter()
+                .any(|option| option.value == "crawl4ai"),
+            "抓取后端应提供 Crawl4AI 选项"
+        );
         assert!(
             web.settings_note.is_some(),
             "web_search 需要凭据/生效时机脚注"

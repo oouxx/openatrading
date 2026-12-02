@@ -163,11 +163,13 @@ pub fn create_factory(opts: FactoryOptions) -> CreateSessionFactory {
             // always contains all built-ins: toggles are applied by filtering
             // the active tool set, which keeps re-enabling possible at runtime.
             //
-            // `web_search` reads its backend from settings `webSearch`. An
+            // `web_search` / `web_fetch` read their backends from settings
+            // `webSearch` / `webFetch` (pi-rs v1.87.17+ splits the two). An
             // explicit `webSearch.deepseek.apiKey` wins (支持 `${ENV}` 模板，
             // 因此这里先解析模板）；否则用模型注册表解析到的 DeepSeek 凭据
             // （auth.json → models.json/注册 provider → 环境变量），
-            // 这样「Agent → API Key」里存的 key 直接可用于搜索。
+            // 这样「Agent → API Key」里存的 key 直接可用于 SearXNG 下的
+            // `web_fetch`（auto 回退到 DeepSeek）与 DeepSeek 后端的抓取。
             let mut web_search = services.settings_manager.get_web_search_config();
             let configured_key = web_search
                 .deepseek
@@ -180,7 +182,9 @@ pub fn create_factory(opts: FactoryOptions) -> CreateSessionFactory {
                 .deepseek
                 .get_or_insert_with(Default::default)
                 .api_key = api_key;
-            let ext_registry = openatrading_extension::create_registry_with(&web_search);
+            let web_fetch = services.settings_manager.get_web_fetch_config();
+            let ext_registry =
+                openatrading_extension::create_registry_with_configs(&web_search, &web_fetch);
 
             // pi-rs' service wrapper currently drops resource-loader options, so
             // call its SDK entry point directly to preserve `.agents/skills`.

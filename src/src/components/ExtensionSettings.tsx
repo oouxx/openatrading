@@ -70,6 +70,8 @@ function ExtensionSettingRow({
     ) : (
       <Input
         value={value}
+        type={setting.secret ? "password" : "text"}
+        autoComplete={setting.secret ? "new-password" : "off"}
         disabled={busy}
         placeholder={setting.placeholder ?? ""}
         className="text-caption h-8 w-[240px]"

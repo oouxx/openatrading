@@ -22,6 +22,8 @@ export interface ExtensionSetting {
   /** 生效值；空串 = 未配置，pi-rs 回落到环境变量/默认 */
   value: string
   options: ExtensionSettingOption[]
+  /** 凭据类设置：输入框按密码遮罩显示 */
+  secret: boolean
 }
 
 /** 一个可配置的 pi-rs 内置扩展。 */
