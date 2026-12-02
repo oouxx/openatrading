@@ -11,7 +11,7 @@ import {
   type StockRankingOrder,
 } from "@/hooks/query/useStockRanking"
 import { formatCompactNumber, formatPct, pctClass } from "@/lib/format"
-import { mergeStockRankingPages } from "@/lib/stock-ranking"
+import { mergeStockRankingPages, sortRankedStocks } from "@/lib/stock-ranking"
 import { liveWindow } from "@/lib/rank-live-window"
 import { cn } from "@/lib/utils"
 import { usePaneNav } from "@/components/paneNavContext"
@@ -55,7 +55,11 @@ export default function StockRankingTab() {
   const setExcludeSt = useRightPanelStore((state) => state.setStockRankingExcludeSt)
   const { openStock: openKline } = usePaneNav()
   const query = useStockRanking(order, market, excludeSt)
-  const stocks = useMemo(() => mergeStockRankingPages(query.data?.pages ?? []), [query.data?.pages])
+  // 分页各自来自不同时刻的快照，拼接后按快照涨跌幅再排一次，顺序才对得上。
+  const stocks = useMemo(
+    () => sortRankedStocks(mergeStockRankingPages(query.data?.pages ?? []), order),
+    [query.data?.pages, order]
+  )
   const marketLabel = MARKETS.find((item) => item.id === market)?.label ?? "全部"
   const latestPage = query.data?.pages.at(-1)
   const updatedAt = latestPage?.generated_at
