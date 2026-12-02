@@ -4,6 +4,7 @@ import { isTauri } from "@/lib/env"
 import { Routes, Route, Navigate } from "react-router-dom"
 import { AppModeProvider } from "@/contexts/AppModeProvider"
 import { Skeleton } from "@/components/ui/skeleton"
+import AppGate from "@/components/AppGate"
 
 const AppShell = lazy(() => import("@/components/AppShell"))
 const LandingPage = lazy(() => import("./LandingPage"))
@@ -31,7 +32,15 @@ export default function App() {
               ) : (
                 <>
                   <Route path="/" element={<LandingPage />} />
-                  <Route path="/app" element={<AppShell />} />
+                  {/* `/app` 默认不暴露：带对的 `?secret=` 才渲染，否则回落地页。 */}
+                  <Route
+                    path="/app"
+                    element={
+                      <AppGate>
+                        <AppShell />
+                      </AppGate>
+                    }
+                  />
                 </>
               )}
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -73,6 +73,7 @@ pub async fn cmd_gateway_run(cron_only: bool, web_only: bool, no_mcp: bool) -> R
     // ── Web ─────────────────────────────────────────
     if do_web {
         let web_bind = app_config.service.web_bind.clone();
+        let app_secret = app_config.service.app_secret.clone();
         let web_ctx = AppContext::build(ContextParams {
             memory: memory.clone(),
             trade_store: trade.clone(),
@@ -94,6 +95,7 @@ pub async fn cmd_gateway_run(cron_only: bool, web_only: bool, no_mcp: bool) -> R
                         roles: web_roles.clone(),
                         mcp: mcp_config,
                         automation: web_hub,
+                        app_secret,
                     },
                     web_ctx,
                 )

@@ -818,6 +818,8 @@ fn main() {
         market_hub: openatrading_web::market_stream::MarketStreamHub::new(),
         forward_tasks: std::sync::Mutex::new(std::collections::HashMap::new()),
         automation: automation_hub,
+        // 桌面端不经过 HTTP，`/app` 门槛不适用。
+        app_secret: None,
     });
 
     // Web 与桌面端共用同一份 Axum Router：桌面端 `api_request` 进程内 oneshot

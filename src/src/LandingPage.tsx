@@ -2,7 +2,6 @@ import { useState } from "react"
 import { Link } from "react-router-dom"
 import {
   ArrowRight,
-  ArrowUpRight,
   Check,
   Copy,
   Download,
@@ -116,13 +115,6 @@ export default function LandingPage() {
                 </a>
               ))}
             </nav>
-
-            <Button asChild size="sm" className="h-8 px-3">
-              <Link to="/app">
-                打开应用
-                <ArrowUpRight data-icon="inline-end" />
-              </Link>
-            </Button>
           </div>
         </div>
       </header>
@@ -146,15 +138,14 @@ export default function LandingPage() {
             </p>
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <Button asChild size="lg" className="text-body h-10 px-4">
-                <Link to="/app">
-                  开始使用
-                  <ArrowRight data-icon="inline-end" />
-                </Link>
-              </Button>
-              <Button asChild size="lg" variant="outline" className="text-body h-10 px-4">
                 <a href="#install">
                   <Download />
                   安装到本地
+                </a>
+              </Button>
+              <Button asChild size="lg" variant="outline" className="text-body h-10 px-4">
+                <a href={REPO}>
+                  <Star />在 GitHub 查看
                 </a>
               </Button>
             </div>
@@ -254,13 +245,15 @@ openatrading gateway run`}
         <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 px-6 py-16 sm:flex-row sm:items-center">
           <div>
             <p className={`text-primary ${SECTION_TITLE}`}>今天收盘后，试一次新的复盘。</p>
-            <p className="text-secondary text-caption mt-2">无需注册，浏览器里直接开始。</p>
+            <p className="text-secondary text-caption mt-2">
+              装到本地，数据和配置都留在自己的机器上。
+            </p>
           </div>
           <Button asChild size="lg" className="h-10 px-4">
-            <Link to="/app">
-              在浏览器中使用
+            <a href="#install">
+              查看安装方式
               <ArrowRight data-icon="inline-end" />
-            </Link>
+            </a>
           </Button>
         </div>
       </section>

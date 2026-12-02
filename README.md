@@ -116,7 +116,13 @@ openatrading update                  # 从 GitHub Releases 自更新
 
 ### Web 面板
 
-`openatrading gateway run` 后访问 `:8080`。前端开发：
+前端是独立产物（nginx / Vercel 托管），网关只提供 `/api`：
+
+- 落地页在 `/`，不放任何指向应用的入口；应用地址是 `/app`。
+- 要不要门槛由 `~/.atrading/config.toml` 的 `[service] app_secret` 决定（留空 = 不做门槛）。配了之后访问 `/app?secret=<密码>` 才进得去，带对一次本标签页会记住；改密码只需改配置并重启网关，不用重新构建前端。
+- 这是**入口隐藏**，不是鉴权：`/api/*` 不校验，知道接口的人仍能取数据。要真正的访问控制请在反向代理（nginx basic auth / Cloudflare Access）上做。
+
+前端开发（`bun run dev` 不挡入口）：
 
 ```bash
 cd src && bun install && bun run dev

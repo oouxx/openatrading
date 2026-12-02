@@ -83,6 +83,9 @@ pub struct ServiceConfig {
     pub db_path: String,
     #[serde(default = "default_web_bind")]
     pub web_bind: String,
+    /// `/app?secret=...` 的入口密码（支持 `${ENV}`）；空 = 不做门槛。
+    #[serde(default)]
+    pub app_secret: Option<String>,
 }
 
 fn default_db_path() -> String {
@@ -134,6 +137,7 @@ impl AppConfig {
             service: ServiceConfig {
                 db_path: default_db_path(),
                 web_bind: default_web_bind(),
+                app_secret: None,
             },
             cron: None,
             social: None,
@@ -192,6 +196,7 @@ impl AppConfig {
             service: raw.service.unwrap_or_else(|| ServiceConfig {
                 db_path: default_db_path(),
                 web_bind: default_web_bind(),
+                app_secret: None,
             }),
             cron: raw.cron,
             social: raw.social,
@@ -201,7 +206,13 @@ impl AppConfig {
     }
 
     fn merge(&mut self, other: Self) {
+        // 项目配置通常只写 db_path / web_bind。`[service]` 是整段覆盖，
+        // 但 `app_secret` 只在用户配置里写，别被项目配置顺手清掉。
+        let app_secret = self.service.app_secret.take();
         self.service = other.service;
+        if self.service.app_secret.is_none() {
+            self.service.app_secret = app_secret;
+        }
         if other.cron.is_some() {
             self.cron = other.cron;
         }

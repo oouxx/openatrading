@@ -1,4 +1,5 @@
 pub mod agent_ws;
+pub mod app_gate;
 pub mod attachments_api;
 pub mod automations;
 pub mod cache;
@@ -45,6 +46,10 @@ pub struct AppState {
     pub market_hub: Arc<market_stream::MarketStreamHub>,
     /// 自动化调度中枢(定时任务 CRUD/触发/收件箱)。
     pub automation: Arc<openatrading_core::automation::AutomationHub>,
+    /// `/app` 的入口密码（`[service] app_secret`）；`None` = 不做门槛。
+    ///
+    /// 只用于 `/api/app/*` 的入口校验，**不是** API 鉴权：其余 `/api/*` 仍然开放。
+    pub app_secret: Option<String>,
     /// Tauri-only: sessions that already have a background event-forward task.
     /// Guards against creating a new subscription + forward task on every
     /// `send_prompt`, which would deliver every event N times (WebSocket path
@@ -199,6 +204,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/watchlist", post(web::add_watchlist))
         .route("/api/watchlist/:code", delete(web::delete_watchlist))
         .route("/api/about", get(web::get_about))
+        .merge(app_gate::routes())
         .route(
             "/api/attachments",
             // 体积限制由 handler 自己按单文件/会话配额执行，这里必须关掉

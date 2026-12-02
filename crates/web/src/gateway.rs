@@ -27,6 +27,8 @@ pub struct GatewayConfig {
     pub mcp: openatrading_core::llm::McpConfigStore,
     /// 自动化调度中枢(由调用方 attach + start)。
     pub automation: Arc<openatrading_core::automation::AutomationHub>,
+    /// `/app` 的入口密码；`None` / 空 = 不做门槛。
+    pub app_secret: Option<String>,
 }
 
 impl Gateway {
@@ -66,6 +68,10 @@ impl Gateway {
             market_hub: market_stream::MarketStreamHub::new(),
             forward_tasks: std::sync::Mutex::new(std::collections::HashMap::new()),
             automation: config.automation,
+            app_secret: config
+                .app_secret
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
         });
 
         // Seed config roles first, then discover disk roles (config wins).
