@@ -1,4 +1,5 @@
 use anyhow::Result;
+use pi_coding_agent::core::agent_session::PromptOptions;
 use pi_coding_agent::core::model_registry::ModelRegistry;
 use pi_coding_agent::core::settings_manager::SettingsManager;
 use serde::Deserialize;
@@ -7,9 +8,8 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::context::AppContext;
+use crate::llm::SessionHandle;
 use crate::social::current_model_display;
-
-const MAX_HISTORY_MESSAGES: usize = 40;
 
 pub struct TelegramBotConfig {
     pub bot_token: String,
@@ -20,8 +20,11 @@ pub struct TelegramBot {
     bot_token: String,
     chat_id: String,
     ctx: AppContext,
-    /// 进程内对话历史（`role` / `content` 成对），重启即丢。
-    history: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// 当前对话的 pi-rs 会话 id；`None` = 下一条消息新建。
+    ///
+    /// 会话内容由 pi-rs 自己持久化（`$PI_RS_HOME/agent/sessions/*.jsonl`），
+    /// 这里只记「现在在跟哪条会话聊」：`/new` 会让它归位。
+    session_id: Arc<Mutex<Option<String>>>,
     client: reqwest::Client,
 }
 
@@ -119,6 +122,9 @@ fn keyboard_json(rows: &[Vec<InlineButton>]) -> serde_json::Value {
 /// 确定性模型目录：按 provider 分组排序，model 按 id 排序去重。
 /// callback_data 用下标回查，渲染与回调使用同一构建逻辑，保证下标一致。
 fn model_catalog() -> Vec<(String, Vec<(String, String)>)> {
+    // `/model` 可能在第一条消息之前就被调用，先确保内建 provider / 模型目录已注册
+    // （幂等：清空后重新注册），否则菜单里只有测试 provider。
+    pi_coding_agent::pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
     let registry = ModelRegistry::new(ModelRegistry::builtin_models_list());
     let mut grouped: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for m in registry.get_models() {
@@ -197,7 +203,7 @@ impl TelegramBot {
             bot_token: config.bot_token,
             chat_id: config.chat_id,
             ctx,
-            history: Arc::new(Mutex::new(Vec::new())),
+            session_id: Arc::new(Mutex::new(None)),
             client: reqwest::Client::new(),
         }
     }
@@ -218,7 +224,7 @@ impl TelegramBot {
                     },
                     {
                         "command": "new",
-                        "description": "开始新对话，清空当前会话历史"
+                        "description": "开始新对话"
                     }
                 ]
             }))
@@ -367,10 +373,10 @@ impl TelegramBot {
     async fn handle_message(&self, text: &str) -> Result<()> {
         let trimmed = text.trim();
 
-        // 普通消息：直接对话；第一条消息就是新会话的起点，历史在内存里累积。
+        // 普通消息：在当前对话里直接问；没有对话就建一条。
         if !trimmed.starts_with('/') {
             let msg_id = self.send_message("🤔 正在思考...").await?;
-            if let Err(e) = self.stream_ask(trimmed, msg_id).await {
+            if let Err(e) = self.ask(trimmed, msg_id).await {
                 self.edit_message(msg_id, &format!("❌ 处理失败: {e}"))
                     .await?;
             }
@@ -381,17 +387,11 @@ impl TelegramBot {
 
         match cmd {
             "/new" => {
-                let mut history = self.history.lock().await;
-                let had_history = !history.is_empty();
-                history.clear();
-                drop(history);
-
-                let reply = if had_history {
-                    "🗑 已清空对话历史，开始新会话"
-                } else {
-                    "当前没有进行中的对话，直接发消息即可开始"
-                };
-                self.send_message(reply).await?;
+                if let Some(id) = self.session_id.lock().await.take() {
+                    self.ctx.pool.close_session(&id).await;
+                }
+                self.send_message("🆕 已开始新对话（上一段对话保留在会话列表）")
+                    .await?;
             }
             "/model" => {
                 let text = format!(
@@ -403,7 +403,7 @@ impl TelegramBot {
             }
             _ => {
                 self.send_message(
-                    "未知命令。直接发送消息即可与 agent 对话。\n可用命令:\n/new — 清空会话历史\n/model — 查看/切换模型（弹出菜单）",
+                    "未知命令。直接发送消息即可与 agent 对话。\n可用命令:\n/new — 开始新对话\n/model — 查看/切换模型（弹出菜单）",
                 )
                 .await?;
             }
@@ -412,46 +412,67 @@ impl TelegramBot {
         Ok(())
     }
 
-    async fn stream_ask(&self, question: &str, msg_id: i64) -> Result<()> {
-        let mut user_msg = String::new();
-        {
-            let history = self.history.lock().await;
-            for msg in history.iter() {
-                let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
-                let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                user_msg.push_str(&format!("\n{role}: {content}"));
+    /// 当前对话的会话：内存里有就用，没有就新建。
+    ///
+    /// 池里的 actor 被驱逐时按 id 从磁盘续上（pi-rs 的 session 持久化）。
+    async fn session(&self) -> Result<SessionHandle> {
+        if let Some(id) = self.session_id.lock().await.clone() {
+            match self.ctx.pool.get_or_resume(&id).await {
+                Ok(handle) => return Ok(handle),
+                Err(e) => crate::log::warn!("[telegram-bot] resume {id} failed: {e}"),
             }
         }
-        user_msg.push_str(&format!("\n\nuser: {question}"));
 
         let cwd = std::env::current_dir()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let answer = self
+        let id = self
             .ctx
             .pool
-            .prompt_once(&cwd, &user_msg)
+            .create_session(&cwd)
             .await
-            .unwrap_or_else(|e| format!("❌ LLM 调用失败: {e}"));
+            .map_err(anyhow::Error::msg)?;
+        let handle = self
+            .ctx
+            .pool
+            .get_session(&id)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("session not found after create"))?;
+        *self.session_id.lock().await = Some(id);
+        Ok(handle)
+    }
 
+    /// 把当前对话切到指定模型；没有对话时什么都不做（新对话会读默认值）。
+    ///
+    /// 先切对话再写默认值：`set_model` 会校验该模型有没有可用凭据，失败时
+    /// 不该把全局默认也指过去。
+    async fn switch_live_model(&self, provider: &str, model_id: &str) -> Result<(), String> {
+        let Some(id) = self.session_id.lock().await.clone() else {
+            return Ok(());
+        };
+        let handle = match self.ctx.pool.get_or_resume(&id).await {
+            Ok(handle) => handle,
+            Err(e) => {
+                crate::log::warn!("[telegram-bot] resume {id} for model switch failed: {e}");
+                return Ok(());
+            }
+        };
+        handle.set_model(provider, model_id).await
+    }
+
+    /// 在当前对话里提问，把答复编辑进占位消息。
+    async fn ask(&self, question: &str, msg_id: i64) -> Result<()> {
+        let handle = self.session().await?;
+        handle
+            .prompt(question, PromptOptions::default())
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let answer = handle
+            .last_assistant_text()
+            .await
+            .unwrap_or_else(|| "（本轮没有输出）".to_string());
         self.edit_message(msg_id, &answer).await?;
-
-        let mut history = self.history.lock().await;
-        history.push(serde_json::json!({
-            "role": "user",
-            "content": question,
-        }));
-        history.push(serde_json::json!({
-            "role": "assistant",
-            "content": answer,
-        }));
-
-        if history.len() > MAX_HISTORY_MESSAGES {
-            let excess = history.len() - MAX_HISTORY_MESSAGES;
-            history.drain(0..excess);
-        }
-
         Ok(())
     }
 
@@ -575,23 +596,38 @@ impl TelegramBot {
 
                 if let Some((pi, model_id)) = selection {
                     let provider = catalog[pi].0.clone();
-                    let cwd = std::env::current_dir()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    SettingsManager::create(&cwd, None)
-                        .set_default_model_and_provider(&provider, &model_id);
-                    crate::log::info!("[telegram-bot] model switched to {provider}/{model_id}");
-                    let _ = self
-                        .edit_message(
-                            msg_id,
-                            &format!(
-                                "✅ 当前模型已切换为: *{}*",
-                                md_sanitize(&format!("{provider}/{model_id}"))
-                            ),
-                        )
-                        .await;
-                    let _ = self.answer_callback(&cb.id, Some("✅ 已切换模型")).await;
+                    match self.switch_live_model(&provider, &model_id).await {
+                        Ok(()) => {
+                            let cwd = std::env::current_dir()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            SettingsManager::create(&cwd, None)
+                                .set_default_model_and_provider(&provider, &model_id);
+                            crate::log::info!(
+                                "[telegram-bot] model switched to {provider}/{model_id}"
+                            );
+                            let _ = self
+                                .edit_message(
+                                    msg_id,
+                                    &format!(
+                                        "✅ 当前模型已切换为: *{}*",
+                                        md_sanitize(&format!("{provider}/{model_id}"))
+                                    ),
+                                )
+                                .await;
+                            let _ = self.answer_callback(&cb.id, Some("✅ 已切换模型")).await;
+                        }
+                        Err(e) => {
+                            crate::log::warn!(
+                                "[telegram-bot] switch model to {provider}/{model_id} failed: {e}"
+                            );
+                            let _ = self
+                                .edit_message(msg_id, &format!("❌ 切换失败: {}", md_sanitize(&e)))
+                                .await;
+                            let _ = self.answer_callback(&cb.id, Some("❌ 切换失败")).await;
+                        }
+                    }
                 } else {
                     let _ = self
                         .answer_callback(&cb.id, Some("菜单已过期，请重新发送 /model"))

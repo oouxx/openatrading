@@ -107,6 +107,13 @@ pub enum SessionMsg {
     LastAssistantText {
         reply: oneshot::Sender<Option<String>>,
     },
+    /// Switch this session's model. `persist = false`: global defaults are
+    /// written by callers that own that decision (Telegram `/model`).
+    SetModel {
+        provider: String,
+        model_id: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     /// Apply a new built-in extension filter to this session. The actor
     /// restores from its creation-time baseline and removes disabled tools,
     /// then rejects future prompts for disabled extension commands.
@@ -232,6 +239,25 @@ impl SessionHandle {
             .send(SessionMsg::LastAssistantText { reply: reply_tx })
             .ok()?;
         reply_rx.await.ok().flatten()
+    }
+
+    /// Switch this session's model (session-scoped; callers write the global
+    /// defaults themselves, e.g. the Telegram `/model` menu).
+    ///
+    /// # Errors
+    /// Unknown provider/model, missing credentials, or a dead actor.
+    pub async fn set_model(&self, provider: &str, model_id: &str) -> Result<(), String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionMsg::SetModel {
+                provider: provider.to_string(),
+                model_id: model_id.to_string(),
+                reply: reply_tx,
+            })
+            .map_err(|_| "session actor closed".to_string())?;
+        reply_rx
+            .await
+            .map_err(|_| "session actor dropped reply".to_string())?
     }
 
     /// Replace this session's built-in extension filters immediately.
@@ -440,6 +466,18 @@ impl SessionActor {
                 NextEvent::Command(Some(SessionMsg::LastAssistantText { reply })) => {
                     let text = self.session.get_last_assistant_text().await;
                     let _ = reply.send(text);
+                }
+                NextEvent::Command(Some(SessionMsg::SetModel {
+                    provider,
+                    model_id,
+                    reply,
+                })) => {
+                    let model = self.session.get_model_registry().find(&provider, &model_id);
+                    let result = match model {
+                        Some(model) => self.session.set_model(model, false).await,
+                        None => Err(format!("unknown model {provider}/{model_id}")),
+                    };
+                    let _ = reply.send(result);
                 }
                 NextEvent::Command(Some(SessionMsg::ApplyExtensionToggles {
                     disabled_tools,
