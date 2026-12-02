@@ -4617,8 +4617,8 @@ dependencies = [
 
 [[package]]
 name = "pi-agent-core"
-version = "1.87.16"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+version = "1.87.18"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4642,8 +4642,8 @@ dependencies = [
 
 [[package]]
 name = "pi-ai"
-version = "1.87.16"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+version = "1.87.18"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4661,8 +4661,8 @@ dependencies = [
 
 [[package]]
 name = "pi-coding-agent"
-version = "1.87.16"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+version = "1.87.18"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -4701,8 +4701,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extension-api"
-version = "1.87.16"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+version = "1.87.18"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "async-trait",
  "futures",
@@ -4714,8 +4714,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extensions"
-version = "1.87.16"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+version = "1.87.18"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "async-trait",
  "pi-extension-api",
@@ -4728,8 +4728,8 @@ dependencies = [
 
 [[package]]
 name = "pi-mcp"
-version = "1.87.16"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+version = "1.87.18"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4749,8 +4749,8 @@ dependencies = [
 
 [[package]]
 name = "pi-tui"
-version = "1.87.16"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+version = "1.87.18"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "anstyle",
  "arboard",
@@ -8641,7 +8641,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 [[package]]
 name = "xai-grok-markdown"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "anstyle",
  "anstyle-lossy",
@@ -8663,7 +8663,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-markdown-core"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "pulldown-cmark",
  "strum 0.27.2",
@@ -8672,7 +8672,7 @@ dependencies = [
 [[package]]
 name = "xai-ratatui-textarea"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.16#2b6379f3fd1086605fee0e7c35629d2670570f13"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
 dependencies = [
  "crossterm",
  "ratatui",
