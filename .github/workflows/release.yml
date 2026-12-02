@@ -188,8 +188,12 @@ jobs:
     needs: meta
     if: github.event_name == 'push' || inputs.macos
     # macos-14 已于 2026-11-02 退役（brownout 期间任务会被直接判失败）。
-    # 固定 macos-15（arm64，与 macos-14 同为 Apple Silicon），不用 macos-latest：
-    # 后者已指向 macos-26，未来还会再漂移，发版流水线需要确定性。
+    # 固定 macos-15（arm64），不用 macos-latest：后者已指向 macos-26，未来还会
+    # 再漂移，发版流水线需要确定性。
+    #
+    # 只发布 Apple Silicon（aarch64）：Intel Mac 的 DMG / 更新包从 v0.29 起下线，
+    # cask 声明 `depends_on arch: :arm64`。少一次交叉构建也顺带绕开了连续两次
+    # DMG 打包偶发的 hdiutil "Resource busy"。
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -208,31 +212,18 @@ jobs:
           workspaces: . -> target
           # 换镜像时一并换 key：不复用 macOS 14 SDK 下编出来的 target/ 产物
           shared-key: macos-15
-      - name: 加 x86_64 target
-        run: rustup target add x86_64-apple-darwin
-      - name: 构建 CLI（两个架构）
+      - name: 构建 CLI（aarch64）
         env:
           GIT_VERSION: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          cargo build --release -p openatrading-cli --target aarch64-apple-darwin
-          cargo build --release -p openatrading-cli --target x86_64-apple-darwin
-      - name: 构建桌面端（aarch64 native）
+        run: cargo build --release -p openatrading-cli --target aarch64-apple-darwin
+      - name: 构建桌面端（aarch64，DMG 失败自动重试）
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: bunx @tauri-apps/cli@^2 build --target aarch64-apple-darwin
-      - name: 验证 aarch64 签名
+        run: bash scripts/tauri-build-macos.sh aarch64-apple-darwin
+      - name: 验证签名
         run: bash scripts/verify-macos-signature.sh target/aarch64-apple-darwin/release/bundle/macos/openatrading.app
-      - name: 构建桌面端（x86_64 cross）
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: bunx @tauri-apps/cli@^2 build --target x86_64-apple-darwin
-      - name: 验证 x64 签名
-        run: bash scripts/verify-macos-signature.sh target/x86_64-apple-darwin/release/bundle/macos/openatrading.app
       - name: 收集产物
         env:
           V: ${{ needs.meta.outputs.version }}
@@ -240,22 +231,15 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           cp target/aarch64-apple-darwin/release/openatrading dist/openatrading-aarch64-apple-darwin
-          cp target/x86_64-apple-darwin/release/openatrading  dist/openatrading-x86_64-apple-darwin
           # dmg 里会有一个挂载用的 rw.*.dmg，必须排除
           find target -type f -name "openatrading_${V}_*.dmg" ! -name 'rw.*' -exec cp {} dist/ \;
-          # updater 产物：两个架构的输出同名，按 latest.json 的 platform key 重命名
-          for pair in "aarch64:darwin-aarch64" "x86_64:darwin-x86_64"; do
-            arch="${pair%%:*}"
-            key="${pair##*:}"
-            src="target/${arch}-apple-darwin/release/bundle/macos/openatrading.app.tar.gz"
-            [ -f "$src" ] || { echo "::error::缺少 ${arch} 更新包"; exit 1; }
-            cp "$src" "dist/openatrading-${key}.app.tar.gz"
-            cp "${src}.sig" "dist/openatrading-${key}.app.tar.gz.sig"
-          done
+          # updater 产物：按 latest.json 的 platform key 命名
+          src="target/aarch64-apple-darwin/release/bundle/macos/openatrading.app.tar.gz"
+          [ -f "$src" ] || { echo "::error::缺少 aarch64 更新包"; exit 1; }
+          cp "$src" "dist/openatrading-darwin-aarch64.app.tar.gz"
+          cp "${src}.sig" "dist/openatrading-darwin-aarch64.app.tar.gz.sig"
           ls -l dist
-          for a in x64 aarch64; do
-            [ -f "dist/openatrading_${V}_${a}.dmg" ] || { echo "::error::缺少 ${a} DMG"; exit 1; }
-          done
+          [ -f "dist/openatrading_${V}_aarch64.dmg" ] || { echo "::error::缺少 aarch64 DMG"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -367,7 +351,6 @@ jobs:
           V: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          echo "x64=$(sha256sum "dist/openatrading_${V}_x64.dmg" | awk '{print $1}')"      >> "$GITHUB_OUTPUT"
           echo "aarch64=$(sha256sum "dist/openatrading_${V}_aarch64.dmg" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: 上传 DMG 到 tap release
         env:
@@ -389,7 +372,6 @@ jobs:
         env:
           BREW_CASK: tap/Casks/openatrading.rb
           BREW_VERSION: ${{ needs.meta.outputs.version }}
-          BREW_SHA_X64: ${{ steps.sha.outputs.x64 }}
           BREW_SHA_AARCH64: ${{ steps.sha.outputs.aarch64 }}
         run: ruby scripts/update-cask.rb
       - name: 提交并推送 cask

@@ -144,6 +144,8 @@ docker compose up -d --no-build
 
 ### 桌面端（Tauri）
 
+macOS 桌面端只提供 **Apple Silicon（arm64）** 包；Intel Mac 自 v0.29 起不再发布。
+
 从 Homebrew 安装（推荐）：
 
 ```bash

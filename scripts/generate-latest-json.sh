@@ -4,8 +4,7 @@
 # 用法：generate-latest-json.sh <dist 目录> <版本号> <owner/repo>
 #
 # dist 目录里应包含各平台的更新包及其 `.sig`：
-#   openatrading-darwin-aarch64.app.tar.gz(.sig)
-#   openatrading-darwin-x86_64.app.tar.gz(.sig)
+#   openatrading-darwin-aarch64.app.tar.gz(.sig)   # macOS 只发 Apple Silicon
 #   openatrading_<version>_aarch64.AppImage(.sig)   # Linux 直接使用 AppImage
 #   openatrading_<version>_amd64.AppImage(.sig)
 #   openatrading-windows-x86_64.nsis.zip(.sig)
@@ -47,8 +46,8 @@ add_platform() {
     echo "  + ${key}"
 }
 
+# macOS 只发 Apple Silicon：Intel 用户的更新包自 v0.29 起不再产出。
 add_platform darwin-aarch64 openatrading-darwin-aarch64.app.tar.gz
-add_platform darwin-x86_64 openatrading-darwin-x86_64.app.tar.gz
 # Tauri 的 Linux updater 直接下载/替换 AppImage，没有额外的 tar.gz。
 add_platform linux-aarch64 "openatrading_${VERSION}_aarch64.AppImage"
 add_platform linux-x86_64 "openatrading_${VERSION}_amd64.AppImage"

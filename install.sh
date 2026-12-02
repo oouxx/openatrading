@@ -139,6 +139,11 @@ if [ "$MODE" = "desktop" ]; then
   trap 'rm -rf "$TMP_DIR"' EXIT
 
   if [ "$UNAME_S" = "Darwin" ]; then
+    if [ "$ARCH" != "aarch64" ]; then
+      echo "❌ macOS 桌面端仅支持 Apple Silicon（arm64）"
+      echo "   Intel Mac 自 v0.29 起不再发布；旧版本见 ${RELEASES_LATEST}"
+      exit 1
+    fi
     ASSET_NAME="openatrading_${ARCH}.dmg"
 
     if ! try_download "$ASSET_NAME" "$TMP_DIR/$ASSET_NAME"; then

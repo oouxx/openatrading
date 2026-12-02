@@ -149,7 +149,9 @@ export default function LandingPage() {
                 </a>
               </Button>
             </div>
-            <p className="text-tertiary text-caption mt-6">开源免费 · macOS / Windows / Linux</p>
+            <p className="text-tertiary text-caption mt-6">
+              开源免费 · macOS（Apple Silicon） / Windows / Linux
+            </p>
           </div>
 
           <ProductPreview />
@@ -197,7 +199,9 @@ export default function LandingPage() {
                 <Monitor className="text-brand size-4" aria-hidden />
                 桌面端
               </h3>
-              <p className="text-secondary text-caption mt-2">macOS / Windows / Linux</p>
+              <p className="text-secondary text-caption mt-2">
+                macOS（Apple Silicon） / Windows / Linux
+              </p>
               <Button asChild size="sm" className="mt-5 self-start">
                 <a href={RELEASES}>
                   <Download />
