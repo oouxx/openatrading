@@ -539,11 +539,18 @@ pub enum HistoryBlock {
         text: String,
     },
     Image {
-        /// Raw base64 image data (no `data:image/…;base64,` prefix).
-        data: String,
+        /// 内联 base64。落盘成功后为空（只在写盘失败时兜底）。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
         /// Media type, e.g. `image/png`.
         #[serde(rename = "mimeType")]
         mime_type: String,
+        /// 图片缓存里的绝对路径（桌面端走 Tauri asset 协议）。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// Web 端的相对地址 `/api/images/<name>`。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     /// A non-image attachment. Only the metadata is surfaced: the extracted
     /// text stays in the prompt and is stripped from the visible message.
@@ -590,8 +597,23 @@ pub(crate) fn read_messages_from_disk(
 /// Turn a slice of `AgentMessage`s into the serializable history shape,
 /// joining `ToolResult` messages onto the `ToolUse` block that issued the call
 /// (keyed by `tool_call_id`) so the frontend can render results inline.
+#[cfg(test)]
 pub(crate) fn messages_to_session_messages(
     messages: &[openatrading_core::llm::AgentMessage],
+) -> Vec<SessionMessage> {
+    convert_messages(messages, false)
+}
+
+/// 历史接口专用：图片落盘成 path/url，不再把 base64 塞进响应。
+pub(crate) fn messages_to_session_messages_cached(
+    messages: &[openatrading_core::llm::AgentMessage],
+) -> Vec<SessionMessage> {
+    convert_messages(messages, true)
+}
+
+fn convert_messages(
+    messages: &[openatrading_core::llm::AgentMessage],
+    spill_images: bool,
 ) -> Vec<SessionMessage> {
     use openatrading_core::llm::pi_ai_types::ContentBlock;
     use openatrading_core::llm::AgentMessage;
@@ -681,9 +703,23 @@ pub(crate) fn messages_to_session_messages(
                         });
                     }
                     ContentBlock::Image { data, mime_type } => {
-                        blocks.push(HistoryBlock::Image {
-                            data: data.clone(),
-                            mime_type: mime_type.clone(),
+                        let stored = spill_images
+                            .then(|| crate::image_store::spill(data, mime_type))
+                            .flatten();
+                        blocks.push(match stored {
+                            Some(stored) => HistoryBlock::Image {
+                                data: None,
+                                mime_type: mime_type.clone(),
+                                path: Some(stored.path),
+                                url: Some(format!("/api/images/{}", stored.name)),
+                            },
+                            // 没开落盘 / 落盘失败：保留 base64，图不能丢。
+                            None => HistoryBlock::Image {
+                                data: Some(data.clone()),
+                                mime_type: mime_type.clone(),
+                                path: None,
+                                url: None,
+                            },
                         });
                     }
                 }
@@ -716,7 +752,7 @@ pub async fn get_session_messages(
     // On panic (e.g. a corrupt session file that fails `SessionManager::open`),
     // surface it in the logs rather than silently swallowing it.
     match tokio::task::spawn_blocking(move || read_messages_from_disk(&id)).await {
-        Ok(messages) => Ok(Json(messages_to_session_messages(&messages))),
+        Ok(messages) => Ok(Json(messages_to_session_messages_cached(&messages))),
         Err(join_err) => {
             openatrading_core::log::error!("get_session_messages: read task failed: {join_err}");
             Ok(Json(Vec::new()))
@@ -940,9 +976,12 @@ fn ai_commands(disabled_commands: &[String]) -> Vec<CommandSpec> {
 pub async fn list_sessions_inner(state: &Arc<AppState>) -> Vec<serde_json::Value> {
     use std::path::Path;
 
-    let dir = Path::new(&state.ctx.session_dir);
+    // 只扫头部/尾部而不是整份反序列化（见 `session_index`）。
+    let dir = state.ctx.session_dir.clone();
     let infos =
-        pi_coding_agent::core::session_manager::list_sessions_concurrent(dir, None, None).await;
+        tokio::task::spawn_blocking(move || crate::session_index::list_sessions(Path::new(&dir)))
+            .await
+            .unwrap_or_default();
 
     let mut sessions = Vec::with_capacity(infos.len());
     for info in infos {
@@ -1091,8 +1130,10 @@ mod tests {
         let user = &out[0];
         assert_eq!(user.content, "look at this chart");
         match &user.blocks[1] {
-            HistoryBlock::Image { data, mime_type } => {
-                assert_eq!(data, "aGVsbG8=");
+            HistoryBlock::Image {
+                data, mime_type, ..
+            } => {
+                assert_eq!(data.as_deref(), Some("aGVsbG8="));
                 assert_eq!(mime_type, "image/png");
             }
             other => panic!("expected Image block, got {other:?}"),

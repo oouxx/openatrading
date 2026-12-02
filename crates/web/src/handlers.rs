@@ -1770,7 +1770,7 @@ pub async fn get_session_messages_data(
                 Vec::new()
             }
         };
-    let session_messages = chat::messages_to_session_messages(&messages);
+    let session_messages = chat::messages_to_session_messages_cached(&messages);
     Ok(serde_json::to_value(session_messages).unwrap_or_default())
 }
 

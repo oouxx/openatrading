@@ -206,6 +206,7 @@ interface CacheStats {
   httpCache: { entries: number; bytes: number }
   attachments: CacheDirStats
   temp: CacheDirStats
+  images: CacheDirStats
   totalBytes: number
   /** Unix 毫秒；`null` 表示从未清理过。 */
   lastClearedAt: number | null
@@ -1138,6 +1139,17 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                     <span className="text-primary font-number text-caption">
                       {cacheStats
                         ? `${cacheStats.temp.files} 个 · ${formatFileSize(cacheStats.temp.bytes)}`
+                        : "—"}
+                    </span>
+                  }
+                />
+                <SettingRow
+                  label="图片缓存"
+                  hint={cacheStats?.images.path ?? "目录尚未创建"}
+                  control={
+                    <span className="text-primary font-number text-caption">
+                      {cacheStats
+                        ? `${cacheStats.images.files} 个 · ${formatFileSize(cacheStats.images.bytes)}`
                         : "—"}
                     </span>
                   }

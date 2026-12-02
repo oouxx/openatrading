@@ -28,10 +28,13 @@ futures = { workspace = true }
 reqwest = { workspace = true }
 thiserror = "2"
 uuid = "1"
+base64 = "0.22"
+sha2 = "0.10"
 
 [dev-dependencies]
 http-body-util = "0.1"
 tower = "0.5"
+tempfile = "3"
 
 [lints]
 workspace = true

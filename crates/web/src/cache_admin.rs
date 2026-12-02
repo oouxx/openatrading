@@ -5,6 +5,7 @@
 //! 1. 行情/舆情响应缓存（内存 moka，进程内唯一）
 //! 2. 附件落盘缓存（`<data_dir>/attachments`）
 //! 3. 工具临时文件（`<data_dir>/tmp`）
+//! 4. 历史图片缓存（`<data_dir>/image-cache`，可随时从会话文件重建）
 //!
 //! 会话记录、角色、模拟盘数据**不在这里**：那是用户数据，删了不可恢复。
 //!
@@ -50,6 +51,11 @@ pub fn cache_targets(data_dir: &Path) -> Vec<CacheTarget> {
             path: data_dir.join(temp_files::TEMP_DIR_NAME),
             counter: temp_files::dir_usage,
         },
+        CacheTarget {
+            name: "images",
+            path: data_dir.join(crate::image_store::IMAGE_CACHE_DIR_NAME),
+            counter: temp_files::dir_usage,
+        },
     ]
 }
 
@@ -80,11 +86,15 @@ pub fn stats_payload(
         .shift_remove("attachments")
         .unwrap_or_else(|| json!(null));
     let temp = by_name.shift_remove("temp").unwrap_or_else(|| json!(null));
+    let images = by_name
+        .shift_remove("images")
+        .unwrap_or_else(|| json!(null));
 
     json!({
         "httpCache": { "entries": http_entries, "bytes": http_bytes },
         "attachments": attachments,
         "temp": temp,
+        "images": images,
         "totalBytes": total,
         "lastClearedAt": state.last_cleared_at,
         "lastFreedBytes": state.last_freed_bytes,
@@ -223,7 +233,7 @@ mod tests {
     }
 
     fn seed(targets: &[CacheTarget]) {
-        for (target, files) in targets.iter().zip([2usize, 1usize]) {
+        for (target, files) in targets.iter().zip([2usize, 1usize, 1usize]) {
             std::fs::create_dir_all(target.path.join("sess"))
                 .unwrap_or_else(|e| panic!("mkdir: {e}"));
             for i in 0..files {
@@ -258,8 +268,10 @@ mod tests {
         assert_eq!(payload["attachments"]["bytes"], 32);
         assert_eq!(payload["temp"]["files"], 1);
         assert_eq!(payload["temp"]["bytes"], 16);
+        assert_eq!(payload["images"]["files"], 1);
+        assert_eq!(payload["images"]["bytes"], 16);
         // 合计把内存缓存也算进去，否则 UI 的「合计」少一块。
-        assert_eq!(payload["totalBytes"], 1024 + 32 + 16);
+        assert_eq!(payload["totalBytes"], 1024 + 32 + 16 + 16);
         assert_eq!(payload["lastClearedAt"], 1_700_000_000_000u64);
         assert_eq!(payload["lastFreedBytes"], 4096);
 
@@ -274,6 +286,7 @@ mod tests {
 
         assert_eq!(payload["attachments"]["files"], 0);
         assert_eq!(payload["temp"]["bytes"], 0);
+        assert_eq!(payload["images"]["files"], 0);
         assert_eq!(payload["totalBytes"], 0);
         assert!(payload["lastClearedAt"].is_null(), "从未清理时为空");
 
@@ -288,7 +301,7 @@ mod tests {
 
         let outcome = clear_targets(&root, &targets);
 
-        assert_eq!(outcome.removed, DirUsage::new(3, 48));
+        assert_eq!(outcome.removed, DirUsage::new(4, 64));
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
         assert_eq!(
             outcome
@@ -296,7 +309,7 @@ mod tests {
                 .iter()
                 .map(|(name, _, usage)| (*name, usage.files))
                 .collect::<Vec<_>>(),
-            vec![("attachments", 2), ("temp", 1)]
+            vec![("attachments", 2), ("temp", 1), ("images", 1)]
         );
         // 目录保留，下一轮写缓存不用再建。
         for target in &targets {

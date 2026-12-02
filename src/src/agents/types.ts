@@ -7,8 +7,20 @@
 /** A single renderable unit inside a turn. */
 export type TranscriptBlock =
   | { type: "text"; id: string; content: string; streaming: boolean }
-  /** `url` 用于乐观渲染（本地 blob）；历史消息走 `data`（后端回放的 base64）。 */
-  | { type: "image"; id: string; data: string; mimeType: string; url?: string }
+  /**
+   * 图片来源三选一：
+   * - `url`：乐观渲染的本地 blob，或 Web 端 `/api/images/<hash>`；
+   * - `path`：桌面端磁盘缓存路径（走 Tauri asset 协议）；
+   * - `data`：后端落盘失败时的 base64 兜底。
+   */
+  | {
+      type: "image"
+      id: string
+      data?: string
+      mimeType: string
+      url?: string
+      path?: string
+    }
   | { type: "file"; id: string; name: string; size: number }
   | { type: "thinking"; id: string; content: string; streaming: boolean }
   | {
@@ -172,10 +184,14 @@ export type HistoryBlock =
   | { type: "text"; text: string }
   | {
       type: "image"
-      /** Raw base64 image data (no `data:image/…;base64,` prefix). */
-      data: string
+      /** 内联 base64；后端落盘成功后不再下发。 */
+      data?: string
       /** Media type, e.g. `image/png`. */
       mimeType: string
+      /** 图片缓存里的绝对路径（桌面端 asset 协议用）。 */
+      path?: string
+      /** Web 端相对地址 `/api/images/<name>`。 */
+      url?: string
     }
   | {
       type: "file"

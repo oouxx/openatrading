@@ -662,6 +662,8 @@ function historyBlockToTranscriptBlock(block: HistoryBlock): TranscriptBlock | n
         id: newBlockId(),
         data: block.data,
         mimeType: block.mimeType,
+        path: block.path,
+        url: block.url,
       }
     case "file":
       return {

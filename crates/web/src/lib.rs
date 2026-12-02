@@ -8,10 +8,12 @@ pub mod chat;
 pub mod chat_session;
 pub mod gateway;
 pub mod handlers;
+pub mod image_store;
 pub mod in_flight;
 pub mod layouts;
 pub mod market_stream;
 pub mod mcp;
+pub mod session_index;
 pub mod web;
 
 use cache::AppCache;
@@ -204,6 +206,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/watchlist", post(web::add_watchlist))
         .route("/api/watchlist/:code", delete(web::delete_watchlist))
         .route("/api/about", get(web::get_about))
+        .route("/api/images/:name", get(image_store::get_image))
         .merge(app_gate::routes())
         .route(
             "/api/attachments",

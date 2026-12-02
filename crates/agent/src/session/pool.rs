@@ -260,6 +260,11 @@ impl SessionPool {
         if let Some(handle) = self.sessions.lock().await.pop(session_id) {
             handle.shutdown().await;
         }
+        // 显式关闭（删会话 / 一次性会话跑完 / bot `/new`）之后不会再用这个 id：
+        // 每个 `SessionEventState` 都带着 512 条序列化事件的环形缓冲，留着会按
+        // 「进程里跑过的会话数」持续涨内存。LRU 淘汰走 `evict_on_put`，不经过
+        // 这里，所以被淘汰的会话仍能按原 seq 续上。
+        self.event_states.lock().await.remove(session_id);
     }
 
     /// Apply built-in extension filters to every active session.

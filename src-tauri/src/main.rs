@@ -853,6 +853,19 @@ fn main() {
             restart_app
         ])
         .setup(|app| {
+            // 历史图片由磁盘缓存经 asset 协议直接读，base64 不再进 webview 堆。
+            // scope 写在运行时（而不是 tauri.conf）是因为数据根可被
+            // OPENATRADING_HOME 重定位。
+            let image_cache_dir = openatrading_web::image_store::cache_dir();
+            let _ = std::fs::create_dir_all(&image_cache_dir);
+            if let Err(error) = app.asset_protocol_scope().allow_directory(&image_cache_dir, false)
+            {
+                eprintln!(
+                    "[image-cache] 无法加入 asset scope {}: {error}",
+                    image_cache_dir.display()
+                );
+            }
+
             // 桌面端调度器：与 gateway 共用租约，拿不到时自动待命。
             let state = app.state::<Arc<AppState>>();
             let hub = state.automation.clone();

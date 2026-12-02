@@ -517,6 +517,17 @@ impl SessionActor {
                             }
                         }
                     }
+                    // 扩展先自行收尾，再显式关掉 MCP 连接：McpServerConnection 没有
+                    // Drop，空闲淘汰 / 删会话 / 改配置重启时只 abort 会把 MCP 子进程
+                    // 留在后台（按 pi-rs teardown 的顺序，每步都带超时）。
+                    let step = std::time::Duration::from_secs(5);
+                    let _ =
+                        tokio::time::timeout(step, self.session.dispatch_shutdown("quit", None))
+                            .await;
+                    let _ = tokio::time::timeout(step, self.session.dispose_inner()).await;
+                    for connection in self.session.mcp_connections() {
+                        let _ = tokio::time::timeout(step, connection.close()).await;
+                    }
                     break;
                 }
                 NextEvent::TurnDone(outcome) => {

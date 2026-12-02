@@ -51,6 +51,7 @@ import {
 } from "@/lib/composer-attachments"
 import { inspectAttachmentPaths, uploadAttachments } from "@/lib/attachments-api"
 import { keepValidSelection } from "@/lib/selection"
+import { imageSrc } from "@/lib/image-src"
 
 const TextBlock = lazy(() => import("@/components/chat/TextBlock"))
 
@@ -127,6 +128,15 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     attachmentsRef.current = next
     setAttachments(next)
   }, [])
+  // 组件卸载（切到设置页、窗口销毁）时预览 blob URL 没人回收，图片字节会一直
+  // 留在内存里；这里按 ref 拿最新的附件列表统一 revoke。
+  useEffect(
+    () => () => {
+      revokeAttachmentPreviews(attachmentsRef.current)
+      attachmentsRef.current = []
+    },
+    []
+  )
   const [commands, setCommands] = useState<SlashCommand[]>([])
   const [showSlash, setShowSlash] = useState(false)
   // Per-thread transcript turns — the single source of truth for rendering.
@@ -224,14 +234,36 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     }
   }, [])
 
+  /**
+   * 只保留最近打开的几个会话的转写。
+   *
+   * 每打开一个会话就会把它的历史（文本 + 工具结果 + 内联图片）放进
+   * `threadTurns`，而这张表以前只增不减：进程开得越久、切过的会话越多，
+   * 内存就越大。这里给个上限，淘汰最早的、且不是当前会话 / 正在流式的条目。
+   */
+  const MAX_CACHED_TRANSCRIPTS = 6
+
+  const commitThreadTurns = useCallback(() => {
+    const turns = threadTurnsRef.current
+    if (turns.size > MAX_CACHED_TRANSCRIPTS) {
+      const keep = new Set<string>(streamingThreadsRef.current)
+      if (activeThreadId) keep.add(activeThreadId)
+      for (const id of [...turns.keys()]) {
+        if (turns.size <= MAX_CACHED_TRANSCRIPTS) break
+        if (!keep.has(id)) turns.delete(id)
+      }
+    }
+    setThreadTurns(new Map(turns))
+  }, [activeThreadId])
+
   const flushTurns = useCallback(() => {
     cancelScheduledFlush()
-    setThreadTurns(new Map(threadTurnsRef.current))
+    commitThreadTurns()
     if (flushScrollRef.current) {
       flushScrollRef.current = false
       scrollDown()
     }
-  }, [cancelScheduledFlush, scrollDown])
+  }, [cancelScheduledFlush, commitThreadTurns, scrollDown])
   // 调度器里只持有这个 ref：每次渲染的新闭包不进入已排队的帧。
   useEffect(() => {
     flushTurnsRef.current = flushTurns
@@ -327,7 +359,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
           if (msgs && msgs.length > 0 && canReplaceWithHistory(current, streaming)) {
             const turns = historyToTurns(msgs)
             threadTurnsRef.current.set(threadId, turns)
-            setThreadTurns(new Map(threadTurnsRef.current))
+            commitThreadTurns()
           }
           scrollToBottomForced()
         })
@@ -339,7 +371,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
         .then(scrollToBottomForced)
         .finally(markLoaded)
     }
-  }, [activeThreadId, wsAgent, scrollToBottomForced])
+  }, [activeThreadId, commitThreadTurns, wsAgent, scrollToBottomForced])
 
   // 换会话时给消息列表一个 160ms 淡入：历史是异步到的，硬切会闪。只淡列表本体，
   // 输入框不跟着闪（它在下方的相对容器里，不参与这次过渡）。
@@ -426,25 +458,28 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       const updated = new Map(current)
       updated.set(sessionId, next)
       threadTurnsRef.current = updated
-      setThreadTurns(updated)
+      commitThreadTurns()
       scrollDown()
       return next[next.length - 1]?.id ?? null
     },
-    [scrollDown]
+    [commitThreadTurns, scrollDown]
   )
 
   /** Remove an optimistic user turn whose prompt never reached the agent. */
-  const removeLocalUserTurn = useCallback((sessionId: string, turnId: string) => {
-    const current = threadTurnsRef.current
-    const turns = current.get(sessionId)
-    if (!turns) return
-    const next = turns.filter((turn) => turn.id !== turnId)
-    if (next.length === turns.length) return
-    const updated = new Map(current)
-    updated.set(sessionId, next)
-    threadTurnsRef.current = updated
-    setThreadTurns(updated)
-  }, [])
+  const removeLocalUserTurn = useCallback(
+    (sessionId: string, turnId: string) => {
+      const current = threadTurnsRef.current
+      const turns = current.get(sessionId)
+      if (!turns) return
+      const next = turns.filter((turn) => turn.id !== turnId)
+      if (next.length === turns.length) return
+      const updated = new Map(current)
+      updated.set(sessionId, next)
+      threadTurnsRef.current = updated
+      commitThreadTurns()
+    },
+    [commitThreadTurns]
+  )
 
   const send = useCallback(
     async (override?: string) => {
@@ -563,7 +598,17 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
           attachments,
           MAX_ATTACHMENTS
         )
-        replaceAttachments(restored.attachments)
+        // 发送前已经 revoke 过这批图片的预览 URL，补回来的附件必须重建，
+        // 否则重试时缩略图是空白。只重建被退回的那批，发送期间用户新加的
+        // 附件预览仍然有效。
+        const sentIds = new Set(attachments.map((attachment) => attachment.id))
+        replaceAttachments(
+          restored.attachments.map((attachment) =>
+            sentIds.has(attachment.id) && attachment.kind === "image" && attachment.file
+              ? { ...attachment, previewUrl: URL.createObjectURL(attachment.file) }
+              : attachment
+          )
+        )
         setSessionStreaming(sessionId, wasStreaming)
         const reason = e instanceof Error && e.message ? e.message : "连接已断开"
         const restoreWarning = restored.rejected.join("；")
@@ -1202,7 +1247,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
                             <div className="mb-2 flex flex-wrap gap-2">
                               {blocks.map((b) => {
                                 if (b.type !== "image") return null
-                                const src = b.url ?? `data:${b.mimeType};base64,${b.data}`
+                                const src = imageSrc(b)
                                 return (
                                   <Button
                                     key={b.id}
