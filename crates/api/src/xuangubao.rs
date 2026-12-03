@@ -39,8 +39,13 @@ fn dedup_events_by_id(events: &mut Vec<PlateOrStockAbnormalEvent>) {
     events.retain(|event| seen.insert(event.id));
 }
 
-const BASE_URL: &str = "https://flash-api.xuangubao.com.cn/api";
-const MARKET_BASE_URL: &str = "https://api-ddc-wscn.xuangubao.com.cn";
+/// 选股宝 Web API。
+///
+/// 老域名 `flash-api.xuangubao.com.cn` / `api-ddc-wscn.xuangubao.com.cn` 已整体
+/// 下线：请求返回 `HTTP 200` + **空 body**，客户端只会拿到解码错误，所有行情
+/// 接口（实时/K 线/分时/股票池/板块/资金流）一起挂掉。短域名是现在唯一可用的入口。
+const BASE_URL: &str = "https://flash-api.xuangubao.cn/api";
+const MARKET_BASE_URL: &str = "https://api-ddc-wscn.xuangubao.cn";
 const PLATE_INDEX_TYPE: &str = "1";
 const PLATE_INDEX_DATA_TYPE: &str = "2";
 
@@ -51,6 +56,8 @@ const STOCK_DATA_BATCH_SIZE: usize = 200;
 /// 前端按 200 个标的拆分股票标签批量请求。
 const STOCK_LABEL_BATCH_SIZE: usize = 200;
 const PLATE_SUMMARY_BATCH_SIZE: usize = 200;
+/// `/plate/incdec` 不带 `limit` 时上游返回空集合，因此未显式传时用这个上限。
+const DEFAULT_PLATE_INCDEC_LIMIT: usize = 50;
 /// 选股宝日线接口单次最多返回 5 个标的；多传的标的不会报错，而是被**静默丢弃**。
 /// 请求端必须自己分片，否则依赖「全部标的都有数据」的下游（如区间收益回放）
 /// 会拿不到部分持仓的收盘价，退化成按成本价估值。
@@ -1200,6 +1207,33 @@ impl XuanguBaoClient {
         reqwest::Client::new()
     }
 
+    /// GET 一个 JSON 接口，把「200 + 空 body」变成可读的错误。
+    ///
+    /// 选股宝下线过的域名不是返回 404，而是 `HTTP 200` + 空 body：`reqwest`
+    /// 只会报 `error decoding response body`，日志里看不出是上游没了还是解析写错。
+    async fn get_json(&self, url: &str, what: &str) -> Result<serde_json::Value> {
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .with_context(|| format!("{what}请求失败"))?;
+        let status = resp.status();
+        let bytes = resp
+            .bytes()
+            .await
+            .with_context(|| format!("{what}响应读取失败"))?;
+        if bytes.is_empty() {
+            anyhow::bail!("{what}上游返回空响应（HTTP {status}），接口或域名可能已下线: {url}");
+        }
+        serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "{what}响应不是合法 JSON（HTTP {status}，{} 字节）: {url}",
+                bytes.len()
+            )
+        })
+    }
+
     /// 拉取某个股票池的明细。
     ///
     /// 上游有两条可用路径：
@@ -1691,14 +1725,14 @@ impl XuanguBaoClient {
         if let Some(limit) = limit {
             anyhow::ensure!(limit > 0, "题材涨跌榜数量必须大于 0");
         }
-        let mut request = self
+        // 短域名的 `/plate/incdec` 不带 `limit` 时返回 `data: {}`（老域名会按默认值
+        // 返回），所以缺省也显式给一个上限。
+        let limit = limit.unwrap_or(DEFAULT_PLATE_INCDEC_LIMIT);
+        let limit = limit.to_string();
+        let resp: serde_json::Value = self
             .client
             .get(format!("{}/plate/incdec", self.base_url))
-            .query(&[("move_type", move_type.as_str())]);
-        if let Some(limit) = limit {
-            request = request.query(&[("limit", limit)]);
-        }
-        let resp: serde_json::Value = request
+            .query(&[("move_type", move_type.as_str()), ("limit", limit.as_str())])
             .send()
             .await
             .context("题材涨跌榜请求失败")?
@@ -1990,10 +2024,10 @@ impl XuanguBaoClient {
     /// # Errors
     /// Returns an error if the HTTP request fails or the response cannot be parsed.
     pub async fn fetch_dapan_abnormal(&self) -> Result<Vec<DapanAbnormal>> {
-        let url =
-            "https://api.xuangubao.com.cn/api/messages/todayDaPanYiDong?headmark=0".to_string();
-
-        let resp: serde_json::Value = self.client.get(&url).send().await?.json().await?;
+        // 注意：`api.xuangubao.com.cn` 整域已下线（任意路径都是 200 + 空 body），
+        // 新域名上也找不到等价路径，这个能力目前**没有上游**。
+        const URL: &str = "https://api.xuangubao.com.cn/api/messages/todayDaPanYiDong?headmark=0";
+        let resp = self.get_json(URL, "大盘异动").await?;
 
         // API returns { Messages: [...], NextHeadMark: "..." } or { messages: [...] }
         let messages = resp["Messages"]
@@ -3052,6 +3086,8 @@ impl XuanguBaoClient {
         tailmark: Option<i64>,
         msg_id_mark: Option<&str>,
     ) -> Result<(Vec<NewsItem>, Option<i64>, Option<String>)> {
+        // 注意：`api.xuangubao.com.cn` 整域已下线（任意路径都是 200 + 空 body），
+        // 新域名上也找不到等价路径，这个能力目前**没有上游**。
         let mut url = String::from(
             "https://api.xuangubao.com.cn/api/pc/msgs?subjids=9,723,10,35,469&limit=50",
         );
@@ -3063,7 +3099,7 @@ impl XuanguBaoClient {
             use std::fmt::Write;
             writeln!(url, "&msgIdMark={mid}").ok();
         }
-        let resp: serde_json::Value = self.client.get(&url).send().await?.json().await?;
+        let resp = self.get_json(&url, "快讯流").await?;
         let items = resp["NewMsgs"].as_array().cloned().unwrap_or_default();
         // Debug: log first and last item timestamps
         if let (Some(first), Some(last)) = (items.first(), items.last()) {
@@ -3475,10 +3511,14 @@ mod tests {
     }
 
     #[test]
-    fn flash_api_uses_documented_host() {
+    fn flash_api_uses_live_host() {
         assert_eq!(
-            BASE_URL, "https://flash-api.xuangubao.com.cn/api",
-            "短域名 flash-api.xuangubao.cn 对 plate/incdec 返回空 data，不能作为统一 base URL"
+            BASE_URL, "https://flash-api.xuangubao.cn/api",
+            "老域名 flash-api.xuangubao.com.cn 已下线（200 + 空 body），必须走短域名"
+        );
+        assert_eq!(
+            MARKET_BASE_URL, "https://api-ddc-wscn.xuangubao.cn",
+            "老域名 api-ddc-wscn.xuangubao.com.cn 已下线（200 + 空 body）"
         );
     }
 
