@@ -73,6 +73,12 @@ pub struct CachedEntry {
     pub generated_at: i64,
     /// Stale 数据可使用到的截止时间；`None` 表示不启用 stale。
     pub stale_until: Option<i64>,
+    /// 最近一次失败时间，配合 `fail_count` 做退避（负缓存）。
+    #[serde(default)]
+    pub fail_at: Option<i64>,
+    /// 连续失败次数；成功一次即清零。
+    #[serde(default)]
+    pub fail_count: u32,
 }
 
 pub fn new_cache() -> Arc<AppCache> {
@@ -226,6 +232,16 @@ impl CachePolicy {
         Self::order_book()
     }
 
+    /// 资金流榜单/明细：东财对 `fid=f62` 的查询限流比行情榜狠（高频会被掐连接），
+    /// 交易时段内 30 秒一轮就够跟上日内资金变化，非交易时段沿用冻到开盘。
+    pub fn fund_flow() -> Self {
+        if is_trading_hours() {
+            Self::TradingTtl(Duration::from_secs(30))
+        } else {
+            Self::NonTradingUntilOpen
+        }
+    }
+
     /// 个股排行这类全市场实时榜单：交易时段内 5 秒过期。
     pub fn stock_ranking() -> Self {
         if is_trading_hours() {
@@ -292,6 +308,54 @@ impl CachePolicy {
     }
 }
 
+/// 连续失败后的退避窗口（秒）：5s → 15s → 45s → 2min → 5min，成功一次即清零。
+///
+/// 窗口内同一个 key 不再回源（负缓存）：上游挂掉时，前端的 15~30 秒轮询会被
+/// 折叠成每个窗口一次重试，而不是每个请求都去撞一次超时。
+const FAIL_BACKOFF_SECS: [i64; 5] = [5, 15, 45, 120, 300];
+
+fn backoff_secs(fail_count: u32) -> i64 {
+    let index = usize::try_from(fail_count.saturating_sub(1)).unwrap_or(usize::MAX);
+    FAIL_BACKOFF_SECS[index.min(FAIL_BACKOFF_SECS.len() - 1)]
+}
+
+fn in_backoff(entry: &CachedEntry, now: i64) -> bool {
+    entry
+        .fail_at
+        .is_some_and(|at| now - at < backoff_secs(entry.fail_count))
+}
+
+/// 这个 key 是否正处于失败退避窗口内；窗口内调用方不应回源。
+#[must_use]
+pub fn upstream_backoff_active(cache: &AppCache, key: &str) -> bool {
+    let now = openatrading_core::utils::time::beijing_now().timestamp();
+    cache.get(key).is_some_and(|entry| in_backoff(&entry, now))
+}
+
+/// 记一次失败：保留旧数据（同样可用于 stale 兜底），失败次数 +1。
+pub fn record_failure(cache: &AppCache, key: &str) {
+    let now = openatrading_core::utils::time::beijing_now().timestamp();
+    match cache.get(key) {
+        Some(mut entry) => {
+            entry.fail_count = entry.fail_count.saturating_add(1);
+            entry.fail_at = Some(now);
+            cache.insert(key.to_string(), entry);
+        }
+        None => cache.insert(
+            key.to_string(),
+            CachedEntry {
+                data: String::new(),
+                // 空数据 + 已经过期：`get_fresh` 不会命中，`get_stale` 也不会兜底。
+                expires_at: Some(0),
+                generated_at: 0,
+                stale_until: None,
+                fail_at: Some(now),
+                fail_count: 1,
+            },
+        ),
+    }
+}
+
 pub fn get(cache: &AppCache, key: &str) -> Option<String> {
     get_fresh(cache, key)
 }
@@ -349,6 +413,9 @@ pub fn set_with_stale(
             expires_at,
             generated_at: now,
             stale_until,
+            // 成功写入即清零失败计数：退避只针对"一直失败"的 key。
+            fail_at: None,
+            fail_count: 0,
         },
     );
 }
@@ -400,6 +467,14 @@ where
         return Ok(Json(serde_json::from_str(&cached).unwrap_or_default()));
     }
 
+    // 退避窗口内不再回源：有旧数据给旧数据，没有就快速失败。
+    if upstream_backoff_active(cache, key) {
+        if let Some((cached, generated_at)) = get_stale(cache, key) {
+            return Ok(Json(stale_json_with_generated_at(cached, generated_at)));
+        }
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+
     if !in_flight.try_acquire(key) {
         in_flight.wait(key).await;
         if let Some(cached) = get_fresh(cache, key) {
@@ -421,6 +496,7 @@ where
             Ok(Json(serde_json::from_str(&json_string).unwrap_or_default()))
         }
         Err(error) => {
+            record_failure(cache, key);
             in_flight.notify(key);
             if let Some((cached, generated_at)) = get_stale(cache, key) {
                 Ok(Json(stale_json_with_generated_at(cached, generated_at)))
@@ -567,6 +643,83 @@ mod tests {
         assert_eq!(policy, CachePolicy::TradingTtl(Duration::from_secs(5)));
     }
 
+    #[test]
+    fn failure_backoff_grows_and_caps() {
+        assert_eq!(backoff_secs(0), 5);
+        assert_eq!(backoff_secs(1), 5);
+        assert_eq!(backoff_secs(2), 15);
+        assert_eq!(backoff_secs(3), 45);
+        assert_eq!(backoff_secs(4), 120);
+        assert_eq!(backoff_secs(5), 300);
+        // 连续失败再多次也停在 5 分钟，不会把上限无限拉长。
+        assert_eq!(backoff_secs(99), 300);
+    }
+
+    #[tokio::test]
+    async fn negative_cache_skips_upstream_during_backoff() {
+        let cache = new_cache();
+        let in_flight = InFlightRequests::new();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for _ in 0..2 {
+            let calls = Arc::clone(&calls);
+            let result = get_or_fetch_json_resilient(
+                &cache,
+                &in_flight,
+                "negative-cache-test",
+                CachePolicy::Always(Duration::from_secs(5)),
+                Duration::from_secs(60),
+                || async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Err::<serde_json::Value, _>(StatusCode::BAD_GATEWAY)
+                },
+            )
+            .await;
+            assert!(result.is_err());
+        }
+        // 第二次请求落在 5 秒退避窗口内：直接失败，不再回源。
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn success_after_backoff_resets_failure_count() {
+        let cache = new_cache();
+        let in_flight = InFlightRequests::new();
+        let key = "backoff-reset-test";
+        let result = get_or_fetch_json_resilient(
+            &cache,
+            &in_flight,
+            key,
+            CachePolicy::Always(Duration::from_secs(5)),
+            Duration::from_secs(60),
+            || async { Err::<serde_json::Value, _>(StatusCode::BAD_GATEWAY) },
+        )
+        .await;
+        assert!(result.is_err());
+
+        // 把失败时间拨到一小时前，模拟退避窗口已过。
+        let mut entry = cache
+            .get(key)
+            .unwrap_or_else(|| panic!("entry should exist"));
+        entry.fail_at = Some(openatrading_core::utils::time::beijing_now().timestamp() - 3600);
+        cache.insert(key.to_string(), entry);
+
+        let result = get_or_fetch_json_resilient(
+            &cache,
+            &in_flight,
+            key,
+            CachePolicy::Always(Duration::from_secs(5)),
+            Duration::from_secs(60),
+            || async { Ok(serde_json::json!({ "generated_at": 1, "items": [] })) },
+        )
+        .await;
+        assert!(result.is_ok());
+        let entry = cache
+            .get(key)
+            .unwrap_or_else(|| panic!("entry should exist"));
+        assert_eq!(entry.fail_count, 0);
+        assert!(entry.fail_at.is_none());
+    }
+
     #[tokio::test]
     async fn resilient_cache_coalesces_concurrent_fetches() {
         let cache = new_cache();
@@ -617,6 +770,8 @@ mod tests {
                 expires_at: Some(0),
                 generated_at: 123,
                 stale_until: Some(openatrading_core::utils::time::beijing_now().timestamp() + 60),
+                fail_at: None,
+                fail_count: 0,
             },
         );
         let result = get_or_fetch_json_resilient(

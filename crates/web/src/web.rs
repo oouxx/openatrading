@@ -18,6 +18,7 @@ use crate::AppState;
 
 use crate::cache::{self, CachePolicy};
 use crate::market_stream::{FetchFn, StreamSpec, StreamSubscription};
+use openatrading_core::api::eastmoney::{FundFlowBoardKind, FundFlowOrder};
 use openatrading_core::api::utils::to_yahoo_symbol;
 use openatrading_core::api::xuangubao::{KlinePeriod, XuanguBaoClient};
 
@@ -189,13 +190,116 @@ pub async fn get_stock_rankings(
     })
 }
 
+/// GET /api/fund-flow/stocks
+#[derive(serde::Deserialize)]
+pub struct FundFlowStocksQuery {
+    #[serde(default)]
+    order: String,
+    #[serde(default = "default_fund_flow_limit")]
+    limit: usize,
+}
+
+/// GET /api/fund-flow/boards
+#[derive(serde::Deserialize)]
+pub struct FundFlowBoardsQuery {
+    #[serde(default, rename = "type")]
+    board_type: String,
+    #[serde(default)]
+    order: String,
+    #[serde(default = "default_fund_flow_limit")]
+    limit: usize,
+}
+
+/// GET /api/fund-flow/boards/:code
+#[derive(serde::Deserialize)]
+pub struct FundFlowBoardDetailQuery {
+    #[serde(default)]
+    order: String,
+    #[serde(default = "default_fund_flow_limit")]
+    limit: usize,
+}
+
+fn default_fund_flow_limit() -> usize {
+    20
+}
+
+fn fund_flow_error(error: String) -> (StatusCode, Json<serde_json::Value>) {
+    let status = if error.starts_with("资金流榜单数量")
+        || error.starts_with("板块代码")
+        || error.starts_with("股票代码")
+        || error.contains("不支持的资金流方向")
+        || error.contains("不支持的板块分类")
+    {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    json_error(status, error)
+}
+
+pub async fn get_fund_flow_stocks(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<FundFlowStocksQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let order: FundFlowOrder = query
+        .order
+        .parse()
+        .map_err(|error: anyhow::Error| json_error(StatusCode::BAD_REQUEST, error.to_string()))?;
+    crate::handlers::get_stock_fund_flow_data(&state, order, query.limit)
+        .await
+        .map(Json)
+        .map_err(fund_flow_error)
+}
+
+pub async fn get_fund_flow_stock_detail(
+    State(state): State<Arc<AppState>>,
+    Path(symbol): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    crate::handlers::get_stock_fund_flow_detail_data(&state, &symbol)
+        .await
+        .map(Json)
+        .map_err(fund_flow_error)
+}
+
+pub async fn get_fund_flow_boards(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<FundFlowBoardsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let kind: FundFlowBoardKind = query
+        .board_type
+        .parse()
+        .map_err(|error: anyhow::Error| json_error(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let order: FundFlowOrder = query
+        .order
+        .parse()
+        .map_err(|error: anyhow::Error| json_error(StatusCode::BAD_REQUEST, error.to_string()))?;
+    crate::handlers::get_board_fund_flow_data(&state, kind, order, query.limit)
+        .await
+        .map(Json)
+        .map_err(fund_flow_error)
+}
+
+pub async fn get_fund_flow_board_detail(
+    State(state): State<Arc<AppState>>,
+    Path(code): Path<String>,
+    Query(query): Query<FundFlowBoardDetailQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let order: FundFlowOrder = query
+        .order
+        .parse()
+        .map_err(|error: anyhow::Error| json_error(StatusCode::BAD_REQUEST, error.to_string()))?;
+    crate::handlers::get_board_fund_flow_detail_data(&state, &code, order, query.limit)
+        .await
+        .map(Json)
+        .map_err(fund_flow_error)
+}
+
 /// GET /api/plate-rankings
 #[derive(serde::Deserialize)]
 pub struct PlateRankingsQuery {
     #[serde(default, rename = "type")]
     rank_type: u8,
 }
-
 pub async fn get_plate_rankings(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PlateRankingsQuery>,

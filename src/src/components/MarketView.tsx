@@ -9,7 +9,9 @@ const DragonTigerView = lazy(() => import("@/components/DragonTigerView"))
 const ReplayView = lazy(() => import("@/components/ReplayView"))
 const StrongStocksTab = lazy(() => import("@/components/StrongStocksTab"))
 const PromotionView = lazy(() => import("@/components/PromotionView"))
+const BoardFundFlowTab = lazy(() => import("@/components/BoardFundFlowTab"))
 const PlateRankingTab = lazy(() => import("@/components/PlateRankingTab"))
+const StockFundFlowTab = lazy(() => import("@/components/StockFundFlowTab"))
 const StockRankingTab = lazy(() => import("@/components/StockRankingTab"))
 const TimelineTab = lazy(() => import("@/components/TimelineTab"))
 const SentimentChipTab = lazy(() => import("@/components/SentimentChipTab"))
@@ -35,8 +37,12 @@ function ViewRenderer({ view }: { view: RightPanelView }) {
       return <PromotionView />
     case "plate-ranking":
       return <PlateRankingTab />
+    case "board-fund-flow":
+      return <BoardFundFlowTab />
     case "stock-ranking":
       return <StockRankingTab />
+    case "stock-fund-flow":
+      return <StockFundFlowTab />
     case "timeline":
       return <TimelineTab />
     case "sentiment-chip":

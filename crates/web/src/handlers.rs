@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use openatrading_core::api::eastmoney::{
-    StockMarketFilter, StockRankingOrder, StockRankingPage, StockRankingRequest,
+    FundFlowBoardKind, FundFlowOrder, StockMarketFilter, StockRankingOrder, StockRankingPage,
+    StockRankingRequest,
 };
 use openatrading_core::api::xuangubao::{
     PlateLeaderStocks, PlateRankType, RealtimeQuote, StockLabel, StockMetrics,
@@ -23,6 +24,8 @@ const PLATE_DETAIL_QUOTE_BATCH_SIZE: usize = 200;
 const PLATE_DETAIL_STOCK_DATA_BATCH_SIZE: usize = 200;
 const PLATE_DETAIL_STOCK_LABEL_BATCH_SIZE: usize = 200;
 const STOCK_RANKING_MAX_LIMIT: usize = 500;
+const FUND_FLOW_MAX_LIMIT: usize = 100;
+const FUND_FLOW_HISTORY_DAYS: usize = 20;
 
 async fn fetch_stock_rankings_with_fallback<Primary, Fallback>(
     primary: Primary,
@@ -298,7 +301,14 @@ where
         return Ok(serde_json::from_str(&cached).unwrap_or_default());
     }
 
+    // 失败退避窗口内不再回源：上游挂着的时候，前端的定时轮询不应该每个请求
+    // 都去撞一次超时（板块排行、概览这些接口的上游超时是 10~20 秒）。
+    if cache::upstream_backoff_active(cache, key) {
+        return Err(format!("上游暂不可用，{key} 正在退避重试"));
+    }
+
     let value = fetch().await.map_err(|error| {
+        cache::record_failure(cache, key);
         // 上层会把错误折成 HTTP 500（空 body），这里留下原因，便于排查上游异常。
         tracing::error!("[cache] {key} 拉取失败: {error}");
         error
@@ -694,6 +704,179 @@ pub async fn get_plate_detail_data(
             enrich_plate_detail_with_quotes(state, detail).await
         },
     )
+    .await
+}
+
+fn ensure_fund_flow_limit(limit: usize) -> Result<(), String> {
+    if !(1..=FUND_FLOW_MAX_LIMIT).contains(&limit) {
+        return Err(format!(
+            "资金流榜单数量必须在 1 到 {FUND_FLOW_MAX_LIMIT} 之间"
+        ));
+    }
+    Ok(())
+}
+
+fn fund_flow_generated_at() -> i64 {
+    openatrading_core::utils::time::beijing_now().timestamp()
+}
+
+/// 资金流面板的上游（东财 push2）会偶发掐连接：统一走带 single-flight 的
+/// stale-if-error 缓存，失败时继续给最近一次成功数据并在响应里标 `stale`。
+const FUND_FLOW_STALE_WINDOW: std::time::Duration = std::time::Duration::from_secs(1800);
+
+async fn fund_flow_cached<F, Fut>(
+    state: &Arc<AppState>,
+    key: &str,
+    what: &str,
+    fetch: F,
+) -> Result<serde_json::Value, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, String>>,
+{
+    let response = cache::get_or_fetch_json_resilient(
+        &state.cache,
+        &state.in_flight,
+        key,
+        CachePolicy::fund_flow(),
+        FUND_FLOW_STALE_WINDOW,
+        || async {
+            fetch().await.map_err(|error| {
+                openatrading_core::log::warn!("{what}获取失败: {error}");
+                StatusCode::BAD_GATEWAY
+            })
+        },
+    )
+    .await
+    .map_err(|status| format!("{what}获取失败: HTTP {status}"))?;
+    let axum::Json(value) = response;
+    // 上游抖动时 resilient 缓存会把旧数据带着 `stale` 返回。把它按 30 秒 TTL
+    // 重新写回：这一路（东财 f62）在被限流时最怕轮询继续怼，退避一下；
+    // 同时保留 30 分钟 stale 窗口，退避结束后仍然能兜底。
+    if value.get("stale").and_then(serde_json::Value::as_bool) == Some(true) {
+        cache::set_with_stale(
+            &state.cache,
+            key,
+            &value.to_string(),
+            CachePolicy::Always(std::time::Duration::from_secs(30)),
+            Some(FUND_FLOW_STALE_WINDOW),
+        );
+    }
+    Ok(value)
+}
+
+/// GET /api/fund-flow/stocks — 全市场个股主力资金流排行。
+pub async fn get_stock_fund_flow_data(
+    state: &Arc<AppState>,
+    order: FundFlowOrder,
+    limit: usize,
+) -> Result<serde_json::Value, String> {
+    ensure_fund_flow_limit(limit)?;
+    let key = format!("fund_flow_stocks_{}_{limit}", order.as_str());
+    fund_flow_cached(state, &key, "个股资金流排行", || async {
+        let items = state
+            .ctx
+            .api
+            .eastmoney
+            .stock_fund_flow_ranking(order, limit)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(serde_json::json!({ "generated_at": fund_flow_generated_at(), "items": items }))
+    })
+    .await
+}
+
+/// GET /api/fund-flow/stocks/:symbol — 个股资金流：近 N 日明细 + 当日分时。
+pub async fn get_stock_fund_flow_detail_data(
+    state: &Arc<AppState>,
+    symbol: &str,
+) -> Result<serde_json::Value, String> {
+    let symbol = symbol.trim();
+    if symbol.is_empty() {
+        return Err("股票代码不能为空".to_string());
+    }
+    let key = format!("fund_flow_stock_{symbol}");
+    fund_flow_cached(state, &key, "个股资金流", || async {
+        let daily = state
+            .ctx
+            .api
+            .eastmoney
+            .individual_fund_flow(symbol)
+            .await
+            .map_err(|error| format!("历史 {error:#}"))?;
+        let start = daily.len().saturating_sub(FUND_FLOW_HISTORY_DAYS);
+        let daily = &daily[start..];
+        Ok(serde_json::json!({
+            "generated_at": fund_flow_generated_at(),
+            "daily": daily,
+        }))
+    })
+    .await
+}
+
+/// GET /api/fund-flow/boards — 板块主力资金流排行（行业/概念）。
+pub async fn get_board_fund_flow_data(
+    state: &Arc<AppState>,
+    kind: FundFlowBoardKind,
+    order: FundFlowOrder,
+    limit: usize,
+) -> Result<serde_json::Value, String> {
+    ensure_fund_flow_limit(limit)?;
+    let key = format!(
+        "fund_flow_boards_{}_{}_{limit}",
+        kind.as_str(),
+        order.as_str()
+    );
+    fund_flow_cached(state, &key, "板块资金流排行", || async {
+        let items = state
+            .ctx
+            .api
+            .eastmoney
+            .board_fund_flow_ranking(kind, order, limit)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(serde_json::json!({ "generated_at": fund_flow_generated_at(), "items": items }))
+    })
+    .await
+}
+
+/// GET /api/fund-flow/boards/:code — 板块当日资金流分时 + 成分股资金流。
+pub async fn get_board_fund_flow_detail_data(
+    state: &Arc<AppState>,
+    code: &str,
+    order: FundFlowOrder,
+    limit: usize,
+) -> Result<serde_json::Value, String> {
+    let code = code.trim();
+    if !code.to_ascii_uppercase().starts_with("BK") {
+        return Err("板块代码必须形如 BK0475".to_string());
+    }
+    ensure_fund_flow_limit(limit)?;
+    let key = format!("fund_flow_board_{code}_{}_{limit}", order.as_str());
+    fund_flow_cached(state, &key, "板块资金流", || async {
+        let days = state
+            .ctx
+            .api
+            .eastmoney
+            .board_fund_flow_history(code)
+            .await
+            .map_err(|error| format!("日线 {error:#}"))?;
+        let start = days.len().saturating_sub(FUND_FLOW_HISTORY_DAYS);
+        let days = &days[start..];
+        let stocks = state
+            .ctx
+            .api
+            .eastmoney
+            .board_constituent_fund_flow(code, order, limit)
+            .await
+            .map_err(|error| format!("成分股 {error:#}"))?;
+        Ok(serde_json::json!({
+            "generated_at": fund_flow_generated_at(),
+            "code": code,
+            "days": days,
+            "stocks": stocks,
+        }))
+    })
     .await
 }
 
