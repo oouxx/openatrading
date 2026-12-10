@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveTime, Weekday};
+use chrono::{Datelike, NaiveTime, TimeZone, Weekday};
 use moka::sync::Cache;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -108,7 +108,11 @@ impl MarketPhase {
 }
 
 pub fn current_market_phase() -> MarketPhase {
-    let now = openatrading_core::utils::time::beijing_now();
+    market_phase_at(openatrading_core::utils::time::beijing_now())
+}
+
+/// 指定时刻所处的交易时段（`now` 必须带北京时间偏移）。
+fn market_phase_at(now: chrono::DateTime<chrono::FixedOffset>) -> MarketPhase {
     let weekday = now.weekday();
 
     if weekday == Weekday::Sat || weekday == Weekday::Sun {
@@ -137,11 +141,19 @@ pub fn is_trading_hours() -> bool {
     )
 }
 
-fn next_open_timestamp() -> i64 {
-    let now = openatrading_core::utils::time::beijing_now();
+/// 下一个开盘时刻的 epoch 秒（`now` 必须带北京时间偏移）。
+///
+/// 收盘后要落到**下一个交易日**的 09:30。这里的日期+时刻是北京时间的墙上时间，
+/// 必须按 `now` 的偏移还原成 epoch 秒——之前用 `and_utc()` 把北京时间的 09:30
+/// 当成 UTC 的 09:30，实际算出来是北京时间 17:30，非交易时段的缓存于是多活了
+/// 8 小时：比如周三收盘写下的快照，周四一整个交易日都还被视为“新鲜”，一直开着
+/// 的那一栏（板块排行的「全部」）整天显示昨天的数据，而当天第一次点开的
+/// 「行业/概念/风格」是现拉的，看起来就是“只有「全部」不是最新的”。
+fn next_open_timestamp_at(now: chrono::DateTime<chrono::FixedOffset>) -> i64 {
+    let offset = *now.offset();
     let time = now.time();
 
-    match current_market_phase() {
+    match market_phase_at(now) {
         MarketPhase::PreOpen => {
             let secs = (MORNING_OPEN - time).num_seconds();
             now.timestamp() + secs
@@ -154,14 +166,16 @@ fn next_open_timestamp() -> i64 {
             // Find the next trading day (skip weekends)
             let mut days_ahead = 1i64;
             loop {
-                let next = now + chrono::Duration::days(days_ahead);
-                if next.weekday() != Weekday::Sat && next.weekday() != Weekday::Sun {
-                    let open = next
-                        .date_naive()
-                        .and_time(MORNING_OPEN)
-                        .and_utc()
-                        .timestamp();
-                    return open;
+                let day = now.date_naive() + chrono::Duration::days(days_ahead);
+                if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+                    let open = day.and_time(MORNING_OPEN);
+                    // 固定偏移没有夏令时，`single()` 必然命中；仍按 `LocalResult`
+                    // 分支处理，避免在生产代码里裸 unwrap。
+                    if let chrono::LocalResult::Single(open) = offset.from_local_datetime(&open) {
+                        return open.timestamp();
+                    }
+                    // 理论上不可达：兜底退回 1 小时短缓存，别把数据冻到收盘后。
+                    return now.timestamp() + 60 * 60;
                 }
                 days_ahead += 1;
             }
@@ -255,19 +269,23 @@ impl CachePolicy {
     }
 
     fn compute_expires_at(&self) -> Option<i64> {
-        let now = openatrading_core::utils::time::beijing_now().timestamp();
+        self.compute_expires_at_at(openatrading_core::utils::time::beijing_now())
+    }
+
+    fn compute_expires_at_at(&self, now: chrono::DateTime<chrono::FixedOffset>) -> Option<i64> {
+        let now_ts = now.timestamp();
         match self {
             Self::Never => None,
             Self::Always(ttl) | Self::TradingTtl(ttl) => {
-                Some(now + i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX))
+                Some(now_ts + i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX))
             }
             Self::NonTradingUntilOpen => {
-                let ts = next_open_timestamp();
-                if ts > now {
+                let ts = next_open_timestamp_at(now);
+                if ts > now_ts {
                     Some(ts)
                 } else {
                     // Fallback: short TTL if we can't compute the next open
-                    Some(now + 60)
+                    Some(now_ts + 60)
                 }
             }
         }
@@ -472,6 +490,72 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 北京时间固定偏移下的某个时刻。
+    fn beijing(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+    ) -> chrono::DateTime<chrono::FixedOffset> {
+        let offset =
+            chrono::FixedOffset::east_opt(8 * 3600).unwrap_or_else(|| panic!("8*3600 是合法偏移"));
+        offset
+            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+            .single()
+            .unwrap_or_else(|| panic!("测试用的北京时间无歧义"))
+    }
+
+    #[test]
+    fn next_open_after_close_is_next_trading_day_0930_beijing() {
+        // 2026-12-11 是周五：收盘后写下的缓存只能活到周一 09:30，不能拖到 17:30。
+        let friday_close = beijing(2026, 12, 11, 15, 5);
+        assert_eq!(
+            next_open_timestamp_at(friday_close),
+            beijing(2026, 12, 14, 9, 30).timestamp()
+        );
+    }
+
+    #[test]
+    fn next_open_on_weekend_is_monday_0930_beijing() {
+        assert_eq!(
+            next_open_timestamp_at(beijing(2026, 12, 12, 10, 0)),
+            beijing(2026, 12, 14, 9, 30).timestamp()
+        );
+        assert_eq!(
+            next_open_timestamp_at(beijing(2026, 12, 13, 23, 0)),
+            beijing(2026, 12, 14, 9, 30).timestamp()
+        );
+    }
+
+    #[test]
+    fn next_open_during_lunch_break_is_afternoon_open() {
+        assert_eq!(
+            next_open_timestamp_at(beijing(2026, 12, 10, 12, 0)),
+            beijing(2026, 12, 10, 13, 0).timestamp()
+        );
+    }
+
+    #[test]
+    fn next_open_before_session_is_today_0930() {
+        assert_eq!(
+            next_open_timestamp_at(beijing(2026, 12, 10, 8, 10)),
+            beijing(2026, 12, 10, 9, 30).timestamp()
+        );
+    }
+
+    #[test]
+    fn closed_session_cache_expires_at_next_open_not_eight_hours_later() {
+        // 回归用例：以前 and_utc() 会把北京 09:30 当成 UTC 09:30，算出北京时间 17:30，
+        // 让收盘快照在下一个交易日整天都“新鲜”。
+        let expires = CachePolicy::NonTradingUntilOpen
+            .compute_expires_at_at(beijing(2026, 12, 9, 15, 5))
+            .unwrap_or_else(|| panic!("非交易时段应给出过期时间"));
+        let correct = beijing(2026, 12, 10, 9, 30).timestamp();
+        assert_eq!(expires, correct);
+        assert!(expires < beijing(2026, 12, 10, 17, 30).timestamp());
+    }
 
     #[test]
     fn stock_ranking_policy_uses_five_second_trading_ttl() {
