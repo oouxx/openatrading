@@ -530,6 +530,9 @@ fn plate_rank_item_from_board(board: BoardFundFlow) -> Option<PlateRankItem> {
     })
 }
 
+/// 板块排行上游抖动时的兜底窗口：保留最近一次成功结果 10 分钟。
+const PLATE_RANKING_STALE_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// GET /api/plate-rankings — 指定分类的当日涨幅/跌幅前 10 板块。
 ///
 /// 选股宝 `plate/rank` 随 flash-api 下线；改走东财板块列表（`fid=f3`），
@@ -538,10 +541,13 @@ pub async fn get_plate_rankings_data(
     state: &Arc<AppState>,
     rank_type: PlateRankType,
 ) -> Result<serde_json::Value, String> {
-    get_or_fetch_json_tauri(
+    let key = format!("plate_rankings_{}", rank_type.as_str());
+    let response = cache::get_or_fetch_json_resilient(
         &state.cache,
-        &format!("plate_rankings_{}", rank_type.as_str()),
-        CachePolicy::realtime(),
+        &state.in_flight,
+        &key,
+        CachePolicy::plate_ranking(),
+        PLATE_RANKING_STALE_WINDOW,
         || async {
             let kind = board_ranking_kind(rank_type);
             let client = &state.ctx.api.eastmoney;
@@ -549,7 +555,10 @@ pub async fn get_plate_rankings_data(
                 client.board_rankings(kind, StockRankingOrder::Gainers, PLATE_RANKING_LIMIT),
                 client.board_rankings(kind, StockRankingOrder::Losers, PLATE_RANKING_LIMIT),
             )
-            .map_err(|error| format!("板块排行获取失败: {error:#}"))?;
+            .map_err(|error| {
+                openatrading_core::log::warn!("板块排行获取失败: {error:#}");
+                StatusCode::BAD_GATEWAY
+            })?;
             let plates = gainers
                 .into_iter()
                 .chain(losers)
@@ -560,10 +569,16 @@ pub async fn get_plate_rankings_data(
                 PLATE_RANKING_LIMIT,
                 openatrading_core::utils::time::beijing_now().timestamp(),
             );
-            serde_json::to_value(rankings).map_err(|e| format!("板块排行序列化失败: {e}"))
+            serde_json::to_value(rankings).map_err(|error| {
+                openatrading_core::log::error!("板块排行序列化失败: {error}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })
         },
     )
     .await
+    .map_err(|status| format!("板块排行获取失败: HTTP {status}"))?;
+    let axum::Json(value) = response;
+    Ok(value)
 }
 
 /// GET /api/plate-details/:plate_id — 板块成分股。
@@ -633,7 +648,7 @@ fn fund_flow_generated_at() -> i64 {
 
 /// 资金流面板的上游（东财 push2）会偶发掐连接：统一走带 single-flight 的
 /// stale-if-error 缓存，失败时继续给最近一次成功数据并在响应里标 `stale`。
-const FUND_FLOW_STALE_WINDOW: std::time::Duration = std::time::Duration::from_secs(1800);
+const FUND_FLOW_STALE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
 
 async fn fund_flow_cached<F, Fut>(
     state: &Arc<AppState>,
@@ -661,15 +676,15 @@ where
     .await
     .map_err(|status| format!("{what}获取失败: HTTP {status}"))?;
     let axum::Json(value) = response;
-    // 上游抖动时 resilient 缓存会把旧数据带着 `stale` 返回。把它按 30 秒 TTL
-    // 重新写回：这一路（东财 f62）在被限流时最怕轮询继续怼，退避一下；
-    // 同时保留 30 分钟 stale 窗口，退避结束后仍然能兜底。
+    // 上游抖动时 resilient 缓存会把旧数据带着 `stale` 返回。把它按正常资金流
+    // TTL 重新写回：这一路（东财 f62）在被限流时最怕轮询继续怼，退避一下；
+    // 同时保留 1 小时 stale 窗口，退避结束后仍然能兜底。
     if value.get("stale").and_then(serde_json::Value::as_bool) == Some(true) {
         cache::set_with_stale(
             &state.cache,
             key,
             &value.to_string(),
-            CachePolicy::Always(std::time::Duration::from_secs(30)),
+            CachePolicy::fund_flow(),
             Some(FUND_FLOW_STALE_WINDOW),
         );
     }

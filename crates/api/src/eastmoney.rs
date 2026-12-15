@@ -1468,7 +1468,8 @@ const FUND_FLOW_STOCK_FIELDS: &str = "f2,f3,f12,f13,f14,f62,f66,f72,f78,f84,f184
 const FUND_FLOW_UT: &str = "8dec03ba335b81bf4ebdf7b29ec27d15";
 const FUND_FLOW_BOARD_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f184";
 const STOCK_BOARD_FIELDS: &str = "f3,f12,f13,f14,f104,f105,f106,f128,f136,f140,f141";
-const BOARD_RANKING_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f140,f141,f184";
+const BOARD_RANKING_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f184";
+const BOARD_RANKING_SAFE_FIELDS: &str = "f3,f12,f14,f104,f105,f106";
 const BOARD_CONSTITUENT_FIELDS: &str = "f2,f3,f4,f8,f9,f10,f12,f13,f14,f20,f21";
 
 // ─── Domain types ────────────────────────────────────────────────────────────
@@ -2407,17 +2408,39 @@ impl EastmoneyClient {
         limit: usize,
     ) -> Result<Vec<BoardFundFlow>> {
         ensure_fund_flow_limit(limit)?;
-        let rows = self
+        let rows = match self
             .clist_rows(
                 kind.fs(),
                 "f3",
                 order.sort_order(),
                 limit,
                 BOARD_RANKING_FIELDS,
-                UT,
+                // f62/f184/f128/f136 这些资金流/领涨股字段必须用资金流页面 token，
+                // 用行情榜 UT 会被东财直接掐连接（表现为请求 0 响应）。
+                FUND_FLOW_UT,
                 "板块排行",
             )
-            .await?;
+            .await
+        {
+            Ok(rows) => rows,
+            Err(rich_error) => {
+                // f62 通道被限流/掐连接时，退回到不带资金流与领涨股的纯板块字段；
+                // 涨跌幅榜本身仍然可用，避免整块面板进退避。
+                self.clist_rows(
+                    kind.fs(),
+                    "f3",
+                    order.sort_order(),
+                    limit,
+                    BOARD_RANKING_SAFE_FIELDS,
+                    UT,
+                    "板块排行",
+                )
+                .await
+                .map_err(|safe_error| {
+                    anyhow::anyhow!("{rich_error}; 简化字段回退也失败: {safe_error}")
+                })?
+            }
+        };
         let mut items: Vec<BoardFundFlow> = rows
             .iter()
             .filter(|row| {

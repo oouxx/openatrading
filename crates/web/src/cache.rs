@@ -233,8 +233,17 @@ impl CachePolicy {
     }
 
     /// 资金流榜单/明细：东财对 `fid=f62` 的查询限流比行情榜狠（高频会被掐连接），
-    /// 交易时段内 30 秒一轮就够跟上日内资金变化，非交易时段沿用冻到开盘。
+    /// 交易时段内 120 秒一轮就够跟上日内资金变化，非交易时段沿用冻到开盘。
     pub fn fund_flow() -> Self {
+        if is_trading_hours() {
+            Self::TradingTtl(Duration::from_secs(120))
+        } else {
+            Self::NonTradingUntilOpen
+        }
+    }
+
+    /// 板块排行这类东财双请求榜单：交易时段 30 秒一轮，避免轮询把上游打限流。
+    pub fn plate_ranking() -> Self {
         if is_trading_hours() {
             Self::TradingTtl(Duration::from_secs(30))
         } else {

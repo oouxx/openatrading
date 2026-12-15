@@ -73,13 +73,13 @@ export interface BoardFundFlowDetail {
 }
 
 /**
- * 资金流比涨跌幅榜慢：服务端 30 秒缓存，前端 30 秒一轮。
- * 东财对 `fid=f62` 的查询有限流，跟着行情榜 15 秒一次会把自己打限流。
+ * 资金流比涨跌幅榜慢：服务端 120 秒缓存，前端 120 秒一轮。
+ * 东财对 `fid=f62` 的查询限流很紧，高频轮询很容易被掐连接。
  */
 const LIVE_OPTIONS = {
   placeholderData: keepPreviousData,
-  staleTime: 20 * 1000,
-  refetchInterval: 30 * 1000,
+  staleTime: 90 * 1000,
+  refetchInterval: 120 * 1000,
   refetchIntervalInBackground: false,
 } as const
 
