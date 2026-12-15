@@ -5,11 +5,17 @@ use serde_json::Value;
 use std::time::Duration;
 
 use crate::eastmoney::{
-    MarketStock, StockMarketFilter, StockRankingOrder, StockRankingPage, StockRankingRequest,
+    FundFlowDay, FundFlowOrder, MarketStock, StockFundFlow, StockMarketFilter, StockRankingOrder,
+    StockRankingPage, StockRankingRequest,
 };
+use crate::utils::to_yahoo_symbol;
 
 const MARKET_CENTER_URL: &str =
     "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
+const STOCK_FUND_FLOW_URL: &str =
+    "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_bkzj_ssggzj";
+const DAY_FUND_FLOW_URL: &str =
+    "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_qsfx_zjlrqs";
 const MARKET_PAGE_SIZE: usize = 100;
 const MARKET_MAX_PAGES: usize = 100;
 const MARKET_CAP_UNIT: f64 = 10_000.0;
@@ -127,6 +133,90 @@ impl SinaQuoteClient {
             self.fetch_market_page(page, request.order, node)
         })
         .await
+    }
+
+    /// 全市场个股主力资金流排行（新浪 `ssl_bkzj_ssggzj`）。
+    ///
+    /// # Errors
+    /// `limit` 为 0、请求失败或响应结构不符合约定时返回错误。
+    pub async fn stock_fund_flow_ranking(
+        &self,
+        order: FundFlowOrder,
+        limit: usize,
+    ) -> Result<Vec<StockFundFlow>> {
+        if limit == 0 {
+            bail!("个股资金流排行数量必须大于 0");
+        }
+        let asc = match order {
+            FundFlowOrder::Inflow => "0",
+            FundFlowOrder::Outflow => "1",
+        };
+        let response = self
+            .http()?
+            .get(STOCK_FUND_FLOW_URL)
+            .query(&[
+                ("page", "1".to_string()),
+                ("num", limit.min(100).to_string()),
+                ("sort", "netamount".to_string()),
+                ("asc", asc.to_string()),
+            ])
+            .header("Referer", "https://finance.sina.com.cn/")
+            .header("User-Agent", "Mozilla/5.0")
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+            .context("新浪个股资金流排行请求失败")?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("新浪个股资金流排行请求失败: HTTP {status}");
+        }
+        let rows: Value = response
+            .json()
+            .await
+            .context("新浪个股资金流排行响应不是合法 JSON")?;
+        let rows = rows.as_array().context("新浪个股资金流排行响应不是数组")?;
+        Ok(rows.iter().filter_map(parse_stock_fund_flow_row).collect())
+    }
+
+    /// 个股日频资金流（新浪 `ssl_qsfx_zjlrqs`，返回最近 20 个交易日）。
+    ///
+    /// # Errors
+    /// 代码无法识别、请求失败或响应结构不符合约定时返回错误。
+    pub async fn individual_fund_flow(&self, symbol: &str) -> Result<Vec<FundFlowDay>> {
+        let yahoo = to_yahoo_symbol(symbol)?;
+        let (code, suffix) = yahoo
+            .split_once('.')
+            .with_context(|| format!("无法识别股票代码: {symbol}"))?;
+        let market = match suffix {
+            "SS" => "sh",
+            "SZ" => "sz",
+            "BJ" => "bj",
+            other => bail!("新浪资金流不支持的市场: {other}"),
+        };
+        let daima = format!("{market}{code}");
+        let response = self
+            .http()?
+            .get(DAY_FUND_FLOW_URL)
+            .query(&[("daima", daima.as_str()), ("num", "20")])
+            .header("Referer", "https://finance.sina.com.cn/")
+            .header("User-Agent", "Mozilla/5.0")
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+            .context("新浪个股资金流历史请求失败")?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("新浪个股资金流历史请求失败: HTTP {status}");
+        }
+        let rows: Value = response
+            .json()
+            .await
+            .context("新浪个股资金流历史响应不是合法 JSON")?;
+        let rows = rows.as_array().context("新浪个股资金流历史响应不是数组")?;
+        let mut days: Vec<FundFlowDay> = rows.iter().filter_map(parse_day_fund_flow_row).collect();
+        // 新浪按日期倒序返回（最新在前）；前端和 Eastmoney 口径都按时间正序。
+        days.reverse();
+        Ok(days)
     }
 
     async fn fetch_market_page(
@@ -286,6 +376,65 @@ fn parse_sina_market_stock_row(row: &Value) -> Option<MarketStock> {
     })
 }
 
+fn parse_stock_fund_flow_row(row: &Value) -> Option<StockFundFlow> {
+    let raw_symbol = row["symbol"].as_str()?.trim();
+    let (symbol, code) = sina_stock_symbol(raw_symbol)?;
+    let name = row["name"].as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(StockFundFlow {
+        symbol,
+        code,
+        name: name.to_string(),
+        price: json_number(row, "trade"),
+        change_percent: json_number(row, "changeratio").map(|value| value * 100.0),
+        main_net: json_number(row, "netamount"),
+        main_net_ratio: json_number(row, "ratioamount").map(|value| value * 100.0),
+        super_large_net: json_number(row, "r0_net"),
+        large_net: None,
+        medium_net: None,
+        small_net: None,
+    })
+}
+
+fn parse_day_fund_flow_row(row: &Value) -> Option<FundFlowDay> {
+    let date = row["opendate"].as_str()?.trim();
+    if date.is_empty() {
+        return None;
+    }
+    Some(FundFlowDay {
+        date: date.to_string(),
+        close: json_number(row, "trade"),
+        change_percent: json_number(row, "changeratio").map(|value| value * 100.0),
+        main_net: json_number(row, "netamount"),
+        main_net_ratio: json_number(row, "ratioamount").map(|value| value * 100.0),
+        super_large_net: json_number(row, "r0_net"),
+        super_large_ratio: json_number(row, "r0_ratio").map(|value| value * 100.0),
+        large_net: None,
+        large_ratio: None,
+        medium_net: None,
+        medium_ratio: None,
+        small_net: None,
+        small_ratio: None,
+    })
+}
+
+fn sina_stock_symbol(raw: &str) -> Option<(String, String)> {
+    let prefix = raw.get(..2)?;
+    let code = raw.get(2..)?;
+    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let suffix = match prefix {
+        "sh" => "SS",
+        "sz" => "SZ",
+        "bj" => "BJ",
+        _ => return None,
+    };
+    Some((format!("{code}.{suffix}"), code.to_string()))
+}
+
 fn json_number(row: &Value, key: &str) -> Option<f64> {
     row.get(key).and_then(|value| {
         value
@@ -409,6 +558,41 @@ mod tests {
         assert_eq!(stock.turnover_rate, Some(0.5));
         assert_eq!(stock.total_market_cap, Some(1_900_000_000_000.0));
         assert_eq!(stock.float_market_cap, Some(1_900_000_000_000.0));
+    }
+
+    #[test]
+    fn parses_sina_fund_flow_rows() {
+        let row = parse_stock_fund_flow_row(&serde_json::json!({
+            "symbol": "sh600797",
+            "name": "浙大网新",
+            "trade": "9.5400",
+            "changeratio": "0.0671141",
+            "netamount": "1692280172.0600",
+            "ratioamount": "0.511019",
+            "r0_net": "1668663521.3700"
+        }))
+        .unwrap_or_else(|| panic!("stock flow row should parse"));
+        assert_eq!(row.symbol, "600797.SS");
+        assert_eq!(row.code, "600797");
+        assert!((row.change_percent.unwrap_or_default() - 6.71141).abs() < 1e-4);
+        assert_eq!(row.main_net, Some(1_692_280_172.06));
+        assert!((row.main_net_ratio.unwrap_or_default() - 51.1019).abs() < 1e-4);
+        assert_eq!(row.super_large_net, Some(1_668_663_521.37));
+
+        let day = parse_day_fund_flow_row(&serde_json::json!({
+            "opendate": "2026-12-14",
+            "trade": "1539.8000",
+            "changeratio": "-0.00142672",
+            "netamount": "-595100263.7000",
+            "ratioamount": "-0.139608",
+            "r0_net": "-533973050.4000",
+            "r0_ratio": "-0.12526749"
+        }))
+        .unwrap_or_else(|| panic!("day flow row should parse"));
+        assert_eq!(day.date, "2026-12-14");
+        assert_eq!(day.close, Some(1539.8));
+        assert_eq!(day.main_net, Some(-595_100_263.7));
+        assert!(day.change_percent.unwrap_or_default() < 0.0);
     }
 
     #[test]

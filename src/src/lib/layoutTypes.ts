@@ -138,14 +138,10 @@ export function paneSizing(kind: PaneKind): PaneSizing {
  * 回来后还在，换榜时又能被统一清掉。
  */
 export interface PlateDetailTarget {
-  plate_id: number
+  plate_code: string
   plate_name: string
   pcp: number
-  /** 排行列表里已经拿到的摘要字段，详情页直接复用，避免再查一次板块快照。 */
-  fund_flow?: number | null
-  rise_count?: number
-  fall_count?: number
-  stay_count?: number
+  /** 排行列表里已经拿到的领涨股，详情页直接复用。 */
   top_n_stocks?: PlateLeaderStocks
 }
 

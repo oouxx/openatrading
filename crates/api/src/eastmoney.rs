@@ -1451,7 +1451,7 @@ const TREND_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/trends2/get
 const KLINE_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
 const FUND_FLOW_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get";
 const BOARD_SEARCH_URL: &str = "https://searchapi.eastmoney.com/api/suggest/get";
-const STOCK_BOARDS_URL: &str = "https://push2.eastmoney.com/api/qt/slist/get";
+const STOCK_BOARDS_URL: &str = "https://push2delay2.eastmoney.com/api/qt/slist/get";
 const MARKET_LIST_URL: &str = "https://82.push2.eastmoney.com/api/qt/clist/get";
 /// 东财榜单的备用网关：主站对部分 `fs`（如 `m:90` 板块）会直接掐连接，
 /// 资金流榜单在两个网关之间轮一次。
@@ -2356,32 +2356,50 @@ impl EastmoneyClient {
     /// 股票代码无法识别、请求失败或响应无法解析时返回错误。
     pub async fn stock_boards(&self, symbol: &str) -> Result<Vec<StockBoard>> {
         let secid = stock_secid(symbol)?;
-        let response: Value = self
-            .client
-            .get(STOCK_BOARDS_URL)
-            .query(&[
-                ("spt", "3"),
-                ("fltt", "2"),
-                ("invt", "2"),
-                ("ut", UT),
-                ("fields", STOCK_BOARD_FIELDS),
-                ("secid", secid.as_str()),
-                ("pn", "1"),
-                ("pz", "100"),
-                ("po", "1"),
-                ("fid", "f3"),
-            ])
-            .header("Referer", "https://quote.eastmoney.com/")
-            .timeout(MARKET_LIST_TIMEOUT)
-            .send()
-            .await
-            .context("所属板块请求失败")?
-            .json()
-            .await
-            .context("所属板块响应不是合法 JSON")?;
-        let rc = response["rc"].as_i64().unwrap_or_default();
-        if rc != 0 {
-            bail!("所属板块响应异常: rc={rc}");
+        let mut last_error = None;
+        let mut response = Value::Null;
+        for host in [
+            "push2delay2.eastmoney.com",
+            "push2test.eastmoney.com",
+            "push2.eastmoney.com",
+        ] {
+            let url = STOCK_BOARDS_URL.replace("push2delay2.eastmoney.com", host);
+            match self
+                .client
+                .get(&url)
+                .query(&[
+                    ("spt", "3"),
+                    ("fltt", "2"),
+                    ("invt", "2"),
+                    ("ut", UT),
+                    ("fields", STOCK_BOARD_FIELDS),
+                    ("secid", secid.as_str()),
+                    ("pn", "1"),
+                    ("pz", "100"),
+                    ("po", "1"),
+                    ("fid", "f3"),
+                ])
+                .header("Referer", "https://quote.eastmoney.com/")
+                .timeout(MARKET_LIST_TIMEOUT)
+                .send()
+                .await
+            {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(value) if value["rc"].as_i64().unwrap_or_default() == 0 => {
+                        response = value;
+                        last_error = None;
+                        break;
+                    }
+                    Ok(value) => {
+                        last_error = Some(anyhow::anyhow!("所属板块响应异常: rc={}", value["rc"]));
+                    }
+                    Err(error) => last_error = Some(error.into()),
+                },
+                Err(error) => last_error = Some(error.into()),
+            }
+        }
+        if let Some(error) = last_error {
+            return Err(error).context("所属板块请求失败");
         }
         let mut boards: Vec<StockBoard> = collect_diff_rows(&response["data"])
             .iter()

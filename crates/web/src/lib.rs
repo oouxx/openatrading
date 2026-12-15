@@ -85,7 +85,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/limit-down", get(web::get_limit_down))
         .route("/api/plate-abnormal", get(web::get_plate_abnormal))
         .route("/api/plate-rankings", get(web::get_plate_rankings))
-        .route("/api/plate-details/:plate_id", get(web::get_plate_detail))
+        .route("/api/plate-details/:plate_code", get(web::get_plate_detail))
         .route("/api/stock-rankings", get(web::get_stock_rankings))
         .route("/api/fund-flow/stocks", get(web::get_fund_flow_stocks))
         .route(
@@ -93,10 +93,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(web::get_fund_flow_stock_detail),
         )
         .route("/api/fund-flow/boards", get(web::get_fund_flow_boards))
-        .route(
-            "/api/fund-flow/boards/:code",
-            get(web::get_fund_flow_board_detail),
-        )
         .route("/api/kline/stream", get(web::get_kline_stream))
         .route("/api/kline/:symbol", get(web::get_kline))
         .route("/api/realtime/stream", get(web::get_realtime_stream))

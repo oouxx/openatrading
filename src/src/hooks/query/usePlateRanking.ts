@@ -14,18 +14,10 @@ export interface PlateLeaderStocks {
 }
 
 export interface PlateRankingItem {
-  plate_id: number
+  plate_code: string
   plate_name: string
   pcp: number
-  fund_flow?: number | null
-  rise_count: number
-  fall_count: number
-  stay_count: number
-  limit_up_count: number
-  core_avg_pcp_rank?: number | null
-  core_avg_pcp_rank_change?: number | null
   top_n_stocks: PlateLeaderStocks
-  bottom_n_stocks: PlateLeaderStocks
 }
 
 export interface PlateRankingsResponse {
@@ -34,8 +26,8 @@ export interface PlateRankingsResponse {
   losers: PlateRankingItem[]
 }
 
-/** 0=全部，1=概念，2=行业，3=风格。 */
-export type PlateRankType = 0 | 1 | 2 | 3
+/** 0=全部，1=概念，2=行业。 */
+export type PlateRankType = 0 | 1 | 2
 
 export interface PlateStock {
   symbol: string
@@ -103,7 +95,7 @@ export interface PlateSubset {
 }
 
 export interface PlateDetail {
-  id: number
+  id: string
   stocks: PlateStock[]
 }
 
@@ -111,8 +103,7 @@ export function usePlateRankings(rankType: PlateRankType) {
   return useQuery({
     queryKey: plateRankingKeys.rankings(rankType),
     queryFn: () => fetchJson<PlateRankingsResponse>(`/api/plate-rankings?type=${rankType}`),
-    // 服务端缓存 30 秒，前端 30 秒一轮；东财板块榜是双请求，降低频率避免限流。
-    // 切「概念/行业/地域」时先留着上一份数据，别整块闪一下加载态。
+    // 服务端缓存 30 秒，前端 30 秒一轮；切分类时先留着上一份数据，别整块闪加载态。
     placeholderData: keepPreviousData,
     staleTime: 25 * 1000,
     refetchInterval: 30 * 1000,
@@ -120,14 +111,14 @@ export function usePlateRankings(rankType: PlateRankType) {
   })
 }
 
-export function usePlateDetail(plateId: number) {
+export function usePlateDetail(plateCode: string) {
   return useQuery({
-    queryKey: plateRankingKeys.detail(plateId),
-    queryFn: () => fetchJson<PlateDetail>(`/api/plate-details/${plateId}`),
-    // 板块详情是东财成分股快照，服务端缓存 60 秒，前端同样 60 秒一轮。
+    queryKey: plateRankingKeys.detail(plateCode),
+    queryFn: () => fetchJson<PlateDetail>(`/api/plate-details/${encodeURIComponent(plateCode)}`),
+    // 板块成分股是腾讯快照，服务端缓存 60 秒，前端同样 60 秒一轮。
     staleTime: 55 * 1000,
     refetchInterval: 60 * 1000,
     refetchIntervalInBackground: false,
-    enabled: plateId > 0,
+    enabled: Boolean(plateCode),
   })
 }

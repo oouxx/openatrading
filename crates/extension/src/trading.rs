@@ -18,8 +18,9 @@ use pi_extension_api::{
 use serde_json::{json, Value};
 
 use openatrading_api::cls::ClsClient;
-use openatrading_api::eastmoney::{BoardRankingKind, LhbClient, ReportCategory, StockRankingOrder};
+use openatrading_api::eastmoney::{LhbClient, ReportCategory, StockRankingOrder};
 use openatrading_api::sina::SinaQuoteClient;
+use openatrading_api::tencent::{BoardKind, TencentClient};
 use openatrading_api::xuangubao::{KlinePeriod, PlateRankType, XuanguBaoClient};
 
 /// Market data extension providing A-share market-data tools.
@@ -120,26 +121,23 @@ impl MarketDataExtension {
                 let limit = parse_usize_arg(&params, "limit", 10, 50);
                 match (rank_type, limit) {
                     (Ok(rank_type), Ok(limit)) => {
-                        let kind = match rank_type {
-                            PlateRankType::All => BoardRankingKind::All,
-                            PlateRankType::Concept => BoardRankingKind::Concept,
-                            PlateRankType::Industry => BoardRankingKind::Industry,
-                            PlateRankType::Style => BoardRankingKind::Style,
+                        let kinds: &[BoardKind] = match rank_type {
+                            PlateRankType::All => &[BoardKind::Industry, BoardKind::Concept],
+                            PlateRankType::Industry => &[BoardKind::Industry],
+                            PlateRankType::Concept | PlateRankType::Style => &[BoardKind::Concept],
                         };
                         call(|| async move {
-                            let client = LhbClient::new();
-                            let (gainers, losers) = tokio::try_join!(
-                                client.board_rankings(kind, StockRankingOrder::Gainers, limit),
-                                client.board_rankings(kind, StockRankingOrder::Losers, limit),
-                            )?;
-                            let gainers: Vec<_> = gainers
-                                .into_iter()
-                                .filter(|board| board.change_percent.unwrap_or(0.0) > 0.0)
-                                .collect();
-                            let losers: Vec<_> = losers
-                                .into_iter()
-                                .filter(|board| board.change_percent.unwrap_or(0.0) < 0.0)
-                                .collect();
+                            let client = TencentClient::new();
+                            let mut gainers = Vec::new();
+                            let mut losers = Vec::new();
+                            for &kind in kinds {
+                                let (up, down) = tokio::try_join!(
+                                    client.board_rankings(kind, StockRankingOrder::Gainers, limit),
+                                    client.board_rankings(kind, StockRankingOrder::Losers, limit),
+                                )?;
+                                gainers.extend(up);
+                                losers.extend(down);
+                            }
                             Ok::<_, anyhow::Error>(json!({
                                 "gainers": gainers,
                                 "losers": losers,
@@ -151,18 +149,24 @@ impl MarketDataExtension {
                 }
             }
             "get_plate_detail" => {
-                let plate_id = parse_i64_arg(&params, "plate_id");
-                match plate_id {
-                    Ok(plate_id) if plate_id > 0 => {
-                        call(|| async move {
-                            let code = format!("BK{plate_id:04}");
-                            LhbClient::new().board_constituents(&code, 200).await
-                        })
-                        .await
+                let code = {
+                    let from_code = str_arg(&params, "code");
+                    if from_code.is_empty() {
+                        str_arg(&params, "plate_id")
+                    } else {
+                        from_code
                     }
-                    Ok(_) => Err("plate_id 必须大于 0".to_string()),
-                    Err(error) => Err(error),
+                };
+                if code.trim().is_empty() {
+                    return Some(ToolCallOutput {
+                        content: vec![json!({ "type": "text", "text": "缺少板块代码" })],
+                        details: None,
+                        is_error: true,
+                        terminate: None,
+                    });
                 }
+                call(|| async move { TencentClient::new().board_constituents(&code, 200).await })
+                    .await
             }
             "get_kline" => {
                 let symbol = str_arg(&params, "symbol");
@@ -541,7 +545,7 @@ fn plate_rankings_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_plate_rankings".into(),
         label: Some("板块涨跌榜".into()),
-        description: "获取板块涨幅榜和跌幅榜，返回涨跌幅、主力净流入、上涨/下跌/平盘家数、领涨股。type 可选 0=全部、1=概念、2=行业、3=风格。".into(),
+        description: "获取板块涨幅榜和跌幅榜，返回板块代码、名称、涨跌幅、5日/20日涨幅、领涨股。type 可选 0=全部、1=概念、2=行业。".into(),
         prompt_guidelines: Some(vec![
             "分析市场主线、板块轮动与资金聚焦方向时优先使用".into(),
             "涨幅榜和跌幅榜应分别解读，不要把 0% 板块混入任一侧".into(),
@@ -561,9 +565,9 @@ fn plate_detail_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_plate_detail".into(),
         label: Some("板块成分股".into()),
-        description: "获取板块成分股，返回代码、名称、现价、涨跌幅、换手率、市盈率、市值等。plate_id 为板块排行里的数字 ID（如 475 对应东财 BK0475）。".into(),
+        description: "获取板块成分股，返回代码、名称、现价、涨跌幅、换手率、市盈率、市值等。code 为板块排行返回的腾讯板块代码（如 pt01801881）。".into(),
         prompt_guidelines: Some(vec!["从板块排行下钻到成分股时使用".into()]),
-        parameters: Some(str_schema(&[("plate_id", "板块 ID，如 475")])),
+        parameters: Some(str_schema(&[("code", "板块代码，如 pt01801881")])),
         ..Default::default()
     }
 }
@@ -910,18 +914,6 @@ fn parse_usize_arg(
         return Err(format!("{name} 必须在 1..={max}"));
     }
     Ok(parsed)
-}
-
-fn parse_i64_arg(params: &Value, name: &str) -> Result<i64, String> {
-    let value = params
-        .get(name)
-        .with_context(|| format!("缺少 {name}"))
-        .map_err(|error| error.to_string())?;
-    value
-        .as_i64()
-        .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
-        .with_context(|| format!("{name} 必须是整数"))
-        .map_err(|error| error.to_string())
 }
 
 fn parse_codes_arg(params: &Value, name: &str) -> Result<Vec<String>, String> {

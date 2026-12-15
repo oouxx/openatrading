@@ -6,7 +6,7 @@ import { fundFlowKeys } from "./queryKeys"
 /** 资金流榜单方向：净流入（主力净额降序）/ 净流出（升序）。 */
 export type FundFlowOrder = "inflow" | "outflow"
 
-/** 板块分类：东财行业 / 概念。 */
+/** 板块分类：行业 / 概念。 */
 export type FundFlowBoardKind = "industry" | "concept"
 
 /** 资金流榜单里的一只个股（金额单位元）。 */
@@ -64,17 +64,9 @@ export interface StockFundFlowDetail {
   stale?: boolean
 }
 
-export interface BoardFundFlowDetail {
-  generated_at: number
-  code: string
-  days: FundFlowDay[]
-  stocks: StockFundFlowRow[]
-  stale?: boolean
-}
-
 /**
  * 资金流比涨跌幅榜慢：服务端 120 秒缓存，前端 120 秒一轮。
- * 东财对 `fid=f62` 的查询限流很紧，高频轮询很容易被掐连接。
+ * 新浪/腾讯公开接口也有频率限制，降低轮询频率避免被掐连接。
  */
 const LIVE_OPTIONS = {
   placeholderData: keepPreviousData,
@@ -111,17 +103,5 @@ export function useBoardFundFlow(kind: FundFlowBoardKind, order: FundFlowOrder, 
         `/api/fund-flow/boards?type=${kind}&order=${order}&limit=${limit}`
       ),
     ...LIVE_OPTIONS,
-  })
-}
-
-export function useBoardFundFlowDetail(code: string | null, order: FundFlowOrder, limit = 10) {
-  return useQuery({
-    queryKey: fundFlowKeys.boardDetail(code ?? "", order, limit),
-    queryFn: () =>
-      fetchJson<BoardFundFlowDetail>(
-        `/api/fund-flow/boards/${code}?order=${order}&limit=${limit}`
-      ),
-    ...LIVE_OPTIONS,
-    enabled: Boolean(code),
   })
 }

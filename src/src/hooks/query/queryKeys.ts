@@ -49,7 +49,7 @@ export const platesByStockKeys = {
 
 export const plateRankingKeys = {
   rankings: (rankType: number) => ["plate-rankings", rankType] as const,
-  detail: (plateId: number) => ["plate-ranking-detail", plateId] as const,
+  detail: (plateCode: string) => ["plate-ranking-detail", plateCode] as const,
 }
 
 export const stockRankingKeys = {
@@ -63,8 +63,6 @@ export const fundFlowKeys = {
   stockDetail: (symbol: string) => ["fund-flow", "stock", symbol] as const,
   boards: (kind: string, order: string, limit: number) =>
     ["fund-flow", "boards", kind, order, limit] as const,
-  boardDetail: (code: string, order: string, limit: number) =>
-    ["fund-flow", "board", code, order, limit] as const,
 }
 
 /**

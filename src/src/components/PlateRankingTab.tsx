@@ -25,7 +25,6 @@ const RANK_TYPES: { id: PlateRankType; label: string }[] = [
   { id: 0, label: "全部" },
   { id: 2, label: "行业" },
   { id: 1, label: "概念" },
-  { id: 3, label: "风格" },
 ]
 
 function updatedAt(timestamp: number): string {
@@ -210,7 +209,7 @@ function RankingSection({
         <div className="divide-hairline divide-y">
           {items.map((item, index) => (
             <button
-              key={item.plate_id}
+              key={item.plate_code}
               type="button"
               onClick={() => onSelect(item)}
               className="hover:bg-hover group block w-full px-4 py-3 text-left transition-colors"
@@ -228,20 +227,7 @@ function RankingSection({
                 <ChevronRight className="text-tertiary size-3.5 transition-transform group-hover:translate-x-0.5" />
               </div>
 
-              <div className="text-caption text-tertiary font-number mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-7">
-                <span>
-                  资金流 <span className="text-secondary">{compactText(item.fund_flow)}</span>
-                </span>
-                <span>
-                  涨跌{" "}
-                  <span className="text-secondary">
-                    {item.rise_count}/{item.fall_count}/{item.stay_count}
-                  </span>
-                </span>
-              </div>
-
               <LeaderStocksLine label="领涨" stocks={item.top_n_stocks?.items ?? []} />
-              <LeaderStocksLine label="领跌" stocks={item.bottom_n_stocks?.items ?? []} />
             </button>
           ))}
         </div>
@@ -278,7 +264,7 @@ function LeaderStocksLine({
 }
 
 function PlateDetailView({ plate, onBack }: { plate: PlateRankingItem; onBack: () => void }) {
-  const detail = usePlateDetail(plate.plate_id)
+  const detail = usePlateDetail(plate.plate_code)
   const data = detail.data
   const stocks = data ? sortStocksByChangeRate(data.stocks) : []
   const leading = plate.top_n_stocks?.items?.[0]
@@ -319,18 +305,12 @@ function PlateDetailView({ plate, onBack }: { plate: PlateRankingItem; onBack: (
           <section className="bg-surface border-hairline rounded-lg border p-3">
             <div className="grid grid-cols-2 gap-x-4 gap-y-3">
               <DetailMetric label="平均涨幅" value={ratioText(plate.pcp)} />
-              <DetailMetric label="主力净流入" value={compactText(plate.fund_flow)} />
               <DetailMetric
                 label="领涨股"
                 value={leading ? leading.stock_chi_name || leading.symbol : "—"}
                 tone={leading?.change_percent}
               />
               <DetailMetric label="成分股" value={String(data.stocks.length)} />
-            </div>
-            <div className="border-hairline mt-3 grid grid-cols-3 gap-2 border-t pt-3">
-              <CountItem label="上涨" value={plate.rise_count ?? 0} tone="up" compact />
-              <CountItem label="下跌" value={plate.fall_count ?? 0} tone="down" compact />
-              <CountItem label="平盘" value={plate.stay_count ?? 0} compact />
             </div>
           </section>
 
@@ -495,38 +475,6 @@ function DetailMetric({
     <div>
       <div className="text-caption text-tertiary">{label}</div>
       <div className={cn("text-caption font-number text-primary mt-0.5", pctClass(tone))}>
-        {value}
-      </div>
-    </div>
-  )
-}
-
-function CountItem({
-  label,
-  value,
-  tone,
-  compact = false,
-}: {
-  label: string
-  value: number
-  tone?: "up" | "down"
-  compact?: boolean
-}) {
-  return (
-    <div
-      className={cn(
-        compact ? "text-center" : "bg-surface border-hairline rounded-lg border px-3 py-2.5"
-      )}
-    >
-      <div className="text-caption text-tertiary">{label}</div>
-      <div
-        className={cn(
-          compact
-            ? "text-caption font-number mt-0.5 font-semibold"
-            : "text-body font-number mt-0.5 font-semibold",
-          tone === "up" ? "text-up" : tone === "down" ? "text-down" : "text-primary"
-        )}
-      >
         {value}
       </div>
     </div>

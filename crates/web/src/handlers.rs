@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use openatrading_core::api::eastmoney::{
-    BoardFundFlow, BoardRankingKind, FundFlowBoardKind, FundFlowOrder, StockMarketFilter,
-    StockRankingOrder, StockRankingPage, StockRankingRequest,
+    FundFlowBoardKind, FundFlowOrder, StockMarketFilter, StockRankingOrder, StockRankingPage,
+    StockRankingRequest,
 };
+use openatrading_core::api::tencent::{tencent_stock_symbol, BoardKind, TencentBoard};
 use openatrading_core::api::xuangubao::{PlateLeaderStock, PlateLeaderStocks, PlateRankType};
 use serde::Serialize;
 
@@ -67,18 +68,10 @@ struct PlateRankingsResponse {
 
 #[derive(Debug, Clone, Serialize)]
 struct PlateRankItem {
-    plate_id: i64,
+    plate_code: String,
     plate_name: String,
     pcp: f64,
-    fund_flow: Option<f64>,
-    rise_count: u32,
-    fall_count: u32,
-    stay_count: u32,
-    limit_up_count: u32,
-    core_avg_pcp_rank: Option<i32>,
-    core_avg_pcp_rank_change: Option<i32>,
     top_n_stocks: PlateLeaderStocks,
-    bottom_n_stocks: PlateLeaderStocks,
 }
 
 fn build_plate_rankings(
@@ -89,13 +82,13 @@ fn build_plate_rankings(
     let mut seen = std::collections::HashSet::with_capacity(plates.len());
     let mut unique: Vec<PlateRankItem> = plates
         .into_iter()
-        .filter(|plate| seen.insert(plate.plate_id))
+        .filter(|plate| seen.insert(plate.plate_code.clone()))
         .collect();
     unique.sort_by(|left, right| {
         right
             .pcp
             .total_cmp(&left.pcp)
-            .then_with(|| left.plate_id.cmp(&right.plate_id))
+            .then_with(|| left.plate_code.cmp(&right.plate_code))
     });
 
     let gainers = unique
@@ -112,7 +105,7 @@ fn build_plate_rankings(
     losers.sort_by(|left, right| {
         left.pcp
             .total_cmp(&right.pcp)
-            .then_with(|| left.plate_id.cmp(&right.plate_id))
+            .then_with(|| left.plate_code.cmp(&right.plate_code))
     });
     losers.truncate(limit);
 
@@ -121,13 +114,6 @@ fn build_plate_rankings(
         gainers,
         losers,
     }
-}
-
-fn ensure_positive_plate_id(plate_id: i64) -> Result<(), String> {
-    if plate_id <= 0 {
-        return Err("板块 ID 必须大于 0".to_string());
-    }
-    Ok(())
 }
 
 fn ensure_stock_ranking_limit(limit: usize) -> Result<(), String> {
@@ -485,29 +471,31 @@ pub async fn get_plate_abnormal_data(
     .await
 }
 
-fn board_ranking_kind(rank_type: PlateRankType) -> BoardRankingKind {
+const TENCENT_INDUSTRY_KINDS: [BoardKind; 1] = [BoardKind::Industry];
+const TENCENT_CONCEPT_KINDS: [BoardKind; 1] = [BoardKind::Concept];
+const TENCENT_ALL_KINDS: [BoardKind; 2] = [BoardKind::Industry, BoardKind::Concept];
+
+fn tencent_board_kinds(rank_type: PlateRankType) -> &'static [BoardKind] {
     match rank_type {
-        PlateRankType::All => BoardRankingKind::All,
-        PlateRankType::Concept => BoardRankingKind::Concept,
-        PlateRankType::Industry => BoardRankingKind::Industry,
-        PlateRankType::Style => BoardRankingKind::Style,
+        PlateRankType::All => &TENCENT_ALL_KINDS,
+        PlateRankType::Industry => &TENCENT_INDUSTRY_KINDS,
+        PlateRankType::Concept | PlateRankType::Style => &TENCENT_CONCEPT_KINDS,
     }
 }
 
-fn plate_rank_item_from_board(board: BoardFundFlow) -> Option<PlateRankItem> {
+fn plate_rank_item_from_tencent(board: TencentBoard) -> Option<PlateRankItem> {
     let pcp = board.change_percent? / 100.0;
-    let code = board.code.to_ascii_uppercase();
-    let plate_id = code
-        .strip_prefix("BK")
-        .unwrap_or(&code)
-        .parse::<i64>()
-        .ok()?;
     let top_n_stocks = board
-        .leading_stock
+        .leading_stock_name
         .filter(|name| !name.is_empty())
         .map(|name| PlateLeaderStocks {
             items: vec![PlateLeaderStock {
-                symbol: board.leading_stock_symbol.unwrap_or_default(),
+                symbol: board
+                    .leading_stock_code
+                    .as_deref()
+                    .and_then(tencent_stock_symbol)
+                    .map(|(symbol, _)| symbol)
+                    .unwrap_or_default(),
                 stock_chi_name: name,
                 change_percent: board.leading_stock_pct.map(|value| value / 100.0),
                 price_change: None,
@@ -515,18 +503,10 @@ fn plate_rank_item_from_board(board: BoardFundFlow) -> Option<PlateRankItem> {
         })
         .unwrap_or_default();
     Some(PlateRankItem {
-        plate_id,
+        plate_code: board.code,
         plate_name: board.name,
         pcp,
-        fund_flow: board.main_net,
-        rise_count: board.rise_count,
-        fall_count: board.fall_count,
-        stay_count: board.stay_count,
-        limit_up_count: 0,
-        core_avg_pcp_rank: None,
-        core_avg_pcp_rank_change: None,
         top_n_stocks,
-        bottom_n_stocks: PlateLeaderStocks::default(),
     })
 }
 
@@ -535,7 +515,7 @@ const PLATE_RANKING_STALE_WINDOW: std::time::Duration = std::time::Duration::fro
 
 /// GET /api/plate-rankings — 指定分类的当日涨幅/跌幅前 10 板块。
 ///
-/// 选股宝 `plate/rank` 随 flash-api 下线；改走东财板块列表（`fid=f3`），
+/// 数据源为腾讯板块榜（`mktHs/rank`）：行业 `t=01`、概念 `t=02`。
 /// 涨跌幅从百分比换算成小数比率，和原响应口径保持一致。
 pub async fn get_plate_rankings_data(
     state: &Arc<AppState>,
@@ -549,21 +529,24 @@ pub async fn get_plate_rankings_data(
         CachePolicy::plate_ranking(),
         PLATE_RANKING_STALE_WINDOW,
         || async {
-            let kind = board_ranking_kind(rank_type);
-            let client = &state.ctx.api.eastmoney;
-            let (gainers, losers) = tokio::try_join!(
-                client.board_rankings(kind, StockRankingOrder::Gainers, PLATE_RANKING_LIMIT),
-                client.board_rankings(kind, StockRankingOrder::Losers, PLATE_RANKING_LIMIT),
-            )
-            .map_err(|error| {
-                openatrading_core::log::warn!("板块排行获取失败: {error:#}");
-                StatusCode::BAD_GATEWAY
-            })?;
-            let plates = gainers
-                .into_iter()
-                .chain(losers)
-                .filter_map(plate_rank_item_from_board)
-                .collect();
+            let client = &state.ctx.api.tencent;
+            let mut plates = Vec::new();
+            for &kind in tencent_board_kinds(rank_type) {
+                let (gainers, losers) = tokio::try_join!(
+                    client.board_rankings(kind, StockRankingOrder::Gainers, PLATE_RANKING_LIMIT),
+                    client.board_rankings(kind, StockRankingOrder::Losers, PLATE_RANKING_LIMIT),
+                )
+                .map_err(|error| {
+                    openatrading_core::log::warn!("板块排行获取失败: {error:#}");
+                    StatusCode::BAD_GATEWAY
+                })?;
+                plates.extend(
+                    gainers
+                        .into_iter()
+                        .chain(losers)
+                        .filter_map(plate_rank_item_from_tencent),
+                );
+            }
             let rankings = build_plate_rankings(
                 plates,
                 PLATE_RANKING_LIMIT,
@@ -581,27 +564,25 @@ pub async fn get_plate_rankings_data(
     Ok(value)
 }
 
-/// GET /api/plate-details/:plate_id — 板块成分股。
-///
-/// 排行里的 `plate_id` 是东财 `BKxxxx` 代码的数字部分（`BK0475` → 475），
-/// 这里还原成板块代码后拉成分股；板块自身的名称/涨跌幅/家数由排行列表带入，
-/// 不再依赖已下线的选股宝 `plate/plate_set`。
+/// GET /api/plate-details/:plate_code — 腾讯板块成分股。
 pub async fn get_plate_detail_data(
     state: &Arc<AppState>,
-    plate_id: i64,
+    plate_code: &str,
 ) -> Result<serde_json::Value, String> {
-    ensure_positive_plate_id(plate_id)?;
-    let board_code = format!("BK{plate_id:04}");
+    let plate_code = plate_code.trim();
+    if plate_code.is_empty() {
+        return Err("板块代码不能为空".to_string());
+    }
     get_or_fetch_json_tauri(
         &state.cache,
-        &format!("plate_detail_{plate_id}"),
+        &format!("plate_detail_{plate_code}"),
         CachePolicy::snapshot(),
         || async {
             let stocks = state
                 .ctx
                 .api
-                .eastmoney
-                .board_constituents(&board_code, PLATE_DETAIL_STOCK_LIMIT)
+                .tencent
+                .board_constituents(plate_code, PLATE_DETAIL_STOCK_LIMIT)
                 .await
                 .map_err(|error| format!("板块成分股获取失败: {error:#}"))?;
             let stocks: Vec<serde_json::Value> = stocks
@@ -611,10 +592,9 @@ pub async fn get_plate_detail_data(
                         "symbol": stock.symbol,
                         "name": stock.name,
                         "last_px": stock.price,
-                        "px_change": stock.change_amount,
+                        "px_change": stock.change,
                         "px_change_rate": stock.change_percent,
                         "turnover_ratio": stock.turnover_rate,
-                        "volume_ratio": stock.volume_ratio,
                         "pe_rate": stock.pe_rate,
                         "market_value": stock.total_market_cap,
                         "circulation_value": stock.float_market_cap,
@@ -625,7 +605,7 @@ pub async fn get_plate_detail_data(
                 })
                 .collect();
             Ok(serde_json::json!({
-                "id": plate_id,
+                "id": plate_code,
                 "stocks": stocks,
             }))
         },
@@ -646,8 +626,8 @@ fn fund_flow_generated_at() -> i64 {
     openatrading_core::utils::time::beijing_now().timestamp()
 }
 
-/// 资金流面板的上游（东财 push2）会偶发掐连接：统一走带 single-flight 的
-/// stale-if-error 缓存，失败时继续给最近一次成功数据并在响应里标 `stale`。
+/// 资金流榜单上游偶发掐连接：统一走带 single-flight 的 stale-if-error 缓存，
+/// 失败时继续给最近一次成功数据并在响应里标 `stale`。
 const FUND_FLOW_STALE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
 
 async fn fund_flow_cached<F, Fut>(
@@ -677,7 +657,7 @@ where
     .map_err(|status| format!("{what}获取失败: HTTP {status}"))?;
     let axum::Json(value) = response;
     // 上游抖动时 resilient 缓存会把旧数据带着 `stale` 返回。把它按正常资金流
-    // TTL 重新写回：这一路（东财 f62）在被限流时最怕轮询继续怼，退避一下；
+    // TTL 重新写回：资金流接口被限流时最怕轮询继续怼，退避一下；
     // 同时保留 1 小时 stale 窗口，退避结束后仍然能兜底。
     if value.get("stale").and_then(serde_json::Value::as_bool) == Some(true) {
         cache::set_with_stale(
@@ -703,7 +683,7 @@ pub async fn get_stock_fund_flow_data(
         let items = state
             .ctx
             .api
-            .eastmoney
+            .sina
             .stock_fund_flow_ranking(order, limit)
             .await
             .map_err(|error| format!("{error:#}"))?;
@@ -712,7 +692,7 @@ pub async fn get_stock_fund_flow_data(
     .await
 }
 
-/// GET /api/fund-flow/stocks/:symbol — 个股资金流：近 N 日明细 + 当日分时。
+/// GET /api/fund-flow/stocks/:symbol — 个股近 N 日资金流。
 pub async fn get_stock_fund_flow_detail_data(
     state: &Arc<AppState>,
     symbol: &str,
@@ -726,7 +706,7 @@ pub async fn get_stock_fund_flow_detail_data(
         let daily = state
             .ctx
             .api
-            .eastmoney
+            .sina
             .individual_fund_flow(symbol)
             .await
             .map_err(|error| format!("历史 {error:#}"))?;
@@ -754,54 +734,18 @@ pub async fn get_board_fund_flow_data(
         order.as_str()
     );
     fund_flow_cached(state, &key, "板块资金流排行", || async {
+        let board_kind = match kind {
+            FundFlowBoardKind::Industry => BoardKind::Industry,
+            FundFlowBoardKind::Concept => BoardKind::Concept,
+        };
         let items = state
             .ctx
             .api
-            .eastmoney
-            .board_fund_flow_ranking(kind, order, limit)
+            .tencent
+            .board_money_flow_ranking(board_kind, order, limit)
             .await
             .map_err(|error| format!("{error:#}"))?;
         Ok(serde_json::json!({ "generated_at": fund_flow_generated_at(), "items": items }))
-    })
-    .await
-}
-
-/// GET /api/fund-flow/boards/:code — 板块当日资金流分时 + 成分股资金流。
-pub async fn get_board_fund_flow_detail_data(
-    state: &Arc<AppState>,
-    code: &str,
-    order: FundFlowOrder,
-    limit: usize,
-) -> Result<serde_json::Value, String> {
-    let code = code.trim();
-    if !code.to_ascii_uppercase().starts_with("BK") {
-        return Err("板块代码必须形如 BK0475".to_string());
-    }
-    ensure_fund_flow_limit(limit)?;
-    let key = format!("fund_flow_board_{code}_{}_{limit}", order.as_str());
-    fund_flow_cached(state, &key, "板块资金流", || async {
-        let days = state
-            .ctx
-            .api
-            .eastmoney
-            .board_fund_flow_history(code)
-            .await
-            .map_err(|error| format!("日线 {error:#}"))?;
-        let start = days.len().saturating_sub(FUND_FLOW_HISTORY_DAYS);
-        let days = &days[start..];
-        let stocks = state
-            .ctx
-            .api
-            .eastmoney
-            .board_constituent_fund_flow(code, order, limit)
-            .await
-            .map_err(|error| format!("成分股 {error:#}"))?;
-        Ok(serde_json::json!({
-            "generated_at": fund_flow_generated_at(),
-            "code": code,
-            "days": days,
-            "stocks": stocks,
-        }))
     })
     .await
 }
@@ -2161,54 +2105,40 @@ pub fn delete_pi_agent_api_key_data(
 mod tests {
     use super::*;
 
-    fn plate_mover(plate_id: i64, pcp: f64) -> PlateRankItem {
+    fn plate_mover(plate_code: &str, pcp: f64) -> PlateRankItem {
         PlateRankItem {
-            plate_id,
-            plate_name: format!("板块{plate_id}"),
+            plate_code: plate_code.to_string(),
+            plate_name: format!("板块{plate_code}"),
             pcp,
-            fund_flow: Some(1_000.0),
-            rise_count: 1,
-            fall_count: 2,
-            stay_count: 3,
-            limit_up_count: 4,
-            core_avg_pcp_rank: Some(5),
-            core_avg_pcp_rank_change: Some(1),
             top_n_stocks: PlateLeaderStocks::default(),
-            bottom_n_stocks: PlateLeaderStocks::default(),
         }
     }
 
     #[test]
-    fn converts_eastmoney_board_row_to_plate_rank_item() {
-        let item = plate_rank_item_from_board(BoardFundFlow {
-            code: "BK0475".to_string(),
-            name: "银行Ⅱ".to_string(),
-            change_percent: Some(2.11),
-            main_net: Some(-556_000_000.0),
-            main_net_ratio: Some(-6.1),
-            rise_count: 3,
-            fall_count: 38,
-            stay_count: 1,
-            leading_stock: Some("长沙银行".to_string()),
-            leading_stock_pct: Some(10.0),
-            leading_stock_symbol: Some("601577.SS".to_string()),
+    fn converts_tencent_board_to_plate_rank_item() {
+        let item = plate_rank_item_from_tencent(TencentBoard {
+            code: "pt01801120".to_string(),
+            name: "食品饮料".to_string(),
+            price: Some(15904.53),
+            change: Some(29.97),
+            change_percent: Some(0.19),
+            change_percent_5d: Some(2.65),
+            change_percent_20d: Some(6.83),
+            leading_stock_code: Some("sz300973".to_string()),
+            leading_stock_name: Some("立高食品".to_string()),
+            leading_stock_pct: Some(3.53),
         })
         .unwrap_or_else(|| panic!("board should convert"));
-        assert_eq!(item.plate_id, 475);
-        assert_eq!(item.plate_name, "银行Ⅱ");
-        assert!((item.pcp - 0.0211).abs() < 1e-9);
-        assert_eq!(item.fund_flow, Some(-556_000_000.0));
-        assert_eq!(
-            (item.rise_count, item.fall_count, item.stay_count),
-            (3, 38, 1)
-        );
-        assert_eq!(item.top_n_stocks.items[0].symbol, "601577.SS");
-        assert_eq!(item.top_n_stocks.items[0].stock_chi_name, "长沙银行");
+        assert_eq!(item.plate_code, "pt01801120");
+        assert_eq!(item.plate_name, "食品饮料");
+        assert!((item.pcp - 0.0019).abs() < 1e-9);
+        assert_eq!(item.top_n_stocks.items[0].symbol, "300973.SZ");
+        assert_eq!(item.top_n_stocks.items[0].stock_chi_name, "立高食品");
         assert!(
             (item.top_n_stocks.items[0]
                 .change_percent
                 .unwrap_or_default()
-                - 0.1)
+                - 0.0353)
                 .abs()
                 < 1e-9
         );
@@ -2218,27 +2148,23 @@ mod tests {
     fn plate_rankings_keep_top_gainers_and_losers_separate() {
         let mut plates = Vec::new();
         for index in 1_i32..=12 {
-            plates.push(plate_mover(i64::from(index), f64::from(index) / 100.0));
+            plates.push(plate_mover(&format!("up{index}"), f64::from(index) / 100.0));
             plates.push(plate_mover(
-                100 + i64::from(index),
+                &format!("down{index}"),
                 -f64::from(index) / 100.0,
             ));
         }
-        plates.push(plate_mover(1, 0.99));
-        plates.push(plate_mover(999, 0.0));
+        plates.push(plate_mover("up1", 0.99));
+        plates.push(plate_mover("flat", 0.0));
 
         let rankings = build_plate_rankings(plates, 10, 1_793_070_587);
 
         assert_eq!(rankings.gainers.len(), 10);
-        assert_eq!(rankings.gainers[0].plate_id, 12);
+        assert_eq!(rankings.gainers[0].plate_code, "up12");
         assert_eq!(rankings.gainers[0].pcp, 0.12);
-        assert_eq!(rankings.gainers[0].fund_flow, Some(1_000.0));
-        assert_eq!(rankings.gainers[0].rise_count, 1);
-        assert_eq!(rankings.gainers[0].limit_up_count, 4);
-        assert_eq!(rankings.gainers[0].core_avg_pcp_rank, Some(5));
         assert!(rankings.gainers.iter().all(|plate| plate.pcp > 0.0));
         assert_eq!(rankings.losers.len(), 10);
-        assert_eq!(rankings.losers[0].plate_id, 112);
+        assert_eq!(rankings.losers[0].plate_code, "down12");
         assert_eq!(rankings.losers[0].pcp, -0.12);
         assert!(rankings.losers.iter().all(|plate| plate.pcp < 0.0));
         assert_eq!(rankings.generated_at, 1_793_070_587);
@@ -2248,10 +2174,10 @@ mod tests {
     fn plate_rankings_return_only_available_directional_items() {
         let rankings = build_plate_rankings(
             vec![
-                plate_mover(2, 0.02),
-                plate_mover(1, 0.01),
-                plate_mover(3, -0.01),
-                plate_mover(4, 0.0),
+                plate_mover("two", 0.02),
+                plate_mover("one", 0.01),
+                plate_mover("three", -0.01),
+                plate_mover("four", 0.0),
             ],
             10,
             10,
@@ -2262,12 +2188,12 @@ mod tests {
             rankings
                 .gainers
                 .iter()
-                .map(|plate| plate.plate_id)
+                .map(|plate| plate.plate_code.as_str())
                 .collect::<Vec<_>>(),
-            vec![2, 1]
+            vec!["two", "one"]
         );
         assert_eq!(rankings.losers.len(), 1);
-        assert_eq!(rankings.losers[0].plate_id, 3);
+        assert_eq!(rankings.losers[0].plate_code, "three");
     }
 
     fn ranking_page(code: &str) -> StockRankingPage {
@@ -2358,13 +2284,6 @@ mod tests {
         }));
         assert_eq!(fresh["stale"], false);
         assert!(fresh["generated_at"].as_i64().unwrap_or_default() > 0);
-    }
-
-    #[test]
-    fn plate_id_must_be_positive() {
-        assert!(ensure_positive_plate_id(0).is_err());
-        assert!(ensure_positive_plate_id(-1).is_err());
-        assert!(ensure_positive_plate_id(1).is_ok());
     }
 
     #[test]

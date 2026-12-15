@@ -4,6 +4,7 @@ pub mod eastmoney;
 pub mod order_book;
 pub mod sina;
 pub mod taoguba;
+pub mod tencent;
 pub mod utils;
 pub mod xuangubao;
 pub mod xueqiu;
@@ -11,6 +12,7 @@ use cls::ClsClient;
 
 use cninfo::CninfoClient;
 use sina::SinaQuoteClient;
+use tencent::TencentClient;
 use xuangubao::XuanguBaoClient;
 use xueqiu::XueqiuClient;
 
@@ -22,6 +24,7 @@ pub struct Client {
     pub eastmoney: EastmoneyClient,
     pub cninfo: CninfoClient,
     pub sina: SinaQuoteClient,
+    pub tencent: TencentClient,
     pub xueqiu: XueqiuClient,
 }
 
@@ -33,6 +36,7 @@ impl Client {
             eastmoney: EastmoneyClient::new(),
             cninfo: CninfoClient::new(),
             sina: SinaQuoteClient::new(),
+            tencent: TencentClient::new(),
             xueqiu: XueqiuClient::new(),
         }
     }

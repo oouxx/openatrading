@@ -120,18 +120,11 @@ export default function StockFundFlowTab() {
                   <th className="num">主力净额</th>
                   <th className="num">净占比</th>
                   <th className="num hidden @xl:table-cell">超大单</th>
-                  <th className="num hidden @xl:table-cell">大单</th>
-                  <th className="num hidden @2xl:table-cell">中单</th>
-                  <th className="num hidden @2xl:table-cell">小单</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row, index) => (
-                  <tr
-                    key={row.symbol}
-                    className="cursor-pointer"
-                    onClick={() => setSelected(row)}
-                  >
+                  <tr key={row.symbol} className="cursor-pointer" onClick={() => setSelected(row)}>
                     <td className="text-tertiary font-number w-8">{index + 1}</td>
                     <td className="text-secondary font-number">{row.code}</td>
                     <td className="text-primary max-w-28 truncate">{row.name}</td>
@@ -146,15 +139,6 @@ export default function StockFundFlowTab() {
                     </td>
                     <td className={cn("num hidden @xl:table-cell", pctClass(row.super_large_net))}>
                       {netText(row.super_large_net)}
-                    </td>
-                    <td className={cn("num hidden @xl:table-cell", pctClass(row.large_net))}>
-                      {netText(row.large_net)}
-                    </td>
-                    <td className={cn("num hidden @2xl:table-cell", pctClass(row.medium_net))}>
-                      {netText(row.medium_net)}
-                    </td>
-                    <td className={cn("num hidden @2xl:table-cell", pctClass(row.small_net))}>
-                      {netText(row.small_net)}
                     </td>
                   </tr>
                 ))}
@@ -205,7 +189,8 @@ function StockFundFlowDetail({ row, onBack }: { row: StockFundFlowRow; onBack: (
               主力 <span className={pctClass(row.main_net)}>{netText(row.main_net)}</span>
             </span>
             <span>
-              净占比 <span className={pctClass(row.main_net_ratio)}>{ratioText(row.main_net_ratio)}</span>
+              净占比{" "}
+              <span className={pctClass(row.main_net_ratio)}>{ratioText(row.main_net_ratio)}</span>
             </span>
             {detail.data?.stale && <DataStale />}
           </div>
@@ -248,15 +233,14 @@ function StockFundFlowDetail({ row, onBack }: { row: StockFundFlowRow; onBack: (
                     <th className="num">涨跌幅</th>
                     <th className="num">主力</th>
                     <th className="num hidden @xl:table-cell">超大单</th>
-                    <th className="num hidden @xl:table-cell">大单</th>
-                    <th className="num hidden @2xl:table-cell">中单</th>
-                    <th className="num hidden @2xl:table-cell">小单</th>
                   </tr>
                 </thead>
                 <tbody>
                   {[...days].reverse().map((day) => (
                     <tr key={day.date}>
-                      <td className="text-secondary font-number whitespace-nowrap">{day.date.slice(5)}</td>
+                      <td className="text-secondary font-number whitespace-nowrap">
+                        {day.date.slice(5)}
+                      </td>
                       <td className="num">{day.close != null ? day.close.toFixed(2) : "—"}</td>
                       <td className={cn("num", pctClass(day.change_percent))}>
                         {day.change_percent != null ? formatPct(day.change_percent) : "—"}
@@ -265,21 +249,9 @@ function StockFundFlowDetail({ row, onBack }: { row: StockFundFlowRow; onBack: (
                         {netText(day.main_net)}
                       </td>
                       <td
-                        className={cn(
-                          "num hidden @xl:table-cell",
-                          pctClass(day.super_large_net)
-                        )}
+                        className={cn("num hidden @xl:table-cell", pctClass(day.super_large_net))}
                       >
                         {netText(day.super_large_net)}
-                      </td>
-                      <td className={cn("num hidden @xl:table-cell", pctClass(day.large_net))}>
-                        {netText(day.large_net)}
-                      </td>
-                      <td className={cn("num hidden @2xl:table-cell", pctClass(day.medium_net))}>
-                        {netText(day.medium_net)}
-                      </td>
-                      <td className={cn("num hidden @2xl:table-cell", pctClass(day.small_net))}>
-                        {netText(day.small_net)}
                       </td>
                     </tr>
                   ))}

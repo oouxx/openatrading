@@ -210,15 +210,6 @@ pub struct FundFlowBoardsQuery {
     limit: usize,
 }
 
-/// GET /api/fund-flow/boards/:code
-#[derive(serde::Deserialize)]
-pub struct FundFlowBoardDetailQuery {
-    #[serde(default)]
-    order: String,
-    #[serde(default = "default_fund_flow_limit")]
-    limit: usize,
-}
-
 fn default_fund_flow_limit() -> usize {
     20
 }
@@ -279,21 +270,6 @@ pub async fn get_fund_flow_boards(
         .map_err(fund_flow_error)
 }
 
-pub async fn get_fund_flow_board_detail(
-    State(state): State<Arc<AppState>>,
-    Path(code): Path<String>,
-    Query(query): Query<FundFlowBoardDetailQuery>,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let order: FundFlowOrder = query
-        .order
-        .parse()
-        .map_err(|error: anyhow::Error| json_error(StatusCode::BAD_REQUEST, error.to_string()))?;
-    crate::handlers::get_board_fund_flow_detail_data(&state, &code, order, query.limit)
-        .await
-        .map(Json)
-        .map_err(fund_flow_error)
-}
-
 /// GET /api/plate-rankings
 #[derive(serde::Deserialize)]
 pub struct PlateRankingsQuery {
@@ -322,18 +298,18 @@ pub async fn get_plate_rankings(
         .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
-/// GET /api/plate-details/:plate_id
+/// GET /api/plate-details/:plate_code
 pub async fn get_plate_detail(
     State(state): State<Arc<AppState>>,
-    Path(plate_id): Path<i64>,
+    Path(plate_code): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    if plate_id <= 0 {
+    if plate_code.trim().is_empty() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "板块 ID 必须大于 0".to_string(),
+            "板块代码不能为空".to_string(),
         ));
     }
-    crate::handlers::get_plate_detail_data(&state, plate_id)
+    crate::handlers::get_plate_detail_data(&state, &plate_code)
         .await
         .map(Json)
         .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
