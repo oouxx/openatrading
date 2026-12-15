@@ -8,21 +8,17 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use openatrading_core::api::eastmoney::{
-    FundFlowBoardKind, FundFlowOrder, StockMarketFilter, StockRankingOrder, StockRankingPage,
-    StockRankingRequest,
+    BoardFundFlow, BoardRankingKind, FundFlowBoardKind, FundFlowOrder, StockMarketFilter,
+    StockRankingOrder, StockRankingPage, StockRankingRequest,
 };
-use openatrading_core::api::xuangubao::{
-    PlateLeaderStocks, PlateRankType, RealtimeQuote, StockLabel, StockMetrics,
-};
+use openatrading_core::api::xuangubao::{PlateLeaderStock, PlateLeaderStocks, PlateRankType};
 use serde::Serialize;
 
 use crate::cache::{self, CachePolicy};
 use crate::AppState;
 
 const PLATE_RANKING_LIMIT: usize = 10;
-const PLATE_DETAIL_QUOTE_BATCH_SIZE: usize = 200;
-const PLATE_DETAIL_STOCK_DATA_BATCH_SIZE: usize = 200;
-const PLATE_DETAIL_STOCK_LABEL_BATCH_SIZE: usize = 200;
+const PLATE_DETAIL_STOCK_LIMIT: usize = 200;
 const STOCK_RANKING_MAX_LIMIT: usize = 500;
 const FUND_FLOW_MAX_LIMIT: usize = 100;
 const FUND_FLOW_HISTORY_DAYS: usize = 20;
@@ -141,145 +137,6 @@ fn ensure_stock_ranking_limit(limit: usize) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn merge_realtime_quote(
-    stock: &mut serde_json::Value,
-    quote: &RealtimeQuote,
-) -> Result<(), String> {
-    let serde_json::Value::Object(fields) =
-        serde_json::to_value(quote).map_err(|error| format!("成分股行情序列化失败: {error}"))?
-    else {
-        return Err("成分股行情不是对象".to_string());
-    };
-    let stock = stock
-        .as_object_mut()
-        .ok_or_else(|| "成分股数据不是对象".to_string())?;
-    stock.extend(fields);
-    Ok(())
-}
-
-fn merge_limit_up_fields(
-    stock: &mut serde_json::Value,
-    metrics: &StockMetrics,
-) -> Result<(), String> {
-    let stock = stock
-        .as_object_mut()
-        .ok_or_else(|| "成分股数据不是对象".to_string())?;
-    stock.insert(
-        "limit_up_days".to_string(),
-        serde_json::json!(metrics.limit_up_days),
-    );
-    stock.insert(
-        "last_limit_up".to_string(),
-        serde_json::json!(metrics.last_limit_up),
-    );
-    stock.insert(
-        "limit_status".to_string(),
-        serde_json::json!(metrics.limit_status),
-    );
-    stock.insert(
-        "nearly_new_acc_pcp".to_string(),
-        serde_json::json!(metrics.nearly_new_acc_pcp),
-    );
-    Ok(())
-}
-
-fn merge_stock_labels(stock: &mut serde_json::Value, labels: &[StockLabel]) -> Result<(), String> {
-    let stock = stock
-        .as_object_mut()
-        .ok_or_else(|| "成分股数据不是对象".to_string())?;
-    stock.insert(
-        "labels".to_string(),
-        serde_json::to_value(labels).map_err(|error| format!("股票标签序列化失败: {error}"))?,
-    );
-    Ok(())
-}
-
-async fn enrich_plate_detail_with_quotes(
-    state: &Arc<AppState>,
-    detail: openatrading_core::api::xuangubao::PlateDetail,
-) -> Result<serde_json::Value, String> {
-    let symbols: Vec<String> = detail
-        .stocks
-        .iter()
-        .map(|stock| stock.symbol.clone())
-        .collect();
-    let mut quotes = std::collections::HashMap::with_capacity(symbols.len());
-    for chunk in symbols.chunks(PLATE_DETAIL_QUOTE_BATCH_SIZE) {
-        let batch = state
-            .ctx
-            .api
-            .xuangubao
-            .fetch_realtime_batch(chunk)
-            .await
-            .map_err(|error| format!("成分股行情获取失败: {error}"))?;
-        quotes.extend(batch);
-    }
-    let mut stock_metrics = std::collections::HashMap::with_capacity(symbols.len());
-    for chunk in symbols.chunks(PLATE_DETAIL_STOCK_DATA_BATCH_SIZE) {
-        let symbol_refs: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        let batch = state
-            .ctx
-            .api
-            .xuangubao
-            .fetch_stock_data(&symbol_refs)
-            .await
-            .map_err(|error| format!("成分股涨停数据获取失败: {error}"))?;
-        stock_metrics.extend(batch);
-    }
-    let mut stock_labels = std::collections::HashMap::with_capacity(symbols.len());
-    for chunk in symbols.chunks(PLATE_DETAIL_STOCK_LABEL_BATCH_SIZE) {
-        let symbol_refs: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        let batch = state
-            .ctx
-            .api
-            .xuangubao
-            .fetch_stock_labels(&symbol_refs)
-            .await
-            .map_err(|error| format!("成分股标签获取失败: {error}"))?;
-        stock_labels.extend(batch);
-    }
-    let chain_names: std::collections::HashMap<i64, String> = detail
-        .industrial_chains
-        .iter()
-        .map(|chain| (chain.id, chain.name.clone()))
-        .collect();
-
-    let mut value =
-        serde_json::to_value(detail).map_err(|error| format!("板块详情序列化失败: {error}"))?;
-    if let Some(stocks) = value
-        .get_mut("stocks")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for stock in stocks {
-            let Some(symbol) = stock
-                .get("symbol")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            if let Some(quote) = quotes.get(&symbol) {
-                merge_realtime_quote(stock, quote)?;
-            }
-            if let Some(metrics) = stock_metrics.get(&symbol) {
-                merge_limit_up_fields(stock, metrics)?;
-            }
-            if let Some(labels) = stock_labels.get(&symbol) {
-                merge_stock_labels(stock, labels)?;
-            }
-            if let Some(chain_id) = stock
-                .get("industrial_chain_id")
-                .and_then(serde_json::Value::as_i64)
-            {
-                if let Some(chain_name) = chain_names.get(&chain_id) {
-                    stock["industrial_chain_name"] = serde_json::Value::String(chain_name.clone());
-                }
-            }
-        }
-    }
-    Ok(value)
 }
 
 // ── Cache helper ──────────────────────────────────────────────────────────
@@ -628,7 +485,55 @@ pub async fn get_plate_abnormal_data(
     .await
 }
 
+fn board_ranking_kind(rank_type: PlateRankType) -> BoardRankingKind {
+    match rank_type {
+        PlateRankType::All => BoardRankingKind::All,
+        PlateRankType::Concept => BoardRankingKind::Concept,
+        PlateRankType::Industry => BoardRankingKind::Industry,
+        PlateRankType::Style => BoardRankingKind::Style,
+    }
+}
+
+fn plate_rank_item_from_board(board: BoardFundFlow) -> Option<PlateRankItem> {
+    let pcp = board.change_percent? / 100.0;
+    let code = board.code.to_ascii_uppercase();
+    let plate_id = code
+        .strip_prefix("BK")
+        .unwrap_or(&code)
+        .parse::<i64>()
+        .ok()?;
+    let top_n_stocks = board
+        .leading_stock
+        .filter(|name| !name.is_empty())
+        .map(|name| PlateLeaderStocks {
+            items: vec![PlateLeaderStock {
+                symbol: board.leading_stock_symbol.unwrap_or_default(),
+                stock_chi_name: name,
+                change_percent: board.leading_stock_pct.map(|value| value / 100.0),
+                price_change: None,
+            }],
+        })
+        .unwrap_or_default();
+    Some(PlateRankItem {
+        plate_id,
+        plate_name: board.name,
+        pcp,
+        fund_flow: board.main_net,
+        rise_count: board.rise_count,
+        fall_count: board.fall_count,
+        stay_count: board.stay_count,
+        limit_up_count: 0,
+        core_avg_pcp_rank: None,
+        core_avg_pcp_rank_change: None,
+        top_n_stocks,
+        bottom_n_stocks: PlateLeaderStocks::default(),
+    })
+}
+
 /// GET /api/plate-rankings — 指定分类的当日涨幅/跌幅前 10 板块。
+///
+/// 选股宝 `plate/rank` 随 flash-api 下线；改走东财板块列表（`fid=f3`），
+/// 涨跌幅从百分比换算成小数比率，和原响应口径保持一致。
 pub async fn get_plate_rankings_data(
     state: &Arc<AppState>,
     rank_type: PlateRankType,
@@ -638,39 +543,17 @@ pub async fn get_plate_rankings_data(
         &format!("plate_rankings_{}", rank_type.as_str()),
         CachePolicy::realtime(),
         || async {
-            let plate_ids = state
-                .ctx
-                .api
-                .xuangubao
-                .fetch_plate_rank_ids(rank_type)
-                .await
-                .map_err(|e| format!("板块排行获取失败: {e}"))?;
-            let summaries = state
-                .ctx
-                .api
-                .xuangubao
-                .fetch_plate_summaries(&plate_ids)
-                .await
-                .map_err(|e| format!("板块排行详情获取失败: {e}"))?;
-            let plates = summaries
+            let kind = board_ranking_kind(rank_type);
+            let client = &state.ctx.api.eastmoney;
+            let (gainers, losers) = tokio::try_join!(
+                client.board_rankings(kind, StockRankingOrder::Gainers, PLATE_RANKING_LIMIT),
+                client.board_rankings(kind, StockRankingOrder::Losers, PLATE_RANKING_LIMIT),
+            )
+            .map_err(|error| format!("板块排行获取失败: {error:#}"))?;
+            let plates = gainers
                 .into_iter()
-                .filter_map(|summary| {
-                    let pcp = summary.core_avg_pcp?;
-                    Some(PlateRankItem {
-                        plate_id: summary.plate_id,
-                        plate_name: summary.plate_name,
-                        pcp,
-                        fund_flow: summary.fund_flow,
-                        rise_count: summary.rise_count,
-                        fall_count: summary.fall_count,
-                        stay_count: summary.stay_count,
-                        limit_up_count: summary.limit_up_count,
-                        core_avg_pcp_rank: summary.core_avg_pcp_rank,
-                        core_avg_pcp_rank_change: summary.core_avg_pcp_rank_change,
-                        top_n_stocks: summary.top_n_stocks,
-                        bottom_n_stocks: summary.bottom_n_stocks,
-                    })
-                })
+                .chain(losers)
+                .filter_map(plate_rank_item_from_board)
                 .collect();
             let rankings = build_plate_rankings(
                 plates,
@@ -683,25 +566,53 @@ pub async fn get_plate_rankings_data(
     .await
 }
 
-/// GET /api/plate-details/:plate_id — 板块详情与成分股。
+/// GET /api/plate-details/:plate_id — 板块成分股。
+///
+/// 排行里的 `plate_id` 是东财 `BKxxxx` 代码的数字部分（`BK0475` → 475），
+/// 这里还原成板块代码后拉成分股；板块自身的名称/涨跌幅/家数由排行列表带入，
+/// 不再依赖已下线的选股宝 `plate/plate_set`。
 pub async fn get_plate_detail_data(
     state: &Arc<AppState>,
     plate_id: i64,
 ) -> Result<serde_json::Value, String> {
     ensure_positive_plate_id(plate_id)?;
+    let board_code = format!("BK{plate_id:04}");
     get_or_fetch_json_tauri(
         &state.cache,
         &format!("plate_detail_{plate_id}"),
         CachePolicy::snapshot(),
         || async {
-            let detail = state
+            let stocks = state
                 .ctx
                 .api
-                .xuangubao
-                .fetch_plate_detail(plate_id)
+                .eastmoney
+                .board_constituents(&board_code, PLATE_DETAIL_STOCK_LIMIT)
                 .await
-                .map_err(|e| format!("板块详情获取失败: {e}"))?;
-            enrich_plate_detail_with_quotes(state, detail).await
+                .map_err(|error| format!("板块成分股获取失败: {error:#}"))?;
+            let stocks: Vec<serde_json::Value> = stocks
+                .into_iter()
+                .map(|stock| {
+                    serde_json::json!({
+                        "symbol": stock.symbol,
+                        "name": stock.name,
+                        "last_px": stock.price,
+                        "px_change": stock.change_amount,
+                        "px_change_rate": stock.change_percent,
+                        "turnover_ratio": stock.turnover_rate,
+                        "volume_ratio": stock.volume_ratio,
+                        "pe_rate": stock.pe_rate,
+                        "market_value": stock.total_market_cap,
+                        "circulation_value": stock.float_market_cap,
+                        "desc": "",
+                        "is_new": false,
+                        "need_pay": false,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "id": plate_id,
+                "stocks": stocks,
+            }))
         },
     )
     .await
@@ -969,11 +880,17 @@ pub async fn get_market_trend_data(
 }
 
 /// GET /api/plates-by-any-stock/:symbol
+///
+/// 选股宝 `stage2/plates_by_any_stock` 随 flash-api 整站下线，改走东财
+/// `slist/get?spt=3`：包含行业/概念/地域/风格，按涨跌幅从高到低。
 pub async fn get_plates_by_any_stock_data(
     state: &Arc<AppState>,
     symbol: &str,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
+    let symbol = symbol.trim();
+    if symbol.is_empty() {
+        return Err("股票代码不能为空".to_string());
+    }
 
     get_or_fetch_json_tauri(
         &state.cache,
@@ -981,11 +898,13 @@ pub async fn get_plates_by_any_stock_data(
         // 板块涨幅跟着盘面走：和盘口同档 3 秒，前端也是 3 秒一轮
         CachePolicy::tick(),
         || async {
-            let client = XuanguBaoClient::new();
-            let data = client
-                .plates_by_any_stock(symbol)
+            let data = state
+                .ctx
+                .api
+                .eastmoney
+                .stock_boards(symbol)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| format!("所属板块获取失败: {error:#}"))?;
             Ok(data)
         },
     )
@@ -2245,6 +2164,42 @@ mod tests {
     }
 
     #[test]
+    fn converts_eastmoney_board_row_to_plate_rank_item() {
+        let item = plate_rank_item_from_board(BoardFundFlow {
+            code: "BK0475".to_string(),
+            name: "银行Ⅱ".to_string(),
+            change_percent: Some(2.11),
+            main_net: Some(-556_000_000.0),
+            main_net_ratio: Some(-6.1),
+            rise_count: 3,
+            fall_count: 38,
+            stay_count: 1,
+            leading_stock: Some("长沙银行".to_string()),
+            leading_stock_pct: Some(10.0),
+            leading_stock_symbol: Some("601577.SS".to_string()),
+        })
+        .unwrap_or_else(|| panic!("board should convert"));
+        assert_eq!(item.plate_id, 475);
+        assert_eq!(item.plate_name, "银行Ⅱ");
+        assert!((item.pcp - 0.0211).abs() < 1e-9);
+        assert_eq!(item.fund_flow, Some(-556_000_000.0));
+        assert_eq!(
+            (item.rise_count, item.fall_count, item.stay_count),
+            (3, 38, 1)
+        );
+        assert_eq!(item.top_n_stocks.items[0].symbol, "601577.SS");
+        assert_eq!(item.top_n_stocks.items[0].stock_chi_name, "长沙银行");
+        assert!(
+            (item.top_n_stocks.items[0]
+                .change_percent
+                .unwrap_or_default()
+                - 0.1)
+                .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
     fn plate_rankings_keep_top_gainers_and_losers_separate() {
         let mut plates = Vec::new();
         for index in 1_i32..=12 {
@@ -2403,105 +2358,6 @@ mod tests {
         assert!(ensure_stock_ranking_limit(500).is_ok());
         assert!(ensure_stock_ranking_limit(0).is_err());
         assert!(ensure_stock_ranking_limit(501).is_err());
-    }
-
-    #[test]
-    fn component_stock_merges_complete_realtime_quote_fields() {
-        let quote = RealtimeQuote {
-            symbol: "002080.SZ".to_string(),
-            name: "中材科技".to_string(),
-            last_px: 35.67,
-            px_change: -1.21,
-            px_change_rate: -3.2809,
-            open_px: 37.5,
-            high_px: 37.74,
-            low_px: 35.6,
-            preclose_px: 36.88,
-            amplitude: 5.8026,
-            turnover_ratio: 2.1868,
-            turnover_volume: 36_696_888.0,
-            turnover_value: 1_347_322_899.29,
-            market_value: 62_968_446_293.25,
-            circulation_value: 59_858_668_241.28,
-            pe_rate: 28.96,
-            dyn_pe: 24.728,
-            dyn_pb_rate: 2.0921,
-            volume_ratio: 0.8687,
-            circulation_shares: 1_678_123_584.0,
-            total_shares: 1_765_305_475.0,
-            trade_status: "TRADE".to_string(),
-            update_time: 1_793_084_052,
-        };
-        let mut stock = serde_json::json!({
-            "symbol": "002080.SZ",
-            "core_flag": 100,
-            "desc": "玻璃纤维"
-        });
-
-        merge_realtime_quote(&mut stock, &quote)
-            .unwrap_or_else(|error| panic!("quote should merge: {error}"));
-
-        assert_eq!(stock["name"], "中材科技");
-        assert_eq!(stock["last_px"], 35.67);
-        assert_eq!(stock["px_change_rate"], -3.2809);
-        assert_eq!(stock["open_px"], 37.5);
-        assert_eq!(stock["turnover_ratio"], 2.1868);
-        assert_eq!(stock["turnover_value"], 1_347_322_899.29);
-        assert_eq!(stock["market_value"], 62_968_446_293.25);
-        assert_eq!(stock["dyn_pe"], 24.728);
-        assert_eq!(stock["dyn_pb_rate"], 2.0921);
-        assert_eq!(stock["core_flag"], 100);
-        assert_eq!(stock["desc"], "玻璃纤维");
-    }
-
-    #[test]
-    fn component_stock_merges_limit_up_fields() {
-        let metrics = StockMetrics {
-            symbol: "300539.SZ".to_string(),
-            stock_chi_name: "横河精密".to_string(),
-            change_percent: 0.2,
-            price: 19.68,
-            turnover_ratio: 0.1144,
-            non_restricted_capital: 4_299_386_024.16,
-            total_capital: 5_287_566_548.16,
-            per: 110.9983,
-            limit_up_days: 2,
-            last_limit_up: 1_793_066_691,
-            limit_status: 1,
-            nearly_new_acc_pcp: 0.01,
-        };
-        let mut stock = serde_json::json!({"symbol": "300539.SZ"});
-
-        merge_limit_up_fields(&mut stock, &metrics)
-            .unwrap_or_else(|error| panic!("limit fields should merge: {error}"));
-
-        assert_eq!(stock["limit_up_days"], 2);
-        assert_eq!(stock["last_limit_up"], 1_793_066_691);
-        assert_eq!(stock["limit_status"], 1);
-        assert_eq!(stock["nearly_new_acc_pcp"], 0.01);
-    }
-
-    #[test]
-    fn component_stock_merges_labels() {
-        let labels = vec![StockLabel {
-            code: "000333.SZ".to_string(),
-            symbol: "美的集团".to_string(),
-            label_name: "白马".to_string(),
-            label_type: "bai_ma".to_string(),
-            description: "业绩稳定且优良的行业龙头公司。".to_string(),
-            effect: 1,
-        }];
-        let mut stock = serde_json::json!({"symbol": "000333.SZ"});
-
-        merge_stock_labels(&mut stock, &labels)
-            .unwrap_or_else(|error| panic!("labels should merge: {error}"));
-
-        assert_eq!(stock["labels"][0]["label_name"], "白马");
-        assert_eq!(stock["labels"][0]["effect"], 1);
-        assert_eq!(
-            stock["labels"][0]["description"],
-            "业绩稳定且优良的行业龙头公司。"
-        );
     }
 
     fn item(code: &str, name: &str) -> serde_json::Value {

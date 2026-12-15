@@ -1451,6 +1451,7 @@ const TREND_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/trends2/get
 const KLINE_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
 const FUND_FLOW_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get";
 const BOARD_SEARCH_URL: &str = "https://searchapi.eastmoney.com/api/suggest/get";
+const STOCK_BOARDS_URL: &str = "https://push2.eastmoney.com/api/qt/slist/get";
 const MARKET_LIST_URL: &str = "https://82.push2.eastmoney.com/api/qt/clist/get";
 /// 东财榜单的备用网关：主站对部分 `fs`（如 `m:90` 板块）会直接掐连接，
 /// 资金流榜单在两个网关之间轮一次。
@@ -1462,10 +1463,13 @@ const MARKET_LIST_MAX_PAGES: u32 = 100;
 const MARKET_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// 资金流榜单一次最多取多少条（东财单页上限）。
 const FUND_FLOW_LIST_MAX: usize = 100;
-const FUND_FLOW_STOCK_FS: &str = "m:0 t:6,m:0 t:80,m:1 t:2,m:1 t:23";
+const FUND_FLOW_STOCK_FS: &str = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23";
 const FUND_FLOW_STOCK_FIELDS: &str = "f2,f3,f12,f13,f14,f62,f66,f72,f78,f84,f184";
 const FUND_FLOW_UT: &str = "8dec03ba335b81bf4ebdf7b29ec27d15";
 const FUND_FLOW_BOARD_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f184";
+const STOCK_BOARD_FIELDS: &str = "f3,f12,f13,f14,f104,f105,f106,f128,f136,f140,f141";
+const BOARD_RANKING_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f140,f141,f184";
+const BOARD_CONSTITUENT_FIELDS: &str = "f2,f3,f4,f8,f9,f10,f12,f13,f14,f20,f21";
 
 // ─── Domain types ────────────────────────────────────────────────────────────
 
@@ -1607,10 +1611,10 @@ pub enum StockMarketFilter {
 impl StockMarketFilter {
     const fn fs(self) -> &'static str {
         match self {
-            Self::All => "m:0 t:6,m:0 t:80,m:1 t:2,m:1 t:23",
-            Self::MainBoard => "m:1 t:2,m:0 t:6",
-            Self::ChiNext => "m:0 t:80",
-            Self::StarMarket => "m:1 t:23",
+            Self::All => "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
+            Self::MainBoard => "m:1+t:2,m:0+t:6",
+            Self::ChiNext => "m:0+t:80",
+            Self::StarMarket => "m:1+t:23",
         }
     }
 }
@@ -1832,8 +1836,8 @@ impl FundFlowBoardKind {
             // 东财「行业资金流」页自己的口径：`m:90 s:4` 是一份**互不重叠**
             // 的行业列表（128 个）；`m:90 t:2` 会把一级/二级/三级一起返回来
             // （电子 / 半导体 / 半导体设备 同时出现，同一笔钱算三遍）。
-            Self::Industry => "m:90 s:4",
-            Self::Concept => "m:90 t:3",
+            Self::Industry => "m:90+s:4",
+            Self::Concept => "m:90+t:3",
         }
     }
 
@@ -1854,6 +1858,29 @@ impl FromStr for FundFlowBoardKind {
             "" | "industry" | "hy" | "行业" => Ok(Self::Industry),
             "concept" | "gn" | "概念" => Ok(Self::Concept),
             other => bail!("不支持的板块分类: {other}（可选 industry/concept）"),
+        }
+    }
+}
+
+/// 板块涨幅榜分类（对应原「板块排行」的全部/概念/行业/风格）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardRankingKind {
+    All,
+    Concept,
+    Industry,
+    Style,
+}
+
+impl BoardRankingKind {
+    const fn fs(self) -> &'static str {
+        match self {
+            // 东财「领涨板块」首页同款口径：行业 + 概念 + 地域，合并排序。
+            Self::All => "m:90+s:4,m:90+t:3+f:!50,m:90+t:1+f:!50",
+            Self::Concept => "m:90+t:3+f:!50",
+            // `s:4` 是互不重叠的行业列表（`t:2` 会把一/二/三级行业混在一起）。
+            Self::Industry => "m:90+s:4",
+            // 东财没有独立的「风格板块」分组，风格板在概念列表里，先沿用概念口径。
+            Self::Style => "m:90+t:3+f:!50",
         }
     }
 }
@@ -1884,6 +1911,38 @@ pub struct BoardFundFlow {
     pub change_percent: Option<f64>,
     pub main_net: Option<f64>,
     pub main_net_ratio: Option<f64>,
+    pub rise_count: u32,
+    pub fall_count: u32,
+    pub stay_count: u32,
+    pub leading_stock: Option<String>,
+    pub leading_stock_pct: Option<f64>,
+    /// 领涨股的 Yahoo 风格代码（如 `603057.SS`），上游没给市场时为空。
+    #[serde(default)]
+    pub leading_stock_symbol: Option<String>,
+}
+
+/// 板块成分股（东财 clist `fs=b:BKxxxx`，涨跌幅单位为 %）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardConstituent {
+    pub symbol: String,
+    pub code: String,
+    pub name: String,
+    pub price: Option<f64>,
+    pub change_percent: Option<f64>,
+    pub change_amount: Option<f64>,
+    pub turnover_rate: Option<f64>,
+    pub volume_ratio: Option<f64>,
+    pub pe_rate: Option<f64>,
+    pub total_market_cap: Option<f64>,
+    pub float_market_cap: Option<f64>,
+}
+
+/// 个股所属板块（东财 `slist/get?spt=3`，涨跌幅单位为 %）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockBoard {
+    pub code: String,
+    pub name: String,
+    pub change_percent: Option<f64>,
     pub rise_count: u32,
     pub fall_count: u32,
     pub stay_count: u32,
@@ -2290,6 +2349,118 @@ impl EastmoneyClient {
         Ok(rows.iter().filter_map(parse_stock_fund_flow_row).collect())
     }
 
+    /// 个股所属板块（行业/概念/地域/风格合并，按涨跌幅从高到低）。
+    ///
+    /// # Errors
+    /// 股票代码无法识别、请求失败或响应无法解析时返回错误。
+    pub async fn stock_boards(&self, symbol: &str) -> Result<Vec<StockBoard>> {
+        let secid = stock_secid(symbol)?;
+        let response: Value = self
+            .client
+            .get(STOCK_BOARDS_URL)
+            .query(&[
+                ("spt", "3"),
+                ("fltt", "2"),
+                ("invt", "2"),
+                ("ut", UT),
+                ("fields", STOCK_BOARD_FIELDS),
+                ("secid", secid.as_str()),
+                ("pn", "1"),
+                ("pz", "100"),
+                ("po", "1"),
+                ("fid", "f3"),
+            ])
+            .header("Referer", "https://quote.eastmoney.com/")
+            .timeout(MARKET_LIST_TIMEOUT)
+            .send()
+            .await
+            .context("所属板块请求失败")?
+            .json()
+            .await
+            .context("所属板块响应不是合法 JSON")?;
+        let rc = response["rc"].as_i64().unwrap_or_default();
+        if rc != 0 {
+            bail!("所属板块响应异常: rc={rc}");
+        }
+        let mut boards: Vec<StockBoard> = collect_diff_rows(&response["data"])
+            .iter()
+            .filter_map(parse_stock_board_row)
+            .collect();
+        boards.sort_by(|left, right| {
+            right
+                .change_percent
+                .unwrap_or(f64::NEG_INFINITY)
+                .total_cmp(&left.change_percent.unwrap_or(f64::NEG_INFINITY))
+                .then_with(|| left.code.cmp(&right.code))
+        });
+        Ok(boards)
+    }
+
+    /// 板块涨幅/跌幅排行（东财板块列表按 `f3` 排序）。
+    ///
+    /// # Errors
+    /// `limit` 不在 1..=100 内、请求失败或响应无法解析时返回错误。
+    pub async fn board_rankings(
+        &self,
+        kind: BoardRankingKind,
+        order: StockRankingOrder,
+        limit: usize,
+    ) -> Result<Vec<BoardFundFlow>> {
+        ensure_fund_flow_limit(limit)?;
+        let rows = self
+            .clist_rows(
+                kind.fs(),
+                "f3",
+                order.sort_order(),
+                limit,
+                BOARD_RANKING_FIELDS,
+                UT,
+                "板块排行",
+            )
+            .await?;
+        let mut items: Vec<BoardFundFlow> = rows
+            .iter()
+            .filter(|row| {
+                row["f12"]
+                    .as_str()
+                    .is_some_and(|code| code.starts_with("BK"))
+            })
+            .filter_map(parse_board_fund_flow_row)
+            .collect();
+        items.truncate(limit);
+        Ok(items)
+    }
+
+    /// 板块成分股（按涨跌幅从高到低）。
+    ///
+    /// # Errors
+    /// `limit` 不在 1..=500 内、板块代码非法、请求失败或响应无法解析时返回错误。
+    pub async fn board_constituents(
+        &self,
+        board: &str,
+        limit: usize,
+    ) -> Result<Vec<BoardConstituent>> {
+        if !(1..=500).contains(&limit) {
+            bail!("板块成分股数量必须在 1 到 500 之间");
+        }
+        let code = normalize_board_code(board)?;
+        let rows = self
+            .clist_rows(
+                &format!("b:{code}"),
+                "f3",
+                "1",
+                limit,
+                BOARD_CONSTITUENT_FIELDS,
+                UT,
+                "板块成分股",
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(parse_board_constituent_row)
+            .collect())
+    }
+
     /// 板块资金流排行。
     ///
     /// # Errors
@@ -2360,7 +2531,7 @@ impl EastmoneyClient {
             .collect())
     }
 
-    /// 东财 clist 通用拉取：资金流榜单全部走 `fid=f62`，只是 `fs` 不同。
+    /// 东财 clist 通用拉取。
     ///
     /// 同一条连接被上游掐掉（`peer closed connection`）在这家很常见，
     /// 榜单类请求又很小，重试一次比把错误抛给面板划算。
@@ -2372,10 +2543,25 @@ impl EastmoneyClient {
         fields: &str,
         what: &str,
     ) -> Result<Vec<Value>> {
+        self.clist_rows(fs, "f62", po, size, fields, FUND_FLOW_UT, what)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn clist_rows(
+        &self,
+        fs: &str,
+        fid: &str,
+        po: &str,
+        size: usize,
+        fields: &str,
+        ut: &str,
+        what: &str,
+    ) -> Result<Vec<Value>> {
         let mut last_error = None;
         for url in [MARKET_LIST_URL, MARKET_LIST_URL_DELAY] {
             match self
-                .fund_flow_clist_once(url, fs, po, size, fields, what)
+                .clist_rows_once(url, fs, fid, po, size, fields, ut, what)
                 .await
             {
                 Ok(rows) => return Ok(rows),
@@ -2388,13 +2574,16 @@ impl EastmoneyClient {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("{what}请求失败")))
     }
 
-    async fn fund_flow_clist_once(
+    #[allow(clippy::too_many_arguments)]
+    async fn clist_rows_once(
         &self,
         url: &str,
         fs: &str,
+        fid: &str,
         po: &str,
         size: usize,
         fields: &str,
+        ut: &str,
         what: &str,
     ) -> Result<Vec<Value>> {
         let response = self
@@ -2407,10 +2596,10 @@ impl EastmoneyClient {
                 ("np", "1".to_string()),
                 // 资金流字段（f62/f184）要用东财资金流页面的 token；
                 // 用行情榜的 UT 会被上游直接掐连接。
-                ("ut", FUND_FLOW_UT.to_string()),
+                ("ut", ut.to_string()),
                 ("fltt", "2".to_string()),
                 ("invt", "2".to_string()),
-                ("fid", "f62".to_string()),
+                ("fid", fid.to_string()),
                 ("fs", fs.to_string()),
                 ("fields", fields.to_string()),
             ])
@@ -2427,10 +2616,7 @@ impl EastmoneyClient {
             .with_context(|| format!("{what}响应读取失败"))?;
         let response: Value =
             serde_json::from_str(&response).with_context(|| format!("{what}响应不是合法 JSON"))?;
-        Ok(response["data"]["diff"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default())
+        Ok(collect_diff_rows(&response["data"]))
     }
 
     /// 概念板块历史 K 线。
@@ -2779,6 +2965,74 @@ fn parse_stock_fund_flow_row(row: &Value) -> Option<StockFundFlow> {
     })
 }
 
+/// 东财 `diff` 可能返回数组，也可能返回 `{"0": {...}, "1": {...}}` 的对象；
+/// 两种形态都按数字下标还原成行数组。
+fn collect_diff_rows(data: &Value) -> Vec<Value> {
+    let diff = &data["diff"];
+    if let Some(rows) = diff.as_array() {
+        return rows.clone();
+    }
+    let Some(map) = diff.as_object() else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+    entries.sort_by_key(|(key, _)| key.parse::<u64>().unwrap_or(u64::MAX));
+    entries.into_iter().map(|(_, row)| row.clone()).collect()
+}
+
+fn parse_stock_board_row(row: &Value) -> Option<StockBoard> {
+    let code = row["f12"].as_str()?.trim();
+    let name = row["f14"].as_str()?.trim();
+    if code.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(StockBoard {
+        code: code.to_string(),
+        name: name.to_string(),
+        change_percent: json_f64(row, "f3"),
+        rise_count: json_u32(row, "f104").unwrap_or_default(),
+        fall_count: json_u32(row, "f105").unwrap_or_default(),
+        stay_count: json_u32(row, "f106").unwrap_or_default(),
+        leading_stock: row["f128"]
+            .as_str()
+            .map(str::to_string)
+            .filter(|value| !value.is_empty() && value != "-"),
+        leading_stock_pct: json_f64(row, "f136"),
+    })
+}
+
+fn parse_board_constituent_row(row: &Value) -> Option<BoardConstituent> {
+    let code = row["f12"].as_str()?.trim();
+    let name = row["f14"].as_str()?.trim();
+    if code.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(BoardConstituent {
+        symbol: market_symbol_from_row(row)?,
+        code: code.to_string(),
+        name: name.to_string(),
+        price: json_f64(row, "f2"),
+        change_percent: json_f64(row, "f3"),
+        change_amount: json_f64(row, "f4"),
+        turnover_rate: json_f64(row, "f8"),
+        pe_rate: json_f64(row, "f9"),
+        volume_ratio: json_f64(row, "f10"),
+        total_market_cap: json_f64(row, "f20"),
+        float_market_cap: json_f64(row, "f21"),
+    })
+}
+
+fn normalize_board_code(board: &str) -> Result<String> {
+    let upper = board.trim().to_ascii_uppercase();
+    let Some(digits) = upper.strip_prefix("BK") else {
+        bail!("板块代码必须形如 BK0475: {board}");
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        bail!("板块代码必须形如 BK0475: {board}");
+    }
+    Ok(upper)
+}
+
 fn parse_board_fund_flow_row(row: &Value) -> Option<BoardFundFlow> {
     Some(BoardFundFlow {
         code: row["f12"].as_str()?.to_string(),
@@ -2794,6 +3048,12 @@ fn parse_board_fund_flow_row(row: &Value) -> Option<BoardFundFlow> {
             .map(str::to_string)
             .filter(|name| !name.is_empty() && name != "-"),
         leading_stock_pct: json_f64(row, "f136"),
+        leading_stock_symbol: row["f140"]
+            .as_str()
+            .filter(|code| !code.is_empty() && *code != "-")
+            .and_then(|code| {
+                market_suffix(code, row["f141"].as_u64()).map(|suffix| format!("{code}.{suffix}"))
+            }),
     })
 }
 
@@ -3042,6 +3302,56 @@ mod market_tests {
         );
         assert_eq!(board.leading_stock, None);
         assert_eq!(board.leading_stock_pct, None);
+    }
+
+    #[test]
+    fn parses_stock_boards_from_object_diff() {
+        let data = serde_json::json!({
+            "total": 2,
+            "diff": {
+                "0": {
+                    "f3": -0.88, "f12": "BK1743", "f13": 90, "f14": "券商金股",
+                    "f104": 7, "f105": 21, "f106": 0,
+                    "f128": "儒意电影", "f136": 0.29, "f140": "002739", "f141": 0
+                },
+                "1": {
+                    "f3": 1.2, "f12": "BK0438", "f13": 90, "f14": "食品饮料",
+                    "f104": 19, "f105": 101, "f106": 13,
+                    "f128": "-", "f136": "-", "f140": "-", "f141": "-"
+                }
+            }
+        });
+        let rows = collect_diff_rows(&data);
+        assert_eq!(rows.len(), 2);
+        let board = parse_stock_board_row(&rows[0]).unwrap_or_else(|| panic!("row should parse"));
+        assert_eq!(board.code, "BK1743");
+        assert_eq!(board.name, "券商金股");
+        assert_eq!(board.change_percent, Some(-0.88));
+        assert_eq!(
+            (board.rise_count, board.fall_count, board.stay_count),
+            (7, 21, 0)
+        );
+        assert_eq!(board.leading_stock.as_deref(), Some("儒意电影"));
+        assert_eq!(board.leading_stock_pct, Some(0.29));
+
+        let empty = parse_stock_board_row(&rows[1]).unwrap_or_else(|| panic!("row should parse"));
+        assert_eq!(empty.leading_stock, None);
+        assert_eq!(empty.leading_stock_pct, None);
+
+        assert_eq!(
+            normalize_board_code("bk0475")
+                .unwrap_or_else(|error| panic!("board code should normalize: {error}")),
+            "BK0475"
+        );
+        let constituent = parse_board_constituent_row(&serde_json::json!({
+            "f2": 8.1, "f3": 1.23, "f4": 0.1, "f8": 1.2, "f9": 5.6,
+            "f10": 0.9, "f12": "601577", "f13": 1, "f14": "长沙银行",
+            "f20": 32_000_000_000.0, "f21": 31_000_000_000.0
+        }))
+        .unwrap_or_else(|| panic!("constituent should parse"));
+        assert_eq!(constituent.symbol, "601577.SS");
+        assert_eq!(constituent.change_percent, Some(1.23));
+        assert_eq!(constituent.float_market_cap, Some(31_000_000_000.0));
     }
 
     #[test]

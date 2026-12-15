@@ -104,34 +104,7 @@ export interface PlateSubset {
 
 export interface PlateDetail {
   id: number
-  name: string
-  desc: string
-  avg_pcp?: number | null
-  core_avg_pcp?: number | null
-  fund_flow?: number | null
-  rise_count: number
-  fall_count: number
-  stay_count: number
-  core_stocks_count: number
   stocks: PlateStock[]
-  industrial_chains: PlateIndustrialChain[]
-  allow_comment: boolean
-  create_name: string
-  display_after_at: number
-  hang_ye_long_tou_stocks_count: number
-  has_north: number
-  hide: boolean
-  is_fav: boolean
-  need_pay: boolean
-  premium_desc: string
-  question_answers: PlateQuestionAnswer[]
-  seo_desc: string
-  seo_keywords: string
-  seo_title: string
-  sub_sets?: PlateSubset[] | null
-  subject_id: number
-  update_name: string
-  whether_display_plate_stock_portfolio: boolean
 }
 
 export function usePlateRankings(rankType: PlateRankType) {

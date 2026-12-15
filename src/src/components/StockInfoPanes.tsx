@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react"
 import { ActiveStockHeader } from "@/components/ActiveStockHeader"
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
+import { DataError } from "@/components/data-state"
 import { subscribeRealtime, type RealtimeQuote } from "@/hooks/useRealtimeStream"
 import { usePlatesByStock, type PlateByStockItem } from "@/hooks/query/usePlatesByStock"
 import { usePaneStock } from "@/hooks/usePaneStock"
-import { formatCompactNumber, formatRatioPct, pctClass } from "@/lib/format"
+import { formatCompactNumber, formatPct, pctClass } from "@/lib/format"
 import { classifySymbol, toUpstreamSymbol } from "@/lib/stock-utils"
 import type { ActiveStock } from "@/stores/activeStockStore"
 
@@ -136,9 +136,8 @@ export function SectorsPane({
   const upstream = stock ? toUpstreamSymbol(stock.code) : ""
   const isStock = stock != null && classifySymbol(upstream) === "stock"
   // 指数 / 基金没有所属板块：不请求，直接说明
-  const { data, isLoading } = usePlatesByStock(isStock ? upstream : "")
+  const { data, isLoading, error, refetch } = usePlatesByStock(isStock ? upstream : "")
   const plates = useMemo<PlateByStockItem[]>(() => (Array.isArray(data) ? data : []), [data])
-  const [detail, setDetail] = useState<PlateByStockItem | null>(null)
 
   const empty = !stock
     ? "在自选/榜单里点一只股票。"
@@ -154,7 +153,14 @@ export function SectorsPane({
     <div className="bg-surface @container flex h-full min-w-0 flex-col overflow-hidden">
       <ActiveStockHeader stock={stock} onPick={select} />
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {empty ? (
+        {error && plates.length === 0 && isStock ? (
+          <DataError
+            size="compact"
+            title="所属板块获取失败"
+            description={error.message}
+            onRetry={() => void refetch()}
+          />
+        ) : empty ? (
           <p className="text-tertiary text-caption px-1 py-2">{empty}</p>
         ) : isLoading && plates.length === 0 ? (
           <div className="flex flex-col gap-1.5">
@@ -165,55 +171,37 @@ export function SectorsPane({
         ) : (
           <div className="grid grid-cols-1 gap-1.5 @md:grid-cols-2">
             {plates.map((p) => (
-              <button
-                key={p.plate_id}
-                type="button"
-                disabled={!p.reason}
-                className={`bg-canvas border-hairline w-full rounded-md border p-2.5 text-left transition-colors ${
-                  p.reason ? "hover:border-brand/30 cursor-pointer" : "cursor-default"
-                }`}
-                onClick={() => p.reason && setDetail(p)}
+              <div
+                key={p.code}
+                className="bg-canvas border-hairline w-full rounded-md border p-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-caption text-primary truncate font-medium">
-                    {p.plate_name}
-                  </span>
-                  <span className={`font-number text-caption shrink-0 ${pctClass(p.core_avg_pcp)}`}>
-                    {formatRatioPct(p.core_avg_pcp)}
+                  <span className="text-caption text-primary truncate font-medium">{p.name}</span>
+                  <span
+                    className={`font-number text-caption shrink-0 ${p.change_percent == null ? "text-tertiary" : pctClass(p.change_percent)}`}
+                  >
+                    {p.change_percent != null && Number.isFinite(p.change_percent)
+                      ? formatPct(p.change_percent)
+                      : "—"}
                   </span>
                 </div>
-                {p.reason && (
-                  <p className="text-caption text-secondary mt-1 line-clamp-2 leading-relaxed">
-                    {p.reason}
+                {p.leading_stock && (
+                  <p className="text-caption text-tertiary mt-1 truncate">
+                    领涨 {p.leading_stock}
+                    {p.leading_stock_pct != null && Number.isFinite(p.leading_stock_pct) && (
+                      <span
+                        className={`font-number ml-1 ${pctClass(p.leading_stock_pct)}`}
+                      >
+                        {formatPct(p.leading_stock_pct)}
+                      </span>
+                    )}
                   </p>
                 )}
-              </button>
+              </div>
             ))}
           </div>
         )}
       </div>
-
-      {detail && (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setDetail(null)
-          }}
-        >
-          <DialogContent className="bg-surface border-hairline shadow-modal w-[420px] max-w-[90vw] gap-3 rounded-lg border p-5 sm:max-w-[90vw]">
-            <div className="flex items-center gap-2 pr-8">
-              <DialogTitle className="text-body text-primary font-semibold">
-                {detail.plate_name}
-              </DialogTitle>
-              <span className={`font-number text-caption ${pctClass(detail.core_avg_pcp)}`}>
-                {formatRatioPct(detail.core_avg_pcp)}
-              </span>
-            </div>
-            <DialogDescription className="sr-only">板块详情</DialogDescription>
-            <p className="text-body text-secondary leading-relaxed">{detail.reason}</p>
-          </DialogContent>
-        </Dialog>
-      )}
     </div>
   )
 }

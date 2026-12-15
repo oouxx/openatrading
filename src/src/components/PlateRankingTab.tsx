@@ -103,11 +103,6 @@ function labelClass(effect: number): string {
   return "bg-hover text-secondary"
 }
 
-function rankChangeText(change: number | null | undefined): string {
-  if (change == null || !Number.isFinite(change) || change === 0) return "—"
-  return change > 0 ? `↑${change}` : `↓${Math.abs(change)}`
-}
-
 export default function PlateRankingTab() {
   const { plateDetail, openPlate, closePlate } = usePaneNav()
   const [rankType, setRankType] = useState<PlateRankType>(0)
@@ -243,23 +238,6 @@ function RankingSection({
                     {item.rise_count}/{item.fall_count}/{item.stay_count}
                   </span>
                 </span>
-                <span>
-                  涨停 <span className="text-secondary">{item.limit_up_count}</span>
-                </span>
-                <span>
-                  核心 <span className="text-secondary">{item.core_avg_pcp_rank ?? "—"}</span>{" "}
-                  <span
-                    className={cn(
-                      item.core_avg_pcp_rank_change != null && item.core_avg_pcp_rank_change > 0
-                        ? "text-up"
-                        : item.core_avg_pcp_rank_change != null && item.core_avg_pcp_rank_change < 0
-                          ? "text-down"
-                          : "text-tertiary"
-                    )}
-                  >
-                    {rankChangeText(item.core_avg_pcp_rank_change)}
-                  </span>
-                </span>
               </div>
 
               <LeaderStocksLine label="领涨" stocks={item.top_n_stocks?.items ?? []} />
@@ -279,25 +257,22 @@ function LeaderStocksLine({
   label: string
   stocks: PlateRankingItem["top_n_stocks"]["items"]
 }) {
+  if (stocks.length === 0) return null
   return (
     <div className="text-caption mt-1 flex items-start gap-2 pl-7">
       <span className="text-tertiary shrink-0">{label}</span>
-      {stocks.length === 0 ? (
-        <span className="text-tertiary">—</span>
-      ) : (
-        <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-1">
-          {stocks.map((stock) => (
-            <span key={stock.symbol} className="text-secondary">
-              {stock.stock_chi_name || stock.symbol}
-              {stock.change_percent != null && (
-                <span className={cn("font-number ml-1", pctClass(stock.change_percent))}>
-                  {formatRatioPct(stock.change_percent)}
-                </span>
-              )}
-            </span>
-          ))}
-        </span>
-      )}
+      <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-1">
+        {stocks.map((stock) => (
+          <span key={stock.symbol || stock.stock_chi_name} className="text-secondary">
+            {stock.stock_chi_name || stock.symbol}
+            {stock.change_percent != null && (
+              <span className={cn("font-number ml-1", pctClass(stock.change_percent))}>
+                {formatRatioPct(stock.change_percent)}
+              </span>
+            )}
+          </span>
+        ))}
+      </span>
     </div>
   )
 }
@@ -306,6 +281,7 @@ function PlateDetailView({ plate, onBack }: { plate: PlateRankingItem; onBack: (
   const detail = usePlateDetail(plate.plate_id)
   const data = detail.data
   const stocks = data ? sortStocksByChangeRate(data.stocks) : []
+  const leading = plate.top_n_stocks?.items?.[0]
 
   return (
     <div className="@container space-y-4 p-4 @2xl:p-6">
@@ -323,21 +299,18 @@ function PlateDetailView({ plate, onBack }: { plate: PlateRankingItem; onBack: (
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2">
             <h2 className="text-body text-primary truncate font-semibold">{plate.plate_name}</h2>
-            <span className={cn("text-caption font-number", pctClass(data?.avg_pcp ?? plate.pcp))}>
-              {formatRatioPct(data?.avg_pcp ?? plate.pcp)}
+            <span className={cn("text-caption font-number", pctClass(plate.pcp))}>
+              {formatRatioPct(plate.pcp)}
             </span>
           </div>
-          {data?.desc && (
-            <p className="text-caption text-secondary mt-1 leading-relaxed">{data.desc}</p>
-          )}
         </div>
       </div>
 
       {detail.isPending ? (
-        <DataLoading size="table" rows={5} label="加载板块详情…" />
+        <DataLoading size="table" rows={5} label="加载板块成分股…" />
       ) : detail.error ? (
         <DataError
-          title="板块详情加载失败"
+          title="板块成分股加载失败"
           description={detail.error.message}
           onRetry={() => void detail.refetch()}
         />
@@ -345,33 +318,20 @@ function PlateDetailView({ plate, onBack }: { plate: PlateRankingItem; onBack: (
         <>
           <section className="bg-surface border-hairline rounded-lg border p-3">
             <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-              <DetailMetric label="平均涨幅" value={ratioText(data.avg_pcp)} />
-              <DetailMetric label="核心涨幅" value={ratioText(data.core_avg_pcp)} />
-              <DetailMetric label="题材资金流" value={compactText(data.fund_flow)} />
-              <DetailMetric label="核心股" value={String(data.core_stocks_count)} />
-              <DetailMetric label="龙头股" value={String(data.hang_ye_long_tou_stocks_count)} />
-              <DetailMetric label="北向关联" value={data.has_north > 0 ? "有" : "—"} />
+              <DetailMetric label="平均涨幅" value={ratioText(plate.pcp)} />
+              <DetailMetric label="主力净流入" value={compactText(plate.fund_flow)} />
+              <DetailMetric
+                label="领涨股"
+                value={leading ? leading.stock_chi_name || leading.symbol : "—"}
+                tone={leading?.change_percent}
+              />
+              <DetailMetric label="成分股" value={String(data.stocks.length)} />
             </div>
             <div className="border-hairline mt-3 grid grid-cols-3 gap-2 border-t pt-3">
-              <CountItem label="上涨" value={data.rise_count} tone="up" compact />
-              <CountItem label="下跌" value={data.fall_count} tone="down" compact />
-              <CountItem label="平盘" value={data.stay_count} compact />
+              <CountItem label="上涨" value={plate.rise_count ?? 0} tone="up" compact />
+              <CountItem label="下跌" value={plate.fall_count ?? 0} tone="down" compact />
+              <CountItem label="平盘" value={plate.stay_count ?? 0} compact />
             </div>
-            {data.sub_sets?.length ? (
-              <div className="border-hairline mt-3 flex flex-wrap gap-1.5 border-t pt-3">
-                {data.sub_sets.map((subset) => (
-                  <span
-                    key={subset.plate_id}
-                    className="bg-hover text-caption text-secondary rounded-sm px-2 py-0.5"
-                  >
-                    {subset.plate_name}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-            {data.premium_desc && (
-              <p className="text-caption text-tertiary mt-3 leading-relaxed">{data.premium_desc}</p>
-            )}
           </section>
 
           <section className="bg-surface border-hairline overflow-hidden rounded-lg border">

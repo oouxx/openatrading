@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import type { DragonTigerDetailItem } from "@/hooks/query/useDragonTiger"
+import type { PlateDetailTarget } from "@/lib/layoutTypes"
 
 export const RIGHT_PANEL_VIEWS = [
   "dragon-tiger",
@@ -44,7 +45,7 @@ interface RightPanelState {
   activeView: RightPanelView
   klineTarget: { symbol: string; name: string } | null
   /** 面板内的"下一层"：板块详情。K 线与它共用同一层覆盖区。 */
-  plateTarget: { plate_id: number; plate_name: string; pcp: number } | null
+  plateTarget: PlateDetailTarget | null
   /** 面板内的"下一层"：龙虎榜个股详情。 */
   dragonTarget: DragonTigerDetailItem | null
   stockRankingOrder: "gainers" | "losers"
@@ -56,7 +57,7 @@ interface RightPanelState {
   setStockRankingExcludeSt: (exclude: boolean) => void
   openKline: (symbol: string, name: string) => void
   closeKline: () => void
-  openPlate: (plate: { plate_id: number; plate_name: string; pcp: number }) => void
+  openPlate: (plate: PlateDetailTarget) => void
   closePlate: () => void
   openDragon: (item: DragonTigerDetailItem) => void
   closeDragon: () => void

@@ -1,4 +1,5 @@
 import type { DragonTigerDetailItem } from "@/hooks/query/useDragonTiger"
+import type { PlateLeaderStocks } from "@/hooks/query/usePlateRanking"
 import type { RightPanelView } from "@/stores/rightPanelStore"
 import { MARKET_VIEWS, marketViewLabel } from "@/lib/marketViews"
 
@@ -140,6 +141,12 @@ export interface PlateDetailTarget {
   plate_id: number
   plate_name: string
   pcp: number
+  /** 排行列表里已经拿到的摘要字段，详情页直接复用，避免再查一次板块快照。 */
+  fund_flow?: number | null
+  rise_count?: number
+  fall_count?: number
+  stay_count?: number
+  top_n_stocks?: PlateLeaderStocks
 }
 
 export type DragonDetailTarget = DragonTigerDetailItem

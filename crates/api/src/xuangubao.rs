@@ -927,19 +927,69 @@ fn parse_plate_summaries(resp: &serde_json::Value) -> Result<Vec<PlateSummary>> 
     let data = resp["data"]
         .as_object()
         .context("题材摘要响应缺少 data 对象")?;
-    data.values()
-        .map(|value| serde_json::from_value(value.clone()).context("题材摘要字段格式异常"))
+
+    // api-ddc 的 /plate/data 返回 `data.fields` + `data.snapshot.<plate_id>`
+    // 的列式结构，需要按 fields 把每一行还原成对象再反序列化。
+    if let (Some(fields), Some(snapshot)) = (
+        data.get("fields").and_then(serde_json::Value::as_array),
+        data.get("snapshot").and_then(serde_json::Value::as_object),
+    ) {
+        let field_names: Vec<&str> = fields
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let mut summaries = Vec::with_capacity(snapshot.len());
+        for (plate_id, row) in snapshot {
+            let row = row
+                .as_array()
+                .with_context(|| format!("题材摘要 snapshot.{plate_id} 不是数组"))?;
+            let mut object = serde_json::Map::with_capacity(field_names.len());
+            for (name, value) in field_names.iter().zip(row) {
+                object.insert((*name).to_string(), value.clone());
+            }
+            let mut value = serde_json::Value::Object(object);
+            drop_null_fields(&mut value);
+            let summary = serde_json::from_value(value)
+                .with_context(|| format!("题材摘要 snapshot.{plate_id} 字段格式异常"))?;
+            summaries.push(summary);
+        }
+        return Ok(summaries);
+    }
+
+    // 老 flash-api 形态：data 直接是 `{plate_id: {...}}` 映射。
+    data.iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "fields" | "snapshot"))
+        .map(|(_, value)| serde_json::from_value(value.clone()).context("题材摘要字段格式异常"))
         .collect()
 }
 
 fn parse_plate_rank_ids(resp: &serde_json::Value) -> Result<Vec<i64>> {
     ensure_api_success(resp, "板块排行榜查询")?;
-    resp["data"]
-        .as_array()
-        .context("板块排行榜响应缺少 data 数组")?
-        .iter()
-        .map(|value| value.as_i64().context("板块排行榜 ID 不是整数"))
-        .collect()
+    if let Some(ids) = resp["data"].as_array() {
+        return ids
+            .iter()
+            .map(|value| value.as_i64().context("板块排行榜 ID 不是整数"))
+            .collect();
+    }
+    // api-ddc 的 /plate/rank 返回 `{top_result: [...], bottom_result: [...]}`，
+    // 每项是带 plate_id 的对象；旧 flash-api 直接返回 ID 数组。
+    let data = resp["data"]
+        .as_object()
+        .context("板块排行榜响应缺少 data 对象")?;
+    let mut ids = Vec::new();
+    for key in ["top_result", "bottom_result"] {
+        let Some(items) = data.get(key).and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            let id = item
+                .as_i64()
+                .or_else(|| item.get("plate_id").and_then(serde_json::Value::as_i64))
+                .context("板块排行榜 ID 不是整数")?;
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 fn parse_plate_incdec(resp: &serde_json::Value) -> Result<Vec<PlateMover>> {
@@ -1184,7 +1234,7 @@ impl XuanguBaoClient {
         Self::with_urls(base_url, MARKET_BASE_URL.to_string())
     }
 
-    fn with_urls(base_url: String, market_base_url: String) -> Self {
+    pub fn with_urls(base_url: String, market_base_url: String) -> Self {
         let client = Self::build_client();
         Self {
             client,
@@ -1635,16 +1685,11 @@ impl XuanguBaoClient {
             .collect::<Vec<_>>()
             .join(",");
         let fields = "plate_id,plate_name,fund_flow,rise_count,fall_count,stay_count,limit_up_count,core_avg_pcp,core_avg_pcp_rank,core_avg_pcp_rank_change,top_n_stocks,bottom_n_stocks";
-        let resp: serde_json::Value = self
-            .client
-            .get(format!("{}/plate/data", self.base_url))
-            .query(&[("plates", plates.as_str()), ("fields", fields)])
-            .send()
-            .await
-            .context("题材摘要请求失败")?
-            .json()
-            .await
-            .context("题材摘要响应不是合法 JSON")?;
+        let url = format!(
+            "{}/plate/data?plate_ids={plates}&fields={fields}",
+            self.market_base_url
+        );
+        let resp = self.get_json(&url, "题材摘要").await?;
         parse_plate_summaries(&resp)
     }
 
@@ -1653,16 +1698,12 @@ impl XuanguBaoClient {
     /// # Errors
     /// 请求失败、业务状态码异常或响应字段不符合约定时返回错误。
     pub async fn fetch_plate_rank_ids(&self, rank_type: PlateRankType) -> Result<Vec<i64>> {
-        let resp: serde_json::Value = self
-            .client
-            .get(format!("{}/plate/rank", self.base_url))
-            .query(&[("field", "core_avg_pcp"), ("type", rank_type.as_str())])
-            .send()
-            .await
-            .context("板块排行榜请求失败")?
-            .json()
-            .await
-            .context("板块排行榜响应不是合法 JSON")?;
+        let url = format!(
+            "{}/plate/rank?field=core_avg_pcp&type={}",
+            self.market_base_url,
+            rank_type.as_str()
+        );
+        let resp = self.get_json(&url, "板块排行榜").await?;
         parse_plate_rank_ids(&resp)
     }
 
@@ -4095,6 +4136,50 @@ mod tests {
         assert_eq!(PlateRankType::Concept.as_str(), "1");
         assert_eq!(PlateRankType::Industry.as_str(), "2");
         assert_eq!(PlateRankType::Style.as_str(), "3");
+    }
+
+    #[test]
+    fn parses_ddc_plate_rank_and_snapshot_summaries() {
+        let ids = ok_or_panic(
+            parse_plate_rank_ids(&serde_json::json!({
+                "code": 20000,
+                "data": {
+                    "top_result": [{"plate_id": 43539673_i64, "plate_name": "培育钻石"}],
+                    "bottom_result": [{"plate_id": 24291465_i64, "plate_name": "复牌股"}]
+                }
+            })),
+            "ddc plate rank should parse",
+        );
+        assert_eq!(ids, vec![43_539_673, 24_291_465]);
+
+        let summaries = ok_or_panic(
+            parse_plate_summaries(&serde_json::json!({
+                "code": 20000,
+                "data": {
+                    "fields": [
+                        "plate_id", "plate_name", "avg_pcp", "core_avg_pcp",
+                        "fund_flow", "rise_count", "fall_count", "stay_count",
+                        "limit_up_count", "core_avg_pcp_rank",
+                        "core_avg_pcp_rank_change", "top_n_stocks", "bottom_n_stocks"
+                    ],
+                    "snapshot": {
+                        "43539673": [
+                            43539673_i64, "培育钻石", 0.0097, 0.0131, -9492054.2,
+                            9, 8, 0, 1, null, null, null, null
+                        ]
+                    }
+                }
+            })),
+            "ddc plate snapshot should parse",
+        );
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].plate_id, 43_539_673);
+        assert_eq!(summaries[0].plate_name, "培育钻石");
+        assert_eq!(summaries[0].core_avg_pcp, Some(0.0131));
+        assert_eq!(summaries[0].fund_flow, Some(-9_492_054.2));
+        assert_eq!(summaries[0].rise_count, 9);
+        assert_eq!(summaries[0].limit_up_count, 1);
+        assert!(summaries[0].top_n_stocks.items.is_empty());
     }
 
     #[test]

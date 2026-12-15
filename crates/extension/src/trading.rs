@@ -18,7 +18,7 @@ use pi_extension_api::{
 use serde_json::{json, Value};
 
 use openatrading_api::cls::ClsClient;
-use openatrading_api::eastmoney::{LhbClient, ReportCategory};
+use openatrading_api::eastmoney::{BoardRankingKind, LhbClient, ReportCategory, StockRankingOrder};
 use openatrading_api::sina::SinaQuoteClient;
 use openatrading_api::xuangubao::{KlinePeriod, PlateRankType, XuanguBaoClient};
 
@@ -99,8 +99,7 @@ impl MarketDataExtension {
             }
             "get_plates_by_stock" => {
                 let symbol = str_arg(&params, "symbol");
-                call(|| async move { XuanguBaoClient::new().plates_by_any_stock(&symbol).await })
-                    .await
+                call(|| async move { LhbClient::new().stock_boards(&symbol).await }).await
             }
             "get_market_trend" => {
                 let symbol = str_arg(&params, "symbol");
@@ -121,10 +120,30 @@ impl MarketDataExtension {
                 let limit = parse_usize_arg(&params, "limit", 10, 50);
                 match (rank_type, limit) {
                     (Ok(rank_type), Ok(limit)) => {
+                        let kind = match rank_type {
+                            PlateRankType::All => BoardRankingKind::All,
+                            PlateRankType::Concept => BoardRankingKind::Concept,
+                            PlateRankType::Industry => BoardRankingKind::Industry,
+                            PlateRankType::Style => BoardRankingKind::Style,
+                        };
                         call(|| async move {
-                            XuanguBaoClient::new()
-                                .fetch_plate_rankings(rank_type, limit)
-                                .await
+                            let client = LhbClient::new();
+                            let (gainers, losers) = tokio::try_join!(
+                                client.board_rankings(kind, StockRankingOrder::Gainers, limit),
+                                client.board_rankings(kind, StockRankingOrder::Losers, limit),
+                            )?;
+                            let gainers: Vec<_> = gainers
+                                .into_iter()
+                                .filter(|board| board.change_percent.unwrap_or(0.0) > 0.0)
+                                .collect();
+                            let losers: Vec<_> = losers
+                                .into_iter()
+                                .filter(|board| board.change_percent.unwrap_or(0.0) < 0.0)
+                                .collect();
+                            Ok::<_, anyhow::Error>(json!({
+                                "gainers": gainers,
+                                "losers": losers,
+                            }))
                         })
                         .await
                     }
@@ -134,10 +153,13 @@ impl MarketDataExtension {
             "get_plate_detail" => {
                 let plate_id = parse_i64_arg(&params, "plate_id");
                 match plate_id {
-                    Ok(plate_id) if plate_id > 0 => call(|| async move {
-                        XuanguBaoClient::new().fetch_plate_detail(plate_id).await
-                    })
-                    .await,
+                    Ok(plate_id) if plate_id > 0 => {
+                        call(|| async move {
+                            let code = format!("BK{plate_id:04}");
+                            LhbClient::new().board_constituents(&code, 200).await
+                        })
+                        .await
+                    }
                     Ok(_) => Err("plate_id 必须大于 0".to_string()),
                     Err(error) => Err(error),
                 }
@@ -519,7 +541,7 @@ fn plate_rankings_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_plate_rankings".into(),
         label: Some("板块涨跌榜".into()),
-        description: "获取板块涨幅榜和跌幅榜，返回资金流、上涨/下跌/平盘家数、涨停数、核心涨幅排名及变化、领涨股和领跌股。type 可选 0=全部、1=概念、2=行业、3=风格。".into(),
+        description: "获取板块涨幅榜和跌幅榜，返回涨跌幅、主力净流入、上涨/下跌/平盘家数、领涨股。type 可选 0=全部、1=概念、2=行业、3=风格。".into(),
         prompt_guidelines: Some(vec![
             "分析市场主线、板块轮动与资金聚焦方向时优先使用".into(),
             "涨幅榜和跌幅榜应分别解读，不要把 0% 板块混入任一侧".into(),
@@ -538,10 +560,10 @@ fn plate_rankings_tool() -> ToolDefinition {
 fn plate_detail_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_plate_detail".into(),
-        label: Some("板块详情".into()),
-        description: "获取板块详情、涨跌统计、产业链和完整成分股。返回字段包含板块描述、资金流、上涨/下跌/平盘家数、核心股数量、成分股入选原因及产业链归属。".into(),
+        label: Some("板块成分股".into()),
+        description: "获取板块成分股，返回代码、名称、现价、涨跌幅、换手率、市盈率、市值等。plate_id 为板块排行里的数字 ID（如 475 对应东财 BK0475）。".into(),
         prompt_guidelines: Some(vec!["从板块排行下钻到成分股时使用".into()]),
-        parameters: Some(str_schema(&[("plate_id", "板块 ID，如 22114510")])),
+        parameters: Some(str_schema(&[("plate_id", "板块 ID，如 475")])),
         ..Default::default()
     }
 }
