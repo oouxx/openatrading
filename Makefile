@@ -148,12 +148,21 @@ define _set_version
 	echo "✓ version $$new_ver"
 endef
 
+# 发版只改工作区版本号，不重新解析第三方依赖。
+#
+# 这里以前是 `cargo generate-lockfile`：它不看现有 Cargo.lock 从头解析，会把
+# tauri 这类 crate 顺手升到最新 2.x（src-tauri/Cargo.toml 写的是 tauri = "2"）。
+# 而前端实际装的 @tauri-apps/api 是 2.12.x（bun.lock 钉住），Tauri CLI 要求两边
+# minor 一致，桌面端会在打包前报错退出（v0.29.3 / v0.29.8 都踩过）。
+#
+# `cargo update --workspace` 只改 Cargo.lock 里工作区成员的版本号，其余依赖不动；
+# 要升依赖单独提一次（crate 与 npm 两边 minor 对齐后验证打包）。
 _release:
 	@v=$$(grep '^version' Cargo.toml | head -1 | sed 's/.*= *"\(.*\)"/\1/'); \
 	tag="v$$v"; \
 	git tag -l "$$tag" | grep -q "$$tag" && { echo "❌ Tag $$tag 已存在"; exit 1; }; \
 	echo "🚀 发版 $$tag"; \
-	cargo generate-lockfile && \
+	cargo update --workspace && \
 	git add -A && git commit -m "release $$tag"; \
 	git tag "$$tag"; \
 	BRANCH=$$(git branch --show-current); \
