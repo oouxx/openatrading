@@ -45,7 +45,7 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
   const [crosshair, setCrosshair] = useState<CrosshairInfo | null>(null)
   const crosshairRef = useRef<CrosshairInfo | null>(null)
 
-  const setChartCrosshair = useCallback((info: CrosshairInfo) => {
+  const setChartCrosshair = useCallback((info: CrosshairInfo | null) => {
     crosshairRef.current = info
     setCrosshair(info)
   }, [])
@@ -106,12 +106,15 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
     if (klineData.length === 0) return null
     const c = klineData[klineData.length - 1]
     const pre = quote?.preclose_px
-    const chg = pre ? ((c.close - pre) / pre) * 100 : (c.change_rate ?? 0)
+    // 分时涨跌幅按昨收算（实时报价的昨收最准）；K 线直接用上游自带的涨跌幅，
+    // 与图上十字光标看到的一致（周末/休市时 quote 的昨收不是最后一根 bar 的）。
+    const chg = period === "minute" && pre ? ((c.close - pre) / pre) * 100 : (c.change_rate ?? 0)
     const d = new Date(c.time * 1000)
     const pad = (n: number) => String(n).padStart(2, "0")
+    // 分时图只画一个交易日，时间只需要 HH:mm（与树上时间轴/十字光标同一口径）
     const ts =
       period === "minute"
-        ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+        ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
         : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
     return {
       time: ts,
@@ -142,14 +145,14 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
   const up = quote != null && (quote.px_change_rate ?? -1) >= 0
 
   return (
-    <div className="bg-canvas @container h-full overflow-y-auto">
+    <div className="bg-canvas @container flex h-full min-h-0 flex-col overflow-y-auto">
       {/* Header */}
-      <div className="bg-surface border-hairline flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-4 @md:gap-3 @md:px-6">
+      <div className="bg-surface border-hairline flex shrink-0 items-center gap-1.5 border-b px-3 py-2 @md:gap-2 @md:px-4 @md:py-2.5">
         {showClose && (
           <Button
             variant="ghost"
             size="icon-xs"
-            className="text-secondary hover:text-primary"
+            className="text-secondary hover:text-primary -ml-1"
             onClick={onClose}
             title="关闭"
             aria-label="关闭行情详情"
@@ -157,14 +160,16 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
             <X className="size-4" />
           </Button>
         )}
-        <span className="text-h1 text-primary shrink-0 font-semibold tracking-[-0.01em] whitespace-nowrap">
+        <span className="text-h1 text-primary min-w-0 truncate font-semibold tracking-[-0.01em]">
           {name}
         </span>
-        <span className="text-secondary font-number text-caption hidden @md:inline">{symbol}</span>
+        <span className="text-secondary font-number text-caption hidden shrink-0 @md:inline">
+          {symbol}
+        </span>
         <Button
           variant="ghost"
           size="icon-sm"
-          className="ml-1 rounded-full"
+          className="shrink-0 rounded-full"
           onClick={(e) => {
             e.stopPropagation()
             if (inWatchlist) {
@@ -179,10 +184,10 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
           <Star className={`size-4 ${inWatchlist ? "fill-brand text-brand" : "text-secondary"}`} />
         </Button>
         {quote && (
-          <div className="ml-auto flex shrink-0 items-center gap-2 @md:gap-3">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <span className="font-number text-h1 font-semibold">{quote.last_px?.toFixed(2)}</span>
             <span
-              className={`font-number text-body rounded-lg px-3 py-1 font-semibold ${up ? "bg-up/20 text-up" : "bg-down/20 text-down"}`}
+              className={`font-number text-caption rounded-md px-2 py-0.5 font-semibold ${up ? "bg-up/20 text-up" : "bg-down/20 text-down"}`}
             >
               {up ? "+" : ""}
               {quote.px_change_rate?.toFixed(2)}%
@@ -191,9 +196,16 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
         )}
       </div>
 
-      {/* Period selector */}
-      <div className="bg-surface border-hairline flex border-b px-4 py-2 @md:px-6">
-        <div className="bg-hover border-hairline inline-flex rounded-md border p-0.5">
+      {/* 周期切换 + 光标时间/涨跌幅
+       *
+       * 原来周期选择器、图例条各占一行（共 90px 固定高度），窄格里把图挤得很矮。
+       * 合成一行：周期在左、光标时间与涨跌幅在右；窄格隐藏日期（涨跌幅保留）。 */}
+      <div className="bg-surface border-hairline flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 @md:px-4">
+        <div
+          role="group"
+          aria-label="K 线周期"
+          className="bg-hover border-hairline inline-flex shrink-0 rounded-md border p-0.5"
+        >
           {periods.map((p) => {
             const active = period === p.value
             return (
@@ -202,7 +214,7 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
                 type="button"
                 aria-pressed={active}
                 onClick={() => setPeriod(p.value)}
-                className={`text-caption focus-visible:ring-brand/40 h-7 rounded-sm px-3 transition-colors outline-none focus-visible:ring-2 ${
+                className={`text-caption focus-visible:ring-brand/40 h-6 rounded-sm px-2.5 transition-colors outline-none focus-visible:ring-2 ${
                   active
                     ? "bg-surface text-primary shadow-card"
                     : "text-tertiary hover:text-secondary"
@@ -213,21 +225,24 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
             )
           })}
         </div>
-      </div>
-
-      {/* Crosshair info bar（同花顺式图例）
-       *
-       * 固定两行、每行 18px（text-caption 行高），高度不随内容变：
-       * 这里原先用 flex-wrap，而自选股详情面板宽 500px 正好卡在换行边界——
-       * 分时的时间串比日 K 长 40px、量的位数随游标变化，于是同一处会一行/两行
-       * 来回跳；下面 K 线是固定高度（420px），上面一变高就把图表推下去，看着就是闪。
-       * 换行（而不是换行后高度自适）是根本原因，所以这里写死行数。 */}
-      <div className="bg-surface border-hairline font-number text-caption border-b px-3 py-1">
-        <div className="flex items-center justify-between gap-3 whitespace-nowrap">
-          <span className="text-primary min-w-0 truncate">{legend.time}</span>
+        <div className="font-number text-caption flex min-w-0 items-baseline gap-2 whitespace-nowrap">
+          {/* 分时的时间只有 HH:mm，不需要收；K 线日期较长，容器极窄时先隐日期、保留涨跌幅 */}
+          <span
+            className={`text-primary truncate ${period === "minute" ? "" : "@max-[335px]:hidden"}`}
+          >
+            {legend.time}
+          </span>
           <span className={`shrink-0 ${pctClass(legend.changeNum)}`}>{legend.change}</span>
         </div>
-        <div className="text-tertiary flex items-center gap-x-2 overflow-hidden whitespace-nowrap">
+      </div>
+
+      {/* Crosshair 图例（OHLCV）
+       *
+       * 高度不随光标内容变（避开图表跳动）：
+       * - 容器窄于 400px 时排两行三列（四位价也不被裁），宽了合并回一行；
+       * - 值用等宽数字，换 bar 不会抖动。 */}
+      <div className="bg-surface border-hairline font-number text-caption text-tertiary shrink-0 border-b px-3 py-1 @md:px-4">
+        <div className="grid grid-cols-3 gap-x-2 gap-y-0.5 whitespace-nowrap @min-[400px]:flex @min-[400px]:items-center">
           <span>
             开 <span className="text-primary">{legend.open}</span>
           </span>
@@ -238,7 +253,7 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
             低 <span className="text-primary">{legend.low}</span>
           </span>
           <span>
-            价 <span className="text-primary">{legend.close}</span>
+            收 <span className="text-primary">{legend.close}</span>
           </span>
           <span>
             量 <span className="text-primary">{legend.volume}</span>
@@ -246,8 +261,10 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
         </div>
       </div>
 
-      {/* Chart */}
-      <div className="relative px-5">
+      {/* Chart：占满剩余高度，尺寸交给 LWC autoSize 跟着容器跑。
+          常规尺寸下不需要滚动条；面板被压到比保留高度还矮时才退回纵向滚动，
+          不把时间轴裁掉。 */}
+      <div className="relative min-h-[112px] flex-1 px-3 pb-1 @md:px-4">
         <KlineChart
           data={klineData}
           period={period}

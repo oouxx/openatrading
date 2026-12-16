@@ -17,9 +17,9 @@ export interface CrosshairInfo {
  * KlineDrawer reads them without importing component internals.
  */
 export interface KlineChartStatics {
-  __crosshairRef?: RefObject<((info: CrosshairInfo) => void) | null>
-  __pendingCrosshairListener?: (info: CrosshairInfo) => void
-  setCrosshairListener?: (fn: (info: CrosshairInfo) => void) => void
+  __crosshairRef?: RefObject<((info: CrosshairInfo | null) => void) | null>
+  __pendingCrosshairListener?: (info: CrosshairInfo | null) => void
+  setCrosshairListener?: (fn: (info: CrosshairInfo | null) => void) => void
   chartRef?: RefObject<IChartApi | null>
 }
 

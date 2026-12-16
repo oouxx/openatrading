@@ -71,6 +71,8 @@ const INTRADAY_TICK_LABELS = ["09:30", "11:30", "15:00"]
 // 标签由 HTML 在固定格点绘制（不依赖 LWC tick 选择），保证像素级对齐。
 const INTRADAY_TICK_INDEX = [0, 120.5, 241]
 const INTRADAY_TICK_MARK_INDEX = [60, 181]
+// 分时图的横轴标签由 HTML 接管，底部留出这么高的条带给它们（与 pb-4 对应）
+const INTRADAY_TICK_STRIP_PX = 16
 
 function isTradingTime(ts: number): boolean {
   const d = new Date(ts * 1000)
@@ -99,35 +101,12 @@ function formatKlineTick(ts: number, period: string): string {
   return `${String(d.getFullYear() % 100).padStart(2, "0")}/${pad(d.getMonth() + 1)}`
 }
 
-function buildTimeLabels(candles: KlineCandle[]): Map<number, string> {
-  const map = new Map<number, string>()
-  let prevDay = -1
-  candles.forEach((c) => {
-    const d = new Date(c.time * 1000)
-    const pad = (n: number) => String(n).padStart(2, "0")
-    const day = Math.floor(c.time / 86400)
-    const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-    if (day !== prevDay) {
-      // First tick of the day — include date for multi-day context
-      map.set(c.time, `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${timeStr}`)
-      prevDay = day
-    } else {
-      map.set(c.time, timeStr)
-    }
-  })
-  return map
-}
-
 /**
  * Format an intraday timestamp for the time axis / crosshair label.
- * Reused by both `tickMarkFormatter` (fixed axis ticks) and
- * `localization.timeFormatter` (the floating crosshair label), so the
- * crosshair label stays consistent with the custom time axis.
+ * 分时图只画一个交易日，时刻本身已经足够定位，不需要再带日期；
+ * 复用给 `tickMarkFormatter` 与 `localization.timeFormatter`，保证两处一致。
  */
-function formatIntradayLabel(ts: number, labelMap: Map<number, string>): string {
-  // Prefer label from map (has date prefix for multi-day context)
-  const label = labelMap.get(ts)
-  if (label) return label
+function formatIntradayLabel(ts: number): string {
   // Gap / whitespace point — only render if within trading hours
   const d = new Date(ts * 1000)
   const mins = d.getHours() * 60 + d.getMinutes()
@@ -135,6 +114,26 @@ function formatIntradayLabel(ts: number, labelMap: Map<number, string>): string 
   const pad = (n: number) => String(n).padStart(2, "0")
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
+
+/**
+ * 成交量副图的价格格式。
+ * 负值（及非有限值）一律回 "0"：LWC 计算右轴宽度时会把越界的光标标签也格式化一遍
+ * （副图底部的估计值是负数），落回 `v.toFixed(0)` 会得到 "-34000000" 这种长串，
+ * 把整条右轴撑宽 30px+，主图右侧就多出一块空白。
+ */
+const VOLUME_PRICE_FORMAT = {
+  type: "custom" as const,
+  formatter: (v: number) => {
+    if (!Number.isFinite(v) || v <= 0) return "0"
+    if (v >= 1e8) return (v / 1e8).toFixed(1) + "亿"
+    if (v >= 1e4) return (v / 1e4).toFixed(0) + "万"
+    return v.toFixed(0)
+  },
+  minMove: 1,
+}
+
+type MaLegendItem = { label: string; color: string; value: string }
+type MaLegend = MaLegendItem[]
 
 /**
  * Build the full intraday time grid for the local trading day containing
@@ -284,21 +283,26 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
   const ma30SeriesRef = useRef<ISeriesApi<"Line"> | null>(null)
   const seriesRefs = useRef<ISeriesApi<"Line">[]>([])
   const priceLinesRef = useRef<IPriceLine[]>([])
-  const timeLabelMapRef = useRef<Map<number, string>>(new Map())
-  const onCrosshairRef = useRef<((info: CrosshairInfo) => void) | null>(null)
+  // 光标监听：离开图表时传 null，让外层图例退回最新一根
+  const onCrosshairRef = useRef<((info: CrosshairInfo | null) => void) | null>(null)
   // K 线时间轴刻度：记录上一个已显示的月份/年份，避免重复标签
   const klineTickKeyRef = useRef("")
   // K 线最新价虚线（同花顺右轴黄色虚线 + 价格标签）
   const lastPriceLineRef = useRef<IPriceLine | null>(null)
   // K 线主图左上角 MA 图例（同花顺 MA5/MA10/MA20/MA30）
-  const [maLegend, setMaLegend] = useState<
-    { label: string; color: string; value: string }[] | null
-  >(null)
-  // 分时横轴布局（HTML 标签定位用）：左/右价格轴宽 + 容器宽
-  const [tickLayout, setTickLayout] = useState<{
+  const [maLegend, setMaLegend] = useState<MaLegend | null>(null)
+  // 已上屏的图例 / 每根 bar 的 MA 值（光标移到历史 bar 时图例跟着变）
+  const maLegendShownRef = useRef<MaLegend | null>(null)
+  const maLegendByTimeRef = useRef<Map<number, MaLegend>>(new Map())
+  const latestMaLegendRef = useRef<MaLegend | null>(null)
+  const maLegendTimeRef = useRef<number | null>(null)
+  // 图表内部布局（HTML 叠层定位用）：左/右价格轴宽、画布宽、主图高。
+  // 由 LWC 的尺寸事件 + 容器 ResizeObserver 汇总；值不变时不产生新对象。
+  const [chartLayout, setChartLayout] = useState<{
     leftW: number
     rightW: number
     width: number
+    mainPaneH: number
   } | null>(null)
   // 会话网格长度（渲染期读取 ref 被 React 19 禁止，故镜像为 state）
   const [gridLen, setGridLen] = useState(0)
@@ -333,8 +337,19 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
   }, [])
 
   // Expose crosshair listener via imperative handle
-  const setCrosshairListener = useCallback((fn: (info: CrosshairInfo) => void) => {
+  const setCrosshairListener = useCallback((fn: (info: CrosshairInfo | null) => void) => {
     onCrosshairRef.current = fn
+  }, [])
+
+  // MA 图例只在值真的变了才重渲染（光标在图上移动时每帧都会算）
+  const showMaLegend = useCallback((next: MaLegend | null) => {
+    if (!next) return
+    const prev = maLegendShownRef.current
+    if (prev && prev.length === next.length && prev.every((m, i) => m.value === next[i].value)) {
+      return
+    }
+    maLegendShownRef.current = next
+    setMaLegend(next)
   }, [])
 
   const initIntradayChart = useCallback(() => {
@@ -342,8 +357,13 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     const el = containerRef.current
 
     const chart = createChart(el, {
+      // 尺寸由容器决定：autoSize 内部自己挂 ResizeObserver，宽/高变化即重排，
+      // 图表面板拖拽、最大化 / 还原都不用外部再手动 applyOptions({ width })。
+      autoSize: true,
+      // 首帧高度扣掉底部 16px：分时横轴标签由 HTML 接管（容器 pb-4），
+      // 不扣的话首帧会多画 16px 再被 ResizeObserver 纠正，看着跳一下。
       width: el.clientWidth,
-      height: 420,
+      height: Math.max(0, el.clientHeight - INTRADAY_TICK_STRIP_PX),
       layout: {
         attributionLogo: false,
         background: { type: ColorType.Solid, color: "transparent" },
@@ -381,7 +401,7 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
       localization: {
         // Crosshair vertical-line label on the time axis uses timeFormatter,
         // not tickMarkFormatter — keep them consistent for the custom time axis.
-        timeFormatter: (time: Time) => formatIntradayLabel(time as number, timeLabelMapRef.current),
+        timeFormatter: (time: Time) => formatIntradayLabel(time as number),
         // 隐藏 LWC 自动价格刻度（位置由 nice-tick 决定，不保证落在网格线上）：
         // 网格线位置的价格/百分比标签由 priceLine 的 axisLabel 提供。
         tickmarksPriceFormatter: (prices: readonly number[]) => prices.map(() => " "),
@@ -495,26 +515,22 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
         // 虚线和色块（在副图里看起来像一条错误提示），量值改由光标信息栏读取。
         lastValueVisible: false,
         priceLineVisible: false,
-        priceFormat: {
-          type: "custom",
-          formatter: (v: number) => {
-            if (v >= 1e8) return (v / 1e8).toFixed(1) + "亿"
-            if (v >= 1e4) return (v / 1e4).toFixed(0) + "万"
-            return v.toFixed(0)
-          },
-          minMove: 1,
-        },
+        priceFormat: VOLUME_PRICE_FORMAT,
       },
       1
     )
 
-    // 同花顺分时主图 : 成交量副图 ≈ 2.5 : 1
-    chart.panes()[0].setHeight(300)
-    chart.panes()[1].setHeight(120)
+    // 同花顺分时主图 : 成交量副图 ≈ 2.5 : 1。用 stretchFactor 按比例分，
+    // 不再写死像素高：面板拉高/压缩时两个 pane 等比缩放。
+    chart.panes()[0].setStretchFactor(300)
+    chart.panes()[1].setStretchFactor(120)
 
     chart.priceScale("right", 1).applyOptions({
       borderVisible: false,
       autoScale: true,
+      // bottom 归 0：量柱坐到底线上，同时避开官方轴宽估算把负值估成超长标签
+      // （否则右轴被撑宽，主图右侧凭空少一截）。
+      scaleMargins: { top: 0.12, bottom: 0 },
     })
 
     // 成交量副图基线（0 线），同花顺副图底部淡线（品牌 tertiary 淡化）
@@ -527,14 +543,19 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     })
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param.point || param.time === undefined || param.seriesData.size === 0) return
+      const cb = onCrosshairRef.current
+      if (!param.point || param.time === undefined || param.seriesData.size === 0) {
+        // 光标离开图表：图例退回最新一根
+        cb?.(null)
+        return
+      }
       const ts = param.time as number
       const c = dataRef.current.find((d) => d.time === ts)
-      if (!c || !onCrosshairRef.current) return
+      if (!c) return
       const pc = precloseRef.current
       const chgRate = pc ? ((c.close - pc) / pc) * 100 : (c.change_rate ?? 0)
-      onCrosshairRef.current({
-        time: formatIntradayLabel(ts, timeLabelMapRef.current),
+      cb?.({
+        time: formatIntradayLabel(ts),
         open: c.open?.toFixed(2) || "-",
         high: c.high?.toFixed(2) || "-",
         low: c.low?.toFixed(2) || "-",
@@ -553,8 +574,9 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     const el = containerRef.current
 
     const chart = createChart(el, {
+      autoSize: true,
       width: el.clientWidth,
-      height: 420,
+      height: el.clientHeight,
       layout: {
         attributionLogo: false,
         background: { type: ColorType.Solid, color: "transparent" },
@@ -592,8 +614,9 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
       rightPriceScale: {
         borderColor: withAlpha(chartColors.tertiary(), 0.16),
         autoScale: true,
+        // 顶部给 MA 图例留一行余量（面板再矮图例也不压 K 线）
         scaleMargins: {
-          top: 0.08,
+          top: 0.1,
           bottom: 0.08,
         },
       },
@@ -648,39 +671,43 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
         // 虚线和色块（在副图里看起来像一条错误提示），量值改由光标信息栏读取。
         lastValueVisible: false,
         priceLineVisible: false,
-        priceFormat: {
-          type: "custom",
-          formatter: (v: number) => {
-            if (v >= 1e8) return (v / 1e8).toFixed(1) + "亿"
-            if (v >= 1e4) return (v / 1e4).toFixed(0) + "万"
-            return v.toFixed(0)
-          },
-          minMove: 1,
-        },
+        priceFormat: VOLUME_PRICE_FORMAT,
       },
       1
     )
 
-    // 同花顺 K 线主图 : VOL 副图 ≈ 3.2 : 1
-    chart.panes()[0].setHeight(320)
-    chart.panes()[1].setHeight(100)
+    // 同花顺 K 线主图 : VOL 副图 ≈ 3.2 : 1（按比例分，图表高度自适应时两个 pane 等比缩放）
+    chart.panes()[0].setStretchFactor(320)
+    chart.panes()[1].setStretchFactor(100)
 
     chart.priceScale("right", 1).applyOptions({
       borderVisible: false,
       autoScale: true,
+      // bottom 归 0：一是量柱坐到底线，二是避开 LWC 轴宽估算把越界负值格式成长串，
+      // 否则副图把整条右轴撑到 ~88px，主图右边白掉一大块。
       scaleMargins: {
-        top: 0.08,
-        bottom: 0.08,
+        top: 0.12,
+        bottom: 0,
       },
     })
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param.point || param.time === undefined || param.seriesData.size === 0) return
+      const cb = onCrosshairRef.current
+      if (!param.point || param.time === undefined || param.seriesData.size === 0) {
+        // 光标离开图表：MA 图例与图例条都退回最新一根
+        maLegendTimeRef.current = null
+        showMaLegend(latestMaLegendRef.current)
+        cb?.(null)
+        return
+      }
       const ts = param.time as number
       const c = dataRef.current.find((d) => d.time === ts)
-      if (!c || !onCrosshairRef.current) return
+      if (!c) return
+      // MA 图例跟随光标：悬停历史 bar 时显示该日的均线值（同花顺行为）
+      maLegendTimeRef.current = ts
+      showMaLegend(maLegendByTimeRef.current.get(ts) ?? latestMaLegendRef.current)
       const chgRate = c.change_rate ?? 0
-      onCrosshairRef.current({
+      cb?.({
         time: formatTime(ts, period),
         open: c.open?.toFixed(2) || "-",
         high: c.high?.toFixed(2) || "-",
@@ -693,7 +720,31 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     })
 
     chartRef.current = chart
-  }, [period])
+  }, [period, showMaLegend])
+
+  // 汇总图表内部布局（轴宽 / 主图高度）给 HTML 叠层定位用。
+  // 值没变就不产生新对象：拖动分隔条时这个回调每帧都跑，一次多余的
+  // setState 就是整张图表叠层重渲染一次。
+  const syncLayout = useCallback(() => {
+    const chart = chartRef.current
+    const el = containerRef.current
+    if (!chart || !el) return
+    const next = {
+      leftW: chart.priceScale("left", 0).width(),
+      rightW: chart.priceScale("right", 0).width(),
+      width: el.clientWidth,
+      mainPaneH: chart.panes()[0]?.getHeight() ?? 0,
+    }
+    setChartLayout((prev) =>
+      prev &&
+      prev.leftW === next.leftW &&
+      prev.rightW === next.rightW &&
+      prev.width === next.width &&
+      prev.mainPaneH === next.mainPaneH
+        ? prev
+        : next
+    )
+  }, [])
 
   // Chart lifecycle: create the chart + series once per (period, symbol).
   // Deliberately independent of `data` so streaming ticks don't re-create the
@@ -716,7 +767,6 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     ma20SeriesRef.current = null
     ma30SeriesRef.current = null
     seriesRefs.current = []
-    timeLabelMapRef.current = new Map<number, string>()
     gridRef.current = []
     gridDayRef.current = -1
     axisPinnedRef.current = false
@@ -726,8 +776,14 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     intradayRangeRef.current = null
     klineTickKeyRef.current = ""
     lastPriceLineRef.current = null
+    maLegendShownRef.current = null
+    maLegendByTimeRef.current = new Map()
+    latestMaLegendRef.current = null
+    maLegendTimeRef.current = null
     setMaLegend(null)
     setGridLen(0)
+    // 上一张图的轴宽/主图高度不能带到新图上（分时切 K 线时左轴宽差一大截）
+    setChartLayout(null)
 
     if (period === "minute") {
       initIntradayChart()
@@ -735,7 +791,19 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
       initKlineChart()
     }
 
+    const chart = chartRef.current
+    // 轴宽变化（价格位数变化 / 容器宽度变化）会改变绘图区宽，从而触发 sizeChange：
+    // 分时是固定整段会话网格，重新 fitContent 才能始终铺满（否则变宽后右边空一截）；
+    // K 线不重设视区，保留用户的缩放/平移。
+    const handleSizeChange = () => {
+      if (period === "minute") chart?.timeScale().fitContent()
+      syncLayout()
+    }
+    chart?.timeScale().subscribeSizeChange(handleSizeChange)
+    syncLayout()
+
     return () => {
+      chart?.timeScale().unsubscribeSizeChange(handleSizeChange)
       clearPriceLines()
       chartRef.current?.remove()
       chartRef.current = null
@@ -750,7 +818,7 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
       ma30SeriesRef.current = null
       seriesRefs.current = []
     }
-  }, [period, symbol, theme, initIntradayChart, initKlineChart, clearPriceLines])
+  }, [period, symbol, theme, initIntradayChart, initKlineChart, clearPriceLines, syncLayout])
 
   // Keep prop mirrors in sync for the long-lived crosshair handler (the chart
   // is created once and must not depend on `data`/`preclose`).
@@ -759,56 +827,26 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
     precloseRef.current = preclose
   }, [data, preclose])
 
-  // 分时横轴 HTML 标签定位：监听容器尺寸变化（图表重建后重新绑定），
-  // 同步 LWC 宽度并读取左右价格轴宽，供渲染层计算 6 个标签的 x 坐标。
+  // 图表尺寸由 LWC 的 autoSize 自己跟；这里只负责重算叠层布局（轴宽、主图高度）。
+  // 高度变化不会触发 timeScale 的 sizeChange，所以仍需一个容器 ResizeObserver，
+  // 用 rAF 合帧：连续拖分隔条时一帧只算一次。
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
-    const updateLayout = () => {
-      const chart = chartRef.current
-      if (!chart) return
-      const next = {
-        leftW: chart.priceScale("left", 0).width(),
-        rightW: chart.priceScale("right", 0).width(),
-        width: el.clientWidth,
-      }
-      // 值没变就别产生新对象：拖动分隔条时这个回调每帧都跑，一次多余的
-      // setState 就是整张图表叠层重渲染一次。
-      setTickLayout((prev) =>
-        prev &&
-        prev.leftW === next.leftW &&
-        prev.rightW === next.rightW &&
-        prev.width === next.width
-          ? prev
-          : next
-      )
-    }
-    // 拖分隔条 / 展开侧栏时 ResizeObserver 每个尺寸变化都触发，而图表重绘是
-    // 纯 canvas 全量重画。合并到一帧一次，宽度没变就完全不碰图表。
     let rafId: number | null = null
-    let lastWidth = -1
-    const apply = () => {
-      rafId = null
-      const chart = chartRef.current
-      if (!chart) return
-      const width = el.clientWidth
-      if (width !== lastWidth) {
-        lastWidth = width
-        chart.applyOptions({ width })
-      }
-      updateLayout()
-    }
     const ro = new ResizeObserver(() => {
       if (rafId !== null) return
-      rafId = requestAnimationFrame(apply)
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        syncLayout()
+      })
     })
     ro.observe(el)
-    updateLayout()
     return () => {
       ro.disconnect()
       if (rafId !== null) cancelAnimationFrame(rafId)
     }
-  }, [period, symbol, theme])
+  }, [period, symbol, theme, syncLayout])
 
   // Data fill: intraday pre-draws the full-session grid and fills values as the
   // stream arrives; kline applies a full snapshot each tick. Never re-creates
@@ -849,9 +887,6 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
         gridRef.current = buildSessionGrid(dayCandles[dayCandles.length - 1].time)
         gridDayRef.current = lastDay
         setGridLen(gridRef.current.length)
-        timeLabelMapRef.current = buildTimeLabels(
-          gridRef.current.map((t) => ({ time: t, close: 0 }))
-        )
         axisPinnedRef.current = false
         precloseAppliedRef.current = null
       }
@@ -1011,25 +1046,55 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
         }))
       )
 
-      // Moving averages (MA5, MA10, MA20, MA30)
+      // Moving averages (MA5, MA10, MA20, MA30) —— 滚动和 O(n)，同时留一份
+      // 每根 bar 的均线值，十字光标悬停时 MA 图例跟着切到那根 bar。
       const closes = deduped.map((c) => c.close)
-      const ma = (p: number, i: number) => {
-        if (i < p - 1) return null
-        let sum = 0
-        for (let j = i - p + 1; j <= i; j++) sum += closes[j]
-        return sum / p
-      }
-      ;[5, 10, 20, 30].forEach((p, idx) => {
+      const maPeriods = [5, 10, 20, 30] as const
+      const legendColors = [
+        chartColors.ma5(),
+        chartColors.ma10(),
+        chartColors.ma20(),
+        chartColors.ma30(),
+      ]
+      const maValuesByTime = new Map<number, (number | null)[]>()
+      const rollingSums = [0, 0, 0, 0]
+      maPeriods.forEach((p, idx) => {
         const series = seriesRefs.current[idx]
-        if (!series) return
-        const maData = deduped
-          .map((c, i) => {
-            const v = ma(p, i)
-            return v !== null ? { time: c.time as Time, value: v } : null
-          })
-          .filter(Boolean) as { time: Time; value: number }[]
-        if (maData.length > 0) series.setData(maData)
+        const points: { time: Time; value: number }[] = []
+        for (let i = 0; i < closes.length; i++) {
+          rollingSums[idx] += closes[i]
+          if (i >= p) rollingSums[idx] -= closes[i - p]
+          if (i < p - 1) continue
+          const v = rollingSums[idx] / p
+          points.push({ time: deduped[i].time as Time, value: v })
+          const row = maValuesByTime.get(deduped[i].time) ?? [null, null, null, null]
+          row[idx] = v
+          maValuesByTime.set(deduped[i].time, row)
+        }
+        if (series) series.setData(points)
       })
+
+      // MA 图例：每根 bar 一条（颜色/标签固定，只换数值；均线未成型的前几根显示 "-"）
+      const nextMaLegendByTime = new Map<number, MaLegend>()
+      for (const c of deduped) {
+        const row = maValuesByTime.get(c.time) ?? [null, null, null, null]
+        nextMaLegendByTime.set(
+          c.time,
+          maPeriods.map((p, idx) => ({
+            label: `MA${p}`,
+            color: legendColors[idx],
+            value: row[idx] != null ? (row[idx] as number).toFixed(2) : "-",
+          }))
+        )
+      }
+      maLegendByTimeRef.current = nextMaLegendByTime
+      latestMaLegendRef.current = nextMaLegendByTime.get(deduped[deduped.length - 1].time) ?? null
+      // 光标悬停中就别抢图例：等光标挪动/离开时自然回到最新值
+      const hoveredTs = maLegendTimeRef.current
+      showMaLegend(
+        (hoveredTs != null ? maLegendByTimeRef.current.get(hoveredTs) : undefined) ??
+          latestMaLegendRef.current
+      )
 
       // 同花顺最新价虚线：右轴黄色虚线 + 价格标签，跟随最新 bar 更新
       const lastCandle = deduped[deduped.length - 1]
@@ -1047,54 +1112,29 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
         }
       }
 
-      // 同花顺主图左上角 MA 图例：MA5/MA10/MA20/MA30 最新值（品牌 MA 调色板）
-      const legendColors = [
-        chartColors.ma5(),
-        chartColors.ma10(),
-        chartColors.ma20(),
-        chartColors.ma30(),
-      ]
-      const n = closes.length
-      setMaLegend(
-        [5, 10, 20, 30].map((p, i) => {
-          let sum = 0
-          for (let j = Math.max(0, n - p); j < n; j++) sum += closes[j]
-          const v = n >= p ? sum / p : null
-          return {
-            label: `MA${p}`,
-            color: legendColors[i],
-            value: v !== null ? v.toFixed(2) : "-",
-          }
-        })
-      )
-
       clearPriceLines()
-      // 同花顺默认可见密度：日K≈半年、周K≈2~3 年、月K≈5 年；窄屏减半。
+      // 默认可见密度：按绘图区宽度定，保持每根 bar ≈ 5~7px 的可读密度（同花顺式密度），
+      // 面板拉宽就多看几根（上限：日/周K 120、月K 60）。
       // 只在首次填充时设置可视区间：3 秒一次的流式刷新不能把用户手动
       // 缩放/平移后的视角拽回最新 N 根。
       if (!axisPinnedRef.current) {
-        const narrowChart = (containerRef.current?.clientWidth ?? 0) < 480
-        const visible =
-          period === "day"
-            ? narrowChart
-              ? 60
-              : 120
-            : period === "week"
-              ? narrowChart
-                ? 60
-                : 120
-              : narrowChart
-                ? 36
-                : 60
+        const chartW = containerRef.current?.clientWidth ?? 0
+        // 首次填充时 LWC 还没绘过，轴宽可能读到 0；用常见轴宽兜底
+        const axisW = chart.priceScale("right", 0).width() || 56
+        const plotW = Math.max(120, chartW - axisW)
+        const spacing = period === "month" ? 7 : 5
+        const maxVisible = period === "month" ? 60 : 120
+        const visible = Math.min(Math.max(Math.round(plotW / spacing), 24), maxVisible)
         const to = deduped.length - 1
         // 左侧留 4 根空白：时间轴首个 yy/mm 标签居中于第一根 bar，
         // 不留空白时标签左半会被画布边缘裁掉（显示成 "5/10"）。
-        const from = to - visible + 1 - 4
+        // 新股 bar 数不够时不要让 from 跑到太靠左的空白里。
+        const from = Math.max(to - visible + 1 - 4, -4)
         chart.timeScale().setVisibleLogicalRange({ from, to })
         axisPinnedRef.current = true
       }
     }
-  }, [data, period, symbol, preclose, theme, clearPriceLines])
+  }, [data, period, symbol, preclose, theme, clearPriceLines, showMaLegend])
 
   // Expose crosshair ref + listener for KlineDrawer (in effect to avoid modifying during render)
   useEffect(() => {
@@ -1114,14 +1154,18 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
 
   return (
     <div
-      className="relative w-full"
-      style={{ height: period === "minute" ? 436 : 420 }}
+      className="relative h-full w-full"
       role="img"
       aria-label={`${symbol} ${period === "minute" ? "分时" : "K 线"}图`}
     >
-      {/* K 线主图左上角 MA 图例（同花顺样式：整行与均线同色；分时图不显示） */}
+      {/* K 线主图左上角 MA 图例（同花顺样式：整行与均线同色；分时图不显示）。
+          右侧让出价格轴宽，窄面板时自动折行，不会压到轴标签；
+          pointer-events-none 避免挡住图表顶部的十字光标。 */}
       {period !== "minute" && maLegend && (
-        <div className="font-number text-caption absolute top-1.5 left-2 z-10 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+        <div
+          className="font-number text-caption pointer-events-none absolute top-1.5 left-2 z-10 flex flex-wrap items-center gap-x-3 gap-y-0.5"
+          style={{ right: (chartLayout?.rightW ?? 0) + 4 }}
+        >
           {maLegend.map((m) => (
             <span key={m.label} className="flex items-center gap-1" style={{ color: m.color }}>
               {m.label}: <span className="font-semibold">{m.value}</span>
@@ -1129,11 +1173,11 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
           ))}
         </div>
       )}
-      {/* K 线 VOL 副图左上角标注（同花顺样式） */}
-      {period !== "minute" && (
+      {/* K 线 VOL 副图左上角标注（同花顺样式）：主图高度随面板变，位置不能写死 */}
+      {period !== "minute" && chartLayout && chartLayout.mainPaneH > 0 && (
         <span
-          className="font-number text-secondary text-caption absolute left-1 z-10"
-          style={{ top: 322 }}
+          className="font-number text-secondary text-caption pointer-events-none absolute left-1 z-10"
+          style={{ top: chartLayout.mainPaneH + 1 }}
         >
           VOL
         </span>
@@ -1142,12 +1186,12 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
           像素级定位（标签 index 0/120.5/241 → 9:30/11:30/15:00；
           四格中间格界 60/181 → 10:30/14:00 只画刻度短线）。
           首尾贴边（左对齐/右对齐），中间居中；LWC 时间轴已隐藏。 */}
-      {period === "minute" && tickLayout && gridLen > 1 && (
+      {period === "minute" && chartLayout && gridLen > 1 && (
         <div className="pointer-events-none absolute bottom-0 left-0 z-10 h-4 w-full">
           {/* 四格中间格界的刻度短线（10:30 / 14:00，无文字） */}
           {INTRADAY_TICK_MARK_INDEX.map((idx) => {
-            const plotW = Math.max(1, tickLayout.width - tickLayout.leftW - tickLayout.rightW)
-            const x = tickLayout.leftW + ((idx + 0.5) / gridLen) * plotW
+            const plotW = Math.max(1, chartLayout.width - chartLayout.leftW - chartLayout.rightW)
+            const x = chartLayout.leftW + ((idx + 0.5) / gridLen) * plotW
             return (
               <span
                 key={`mark-${idx}`}
@@ -1159,8 +1203,8 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
           {INTRADAY_TICK_INDEX.map((idx, k) => {
             // bar 中心 x：fitContent 后 242 根等宽铺满绘图区，
             // 第 idx 根中心 = ((idx + 0.5) / gridLen) * plotW
-            const plotW = Math.max(1, tickLayout.width - tickLayout.leftW - tickLayout.rightW)
-            const x = tickLayout.leftW + ((idx + 0.5) / gridLen) * plotW
+            const plotW = Math.max(1, chartLayout.width - chartLayout.leftW - chartLayout.rightW)
+            const x = chartLayout.leftW + ((idx + 0.5) / gridLen) * plotW
             return (
               <span
                 key={idx}
@@ -1181,7 +1225,8 @@ export default function KlineChart({ data, period, preclose, symbol }: KlineChar
           })}
         </div>
       )}
-      <div ref={containerRef} className="w-full" style={{ height: 420 }} />
+      {/* 分时图的横轴标签由 HTML 接管，底部留 16px 给它们；K 线图占满整个容器 */}
+      <div ref={containerRef} className={`h-full w-full${period === "minute" ? "pb-4" : ""}`} />
     </div>
   )
 }
