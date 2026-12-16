@@ -2059,7 +2059,7 @@ pub fn get_pi_agent_models_data() -> Result<serde_json::Value, String> {
                     // 思考级别档位随模型不同：`xhigh`/`max` 需要模型在
                     // `thinkingLevelMap` 里声明，部分推理模型还不允许 `off`。
                     // 直接复用 pi-rs 的判定，前端只展示模型真正支持的档位。
-                    "thinkingLevels": pi_coding_agent::pi_agent_core::pi_ai_types::get_supported_thinking_levels(&m),
+                    "thinkingLevels": pi_agent_core::pi_ai_types::get_supported_thinking_levels(&m),
                     "available": registry.has_configured_auth(&m),
                 })
             })

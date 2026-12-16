@@ -10,6 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 pi-coding-agent = { workspace = true }
+pi-agent-core = { workspace = true }
 pi-extension-api = { workspace = true }
 openatrading-extension = { path = "../extension" }
 serde = { workspace = true }

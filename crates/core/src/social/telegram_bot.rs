@@ -140,7 +140,7 @@ fn keyboard_json(rows: &[Vec<InlineButton>]) -> serde_json::Value {
 fn model_catalog() -> Vec<(String, Vec<(String, String)>)> {
     // `/model` 可能在第一条消息之前就被调用，先确保内建 provider / 模型目录已注册
     // （幂等：清空后重新注册），否则菜单里只有测试 provider。
-    pi_coding_agent::pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
+    pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
     let registry = ModelRegistry::new(ModelRegistry::builtin_models_list());
     let mut grouped: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for m in registry.get_models() {

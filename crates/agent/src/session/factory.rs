@@ -110,7 +110,7 @@ pub fn create_factory(opts: FactoryOptions) -> CreateSessionFactory {
 
         Box::pin(async move {
             // Ensure API providers are registered before any LLM calls
-            pi_coding_agent::pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
+            pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
 
             // Only configure the standard project directory here. pi-rs owns
             // Skill discovery, parsing, prompt injection and `/skill:` expansion.

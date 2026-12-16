@@ -15,6 +15,7 @@ openatrading-api = { path = "../api" }
 openatrading-agent = { path = "../agent" }
 openatrading-extension = { path = "../extension" }
 pi-coding-agent = { workspace= true }
+pi-agent-core = { workspace = true }
 pi-ai = { workspace = true }
 base64 = "0.22"
 pi-extension-api = { workspace = true }

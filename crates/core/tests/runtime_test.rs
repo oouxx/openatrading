@@ -228,10 +228,10 @@ async fn test_bash_tool_exec() {
 #[tokio::test]
 async fn debug_model_resolution() {
     // Register providers first (same as create_agent_session does)
-    pi_coding_agent::pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
+    pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
 
     // Check pi-ai model registry
-    let model = pi_coding_agent::pi_agent_core::pi_ai::models::get_model(
+    let model = pi_agent_core::pi_ai::models::get_model(
         "openrouter",
         "nvidia/nemotron-3-ultra-550b-a55b:free",
     );

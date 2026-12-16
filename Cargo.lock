@@ -4131,6 +4131,7 @@ dependencies = [
  "futures",
  "lru 0.12.5",
  "openatrading-extension",
+ "pi-agent-core",
  "pi-coding-agent",
  "pi-extension-api",
  "serde",
@@ -4226,6 +4227,7 @@ dependencies = [
  "openatrading-api",
  "openatrading-channels",
  "openatrading-extension",
+ "pi-agent-core",
  "pi-ai",
  "pi-coding-agent",
  "pi-extension-api",
@@ -4300,6 +4302,7 @@ dependencies = [
  "moka",
  "openatrading-channels",
  "openatrading-core",
+ "pi-agent-core",
  "pi-coding-agent",
  "reqwest 0.12.28",
  "serde",
@@ -4626,8 +4629,8 @@ dependencies = [
 
 [[package]]
 name = "pi-agent-core"
-version = "1.87.18"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+version = "1.87.22"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4651,8 +4654,8 @@ dependencies = [
 
 [[package]]
 name = "pi-ai"
-version = "1.87.18"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+version = "1.87.22"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4670,8 +4673,8 @@ dependencies = [
 
 [[package]]
 name = "pi-coding-agent"
-version = "1.87.18"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+version = "1.87.22"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -4710,8 +4713,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extension-api"
-version = "1.87.18"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+version = "1.87.22"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "async-trait",
  "futures",
@@ -4723,8 +4726,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extensions"
-version = "1.87.18"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+version = "1.87.22"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "async-trait",
  "pi-extension-api",
@@ -4737,8 +4740,8 @@ dependencies = [
 
 [[package]]
 name = "pi-mcp"
-version = "1.87.18"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+version = "1.87.22"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4758,8 +4761,8 @@ dependencies = [
 
 [[package]]
 name = "pi-tui"
-version = "1.87.18"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+version = "1.87.22"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "anstyle",
  "arboard",
@@ -8651,7 +8654,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 [[package]]
 name = "xai-grok-markdown"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "anstyle",
  "anstyle-lossy",
@@ -8673,7 +8676,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-markdown-core"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "pulldown-cmark",
  "strum 0.27.2",
@@ -8682,7 +8685,7 @@ dependencies = [
 [[package]]
 name = "xai-ratatui-textarea"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.18#b56c8ccbfa18251f9108f15036d886efc94d4a3e"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.22#07d50a91951224bd6a25adb74d63b0084a31bd06"
 dependencies = [
  "crossterm",
  "ratatui",

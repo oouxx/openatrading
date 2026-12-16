@@ -14,9 +14,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex as StdMutex;
 
+use pi_agent_core::pi_ai_types::{ContentBlock, StopReason};
+use pi_agent_core::types::{AgentEvent, AgentMessage};
 use pi_coding_agent::core::agent_session::{AgentSessionEvent, AgentSessionEventListener};
-use pi_coding_agent::pi_agent_core::pi_ai_types::{ContentBlock, StopReason};
-use pi_coding_agent::pi_agent_core::types::{AgentEvent, AgentMessage};
 use serde::Serialize;
 
 // ── Schema version (§16.2) ────────────────────────────────────────────────
@@ -303,7 +303,7 @@ const TOOL_RESULT_PREVIEW_LIMIT: usize = 2000;
 fn to_tool_result_payload(content: &str) -> ToolResultPayload {
     // The UI renders this next to `content.length` on the same preview, so
     // count UTF-16 code units (pi-rs `utf16_len`) rather than bytes.
-    let full_length = pi_coding_agent::pi_agent_core::pi_ai::utils::text::utf16_len(content);
+    let full_length = pi_agent_core::pi_ai::utils::text::utf16_len(content);
     let len = content.chars().count();
     if len <= TOOL_RESULT_PREVIEW_LIMIT {
         ToolResultPayload {
@@ -539,7 +539,7 @@ pub type SessionEventListener = AgentSessionEventListener;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pi_coding_agent::pi_agent_core::pi_ai_types::{StopReason, Usage};
+    use pi_agent_core::pi_ai_types::{StopReason, Usage};
     use std::sync::Arc;
 
     /// Builds an assistant [`AgentMessage`] with the given stop reason / error.

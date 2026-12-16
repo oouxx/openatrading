@@ -24,7 +24,7 @@ use pi_coding_agent::core::provider_display_names::get_provider_display_name;
 #[must_use]
 pub fn model_registry_with_auth(auth_path: PathBuf) -> ModelRegistry {
     // 与 `create_agent_session` 一致：先注册内置 provider，再构建注册表。
-    pi_coding_agent::pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
+    pi_agent_core::pi_ai::providers::register_builtins::register_built_in_api_providers();
     let mut registry = ModelRegistry::new(ModelRegistry::builtin_models_list());
     registry.wire_auth_resolver(auth_path);
     registry

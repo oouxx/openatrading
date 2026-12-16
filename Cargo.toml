@@ -27,10 +27,11 @@ chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 dotenvy = "0.15"
 async-trait = "0.1"
-pi-extension-api = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.18" }
-pi-extensions = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.18" }
-pi-ai = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.18" }
-pi-coding-agent = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.18" }
+pi-extension-api = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.22" }
+pi-extensions = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.22" }
+pi-ai = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.22" }
+pi-agent-core = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.22" }
+pi-coding-agent = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.22" }
 ahash = { version = "0.8", features = ["serde"] }
 lru = "0.12"
 
