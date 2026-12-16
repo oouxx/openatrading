@@ -104,14 +104,19 @@ export function QuoteMetricsPane({
             ))}
           </div>
         ) : (
-          <div className="text-caption grid grid-cols-2 gap-1.5 @md:grid-cols-3">
+          <div className="text-caption grid grid-cols-2 gap-1 @min-[280px]:grid-cols-3 @min-[420px]:grid-cols-4 @min-[620px]:grid-cols-6">
             {metricsOf(quote, kind === "stock").map((m) => (
               <div
                 key={m.label}
-                className="bg-canvas border-hairline rounded-md border px-2.5 py-2"
+                className="bg-canvas border-hairline rounded-md border px-1.5 py-1.5"
               >
-                <p className="text-tertiary text-micro mb-1">{m.label}</p>
-                <p className="font-number text-caption text-primary">{m.value}</p>
+                <p className="text-tertiary text-micro mb-0.5 leading-none">{m.label}</p>
+                <p
+                  className="font-number text-caption text-primary truncate leading-tight"
+                  title={m.value}
+                >
+                  {m.value}
+                </p>
               </div>
             ))}
           </div>
@@ -169,11 +174,11 @@ export function SectorsPane({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-1.5 @md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-1 @min-[280px]:grid-cols-2">
             {plates.map((p) => (
               <div
                 key={p.code}
-                className="bg-canvas border-hairline w-full rounded-md border p-2.5"
+                className="bg-canvas border-hairline w-full rounded-md border px-2 py-1.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-caption text-primary truncate font-medium">{p.name}</span>
@@ -186,12 +191,10 @@ export function SectorsPane({
                   </span>
                 </div>
                 {p.leading_stock && (
-                  <p className="text-caption text-tertiary mt-1 truncate">
+                  <p className="text-micro text-tertiary mt-0.5 truncate">
                     领涨 {p.leading_stock}
                     {p.leading_stock_pct != null && Number.isFinite(p.leading_stock_pct) && (
-                      <span
-                        className={`font-number ml-1 ${pctClass(p.leading_stock_pct)}`}
-                      >
+                      <span className={`font-number ml-1 ${pctClass(p.leading_stock_pct)}`}>
                         {formatPct(p.leading_stock_pct)}
                       </span>
                     )}

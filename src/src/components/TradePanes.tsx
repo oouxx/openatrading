@@ -41,12 +41,12 @@ export function OrderBookPane({
   return (
     <div className="bg-surface flex h-full min-w-0 flex-col overflow-hidden">
       <ActiveStockHeader stock={stock} onPick={select} />
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2">
         <OrderBookPanel
           symbol={code}
-          name={stock?.name}
+          showHeader={false}
           placeholder={isIndex ? "指数没有盘口" : "在自选/榜单里点一只股票，或从右上角搜索"}
-          className="border-0"
+          className="min-h-[216px] flex-1 border-0"
         />
       </div>
     </div>
@@ -73,47 +73,53 @@ export function TradePane({
   const position = usePositionOf(activeRole ?? "", stock?.code ?? "")
 
   return (
-    <div className="bg-surface flex h-full min-w-0 flex-col overflow-hidden">
-      <ActiveStockHeader stock={stock} onPick={select} />
-      <div className="border-hairline flex h-9 shrink-0 items-center gap-2 border-b px-2">
-        <div className="bg-hover border-hairline inline-flex rounded-md border p-0.5">
-          {(["buy", "sell"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={side === value}
-              onClick={() => setSide(value)}
-              className={`text-caption h-6 rounded-sm px-3 transition-colors ${
-                side === value
-                  ? "bg-surface text-primary shadow-card"
-                  : "text-tertiary hover:text-secondary"
-              }`}
-            >
-              {value === "buy" ? "买入" : "卖出"}
-            </button>
-          ))}
-        </div>
-        {roles.length > 1 && (
-          <Select value={activeRole ?? undefined} onValueChange={(next) => setRoleName(next)}>
-            <SelectTrigger
-              size="sm"
-              aria-label="记入哪个角色"
-              className="text-caption text-secondary h-7 w-[120px]"
-            >
-              <SelectValue placeholder="选择角色" />
-            </SelectTrigger>
-            <SelectContent>
-              {roles.map((role) => (
-                <SelectItem key={role.name} value={role.name}>
-                  {role.display_name || role.name}
-                </SelectItem>
+    <div className="bg-surface @container flex h-full min-w-0 flex-col overflow-hidden">
+      <ActiveStockHeader
+        stock={stock}
+        onPick={select}
+        trailing={
+          <>
+            <div className="bg-hover border-hairline inline-flex rounded-md border p-0.5">
+              {(["buy", "sell"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={side === value}
+                  onClick={() => setSide(value)}
+                  className={`text-caption h-6 rounded-sm px-2.5 transition-colors ${
+                    side === value
+                      ? "bg-surface text-primary shadow-card"
+                      : "text-tertiary hover:text-secondary"
+                  }`}
+                >
+                  {value === "buy" ? "买入" : "卖出"}
+                </button>
               ))}
-            </SelectContent>
-          </Select>
-        )}
-      </div>
+            </div>
+            {roles.length > 1 && (
+              <Select value={activeRole ?? undefined} onValueChange={(next) => setRoleName(next)}>
+                <SelectTrigger
+                  size="sm"
+                  aria-label="记入哪个角色"
+                  className="text-caption text-secondary h-7 w-[6.5rem]"
+                >
+                  <SelectValue placeholder="选择角色" />
+                </SelectTrigger>
+                <SelectContent>
+                  {roles.map((role) => (
+                    <SelectItem key={role.name} value={role.name}>
+                      {role.display_name || role.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </>
+        }
+      />
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      {/* overflow-y-auto 只做短格兼容；表单一律 flex-1，提交按钮 mt-auto 钉在底部 */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2 @md:p-3">
         {!activeRole ? (
           <p className="text-tertiary text-caption">先在「模拟盘」里建一个角色。</p>
         ) : !stock ? (

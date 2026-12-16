@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { StockSearchBox } from "@/components/StockSearchBox"
@@ -19,14 +19,17 @@ import type { ActiveStock } from "@/stores/activeStockStore"
 export function ActiveStockHeader({
   stock,
   onPick,
+  trailing,
 }: {
   stock: ActiveStock | null
   onPick: (code: string, name: string) => void
+  /** 右边跟在同一行里的格子级控件（如下单格的买/卖切换、角色选择） */
+  trailing?: ReactNode
 }) {
   const [picking, setPicking] = useState(false)
 
   return (
-    <header className="border-hairline flex h-9 min-w-0 shrink-0 items-center border-b px-2">
+    <header className="border-hairline flex h-9 min-w-0 shrink-0 items-center gap-2 border-b px-2">
       <Popover open={picking} onOpenChange={setPicking}>
         <PopoverTrigger asChild>
           <Button
@@ -61,6 +64,7 @@ export function ActiveStockHeader({
           />
         </PopoverContent>
       </Popover>
+      {trailing && <div className="ml-auto flex shrink-0 items-center gap-1.5">{trailing}</div>}
     </header>
   )
 }

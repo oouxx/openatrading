@@ -55,7 +55,7 @@ function OrderField({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1">
       <div className="flex items-baseline justify-between gap-2">
         {/* 窄格里 label 会被内联提示挤到逐字换行（"股/数"），它比提示重要，不许折 */}
         <label htmlFor={id} className="text-secondary text-caption shrink-0 whitespace-nowrap">
@@ -83,7 +83,7 @@ function OrderSummary({
   warn?: string | null
 }) {
   return (
-    <div className="bg-canvas border-hairline text-caption flex flex-col gap-1 rounded-lg border px-3 py-2">
+    <div className="bg-canvas border-hairline text-caption flex flex-col gap-0.5 rounded-lg border px-2.5 py-1.5">
       {rows.map((r) => (
         <div key={r.label} className="flex items-center justify-between gap-3">
           <span className="text-secondary">{r.label}</span>
@@ -111,7 +111,7 @@ function QuickShares({
 }) {
   if (options.length === 0) return null
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1">
       {options.map((option) => (
         <Button
           key={option.label}
@@ -120,7 +120,7 @@ function QuickShares({
           size="xs"
           onClick={() => onPick(option.shares)}
           aria-pressed={value === String(option.shares)}
-          className={`h-7 px-2.5 ${
+          className={`h-6 px-2 ${
             value === String(option.shares)
               ? "border-brand text-brand hover:border-brand hover:text-brand"
               : "border-hairline text-secondary hover:bg-hover"
@@ -297,20 +297,16 @@ export function BuyTicketForm({
         : null
     : null
   const priceError =
-    attempted && !priceOk
-      ? quoteLoading
-        ? "现价获取中，请稍候或手动输入价格"
-        : "请填写买入价格"
-      : null
+    attempted && !priceOk ? (quoteLoading ? "现价获取中，请稍候或手填" : "请填写买入价格") : null
 
   const quickShares = buyShareOptions(maxShares)
   // 能买几手要先有价格才算得出来。价格没填/不可用时 `maxShares` 是 0，
   // 此时报「可用资金不足一手」是错的——资金是够的，只是还没有价格可算。
   const sharesHint =
     cash === null || !priceOk ? undefined : maxShares < BOARD_LOT ? (
-      <span className="text-warning text-caption">可用资金不足一手</span>
+      <span className="text-warning text-micro">可用资金不足一手</span>
     ) : (
-      <span className="text-tertiary text-caption">最多 {maxShares} 股</span>
+      <span className="text-tertiary text-micro">最多 {maxShares} 股</span>
     )
 
   const handleSubmit = async () => {
@@ -337,7 +333,7 @@ export function BuyTicketForm({
 
   return (
     <form
-      className="@container flex min-w-0 flex-col gap-3"
+      className="@container flex min-w-0 flex-1 flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault()
         void handleSubmit()
@@ -347,14 +343,8 @@ export function BuyTicketForm({
         if (e.key === "Enter" && e.nativeEvent.isComposing) e.preventDefault()
       }}
     >
-      {preset ? (
-        <div className="flex items-baseline gap-2">
-          <span className="text-primary text-body truncate font-medium">{preset.name}</span>
-          <span className="text-tertiary font-number text-caption">
-            {preset.code.replace(/^[a-z]+/i, "")}
-          </span>
-        </div>
-      ) : (
+      {/* 预设标的（网格里）时股票名已在格子表头里，表单不再重复一遍 */}
+      {!preset && (
         <OrderField label="股票" id="buy-symbol" error={symbolError}>
           <div className="relative">
             <Input
@@ -415,7 +405,7 @@ export function BuyTicketForm({
         </div>
       )}
 
-      <div className="grid gap-3 @[22rem]:grid-cols-2">
+      <div className="grid gap-x-3 gap-y-2 @[16rem]:grid-cols-2">
         <OrderField label="股数" id="buy-shares" hint={sharesHint} error={sharesError}>
           <Input
             id="buy-shares"
@@ -445,9 +435,9 @@ export function BuyTicketForm({
                 恢复现价 {livePx.toFixed(2)}
               </Button>
             ) : quoteLoading && quoteSymbol ? (
-              <span className="text-tertiary text-caption">行情加载中…</span>
+              <span className="text-tertiary text-micro">行情加载中…</span>
             ) : quoteMissing ? (
-              <span className="text-tertiary text-caption">取不到现价，请手动填写</span>
+              <span className="text-tertiary text-micro">取不到现价</span>
             ) : undefined
           }
           error={priceError}
@@ -482,7 +472,7 @@ export function BuyTicketForm({
         }
       />
 
-      <div className="flex items-center gap-2">
+      <div className="mt-auto flex items-center gap-2 pt-1">
         {formError && <span className="text-danger text-caption mr-auto">{formError}</span>}
         <Button type="submit" disabled={placeOrder.isPending} className="ml-auto">
           {placeOrder.isPending ? "提交中…" : "买入"}
@@ -575,7 +565,7 @@ export function SellTicketForm({
 
   return (
     <form
-      className="@container flex min-w-0 flex-col gap-3"
+      className="@container flex min-w-0 flex-1 flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault()
         void handleSubmit()
@@ -585,12 +575,12 @@ export function SellTicketForm({
         if (e.key === "Enter" && e.nativeEvent.isComposing) e.preventDefault()
       }}
     >
-      <div className="flex items-baseline gap-2">
-        <span className="text-primary text-body truncate font-medium">
+      <div className="text-caption flex min-w-0 items-baseline gap-2">
+        <span className="text-primary truncate font-medium">
           {position.stock_name || position.symbol}
         </span>
-        <span className="text-tertiary font-number text-caption">
-          {position.symbol} · 成本 {formatMoney(position.cost_price)} · 持仓 {position.shares} 股
+        <span className="text-tertiary font-number truncate">
+          成本 {formatMoney(position.cost_price)} · 持仓 {position.shares} 股
         </span>
       </div>
 
@@ -600,11 +590,11 @@ export function SellTicketForm({
         </p>
       )}
 
-      <div className="grid gap-3 @[22rem]:grid-cols-2">
+      <div className="grid gap-x-3 gap-y-2 @[16rem]:grid-cols-2">
         <OrderField
           label="股数"
           id="sell-shares"
-          hint={<span className="text-tertiary text-caption">最多 {sellable} 股</span>}
+          hint={<span className="text-tertiary text-micro">最多 {sellable} 股</span>}
           error={sharesError}
         >
           <Input
@@ -620,7 +610,7 @@ export function SellTicketForm({
         <OrderField
           label="价格"
           id="sell-price"
-          hint={<span className="text-tertiary text-caption">现价与五档见五档格</span>}
+          hint={<span className="text-tertiary text-micro">现价见五档</span>}
           error={priceError}
         >
           <Input
@@ -654,7 +644,7 @@ export function SellTicketForm({
         ]}
       />
 
-      <div className="flex items-center gap-2">
+      <div className="mt-auto flex items-center gap-2 pt-1">
         {formError && <span className="text-danger text-caption mr-auto">{formError}</span>}
         <Button type="submit" disabled={placeOrder.isPending} className="ml-auto">
           {placeOrder.isPending ? "提交中…" : "卖出"}

@@ -31,47 +31,50 @@ export function OrderBookLadder({ book, error }: { book?: OrderBook; error?: str
 
   if (!hasDepth) {
     return (
-      <p className="text-tertiary text-caption px-1 py-2 leading-5">
-        非交易时段或停牌，暂无挂单。
-      </p>
+      <p className="text-tertiary text-caption px-1 py-2 leading-5">非交易时段或停牌，暂无挂单。</p>
     )
   }
 
   return (
-    <div className="text-caption">
-      <div className="text-tertiary mb-1 grid grid-cols-[2.5rem_1fr_3.5rem] items-center gap-1 px-1">
+    <div className="text-caption flex min-h-0 flex-1 flex-col leading-none">
+      <div className="text-tertiary grid shrink-0 grid-cols-[2.5rem_1fr_3.5rem] items-center gap-1 px-1 pb-1">
         <span />
         <span>价格</span>
         <span className="text-right">量(手)</span>
       </div>
-      {/* 卖五 → 卖一（离现价由远到近） */}
-      {[...book.asks].reverse().map((level, i) => (
-        <LevelRow
-          key={`ask-${i}`}
-          label={`卖${book.asks.length - i}`}
-          level={level}
-          maxVolume={maxVolume}
-          tone={tone(level.price)}
-          side="ask"
-        />
-      ))}
-      <div className="border-hairline my-1 flex items-baseline justify-between border-y px-1 py-1">
+      {/* 卖五 → 卖一（离现价由远到近）。买卖两组各占 flex-1：格子拉高时档位行等比长高，
+          压矮时行停在 min-h-4，外层面板到最小高度后滚动。 */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {[...book.asks].reverse().map((level, i) => (
+          <LevelRow
+            key={`ask-${i}`}
+            label={`卖${book.asks.length - i}`}
+            level={level}
+            maxVolume={maxVolume}
+            tone={tone(level.price)}
+            side="ask"
+          />
+        ))}
+      </div>
+      <div className="border-hairline my-0.5 flex shrink-0 items-baseline justify-between border-y px-1 py-1">
         <span className="text-tertiary">现价</span>
         <span className={`font-number font-medium ${pctClass(book.change_pct)}`}>
           {book.last > 0 ? book.last.toFixed(2) : "—"}
         </span>
       </div>
       {/* 买一 → 买五 */}
-      {book.bids.map((level, i) => (
-        <LevelRow
-          key={`bid-${i}`}
-          label={`买${i + 1}`}
-          level={level}
-          maxVolume={maxVolume}
-          tone={tone(level.price)}
-          side="bid"
-        />
-      ))}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {book.bids.map((level, i) => (
+          <LevelRow
+            key={`bid-${i}`}
+            label={`买${i + 1}`}
+            level={level}
+            maxVolume={maxVolume}
+            tone={tone(level.price)}
+            side="bid"
+          />
+        ))}
+      </div>
     </div>
   )
 }
@@ -92,7 +95,7 @@ function LevelRow({
   const empty = level.price <= 0
   const width = maxVolume > 0 ? Math.round((level.volume / maxVolume) * 100) : 0
   return (
-    <div className="relative grid grid-cols-[2.5rem_1fr_3.5rem] items-center gap-1 px-1 py-[3px]">
+    <div className="relative grid min-h-4 flex-1 grid-cols-[2.5rem_1fr_3.5rem] items-center gap-1 px-1">
       {/* 挂单量条：从右往左铺，避开左侧档位标签 */}
       <span
         aria-hidden
