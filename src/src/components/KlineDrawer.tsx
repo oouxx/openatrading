@@ -75,22 +75,40 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
     setKlineError(null)
     crosshairRef.current = null
     setCrosshair(null)
-    return subscribeKline<{ candles?: KlineCandle[] }>(
+    // 行情流上游失败不会推错误帧：没有超时就会永远停在「加载 K 线…」。
+    let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      timer = null
+      setKlineLoading(false)
+      setKlineError("K 线加载超时（可能行情接口不可用）")
+    }, 8_000)
+    const unsubscribe = subscribeKline<{ candles?: KlineCandle[] }>(
       xgSymbol,
       period,
       256,
       (data) => {
         if (data.candles) {
+          if (timer) {
+            clearTimeout(timer)
+            timer = null
+          }
           setKlineData(data.candles)
           setKlineLoading(false)
           setKlineError(null)
         }
       },
       (err) => {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
         setKlineLoading(false)
         setKlineError(err)
       }
     )
+    return () => {
+      if (timer) clearTimeout(timer)
+      unsubscribe()
+    }
   }, [xgSymbol, period, streamNonce])
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {

@@ -3,14 +3,15 @@ import { chartColors, withAlpha } from "@/lib/chartColors"
 import { useRef, useEffect, useMemo } from "react"
 import { createChart, ColorType, type IChartApi, type Time, LineSeries } from "lightweight-charts"
 import { useSentimentHistory } from "@/hooks/query/useSentimentHistory"
-import { DataEmpty } from "@/components/data-state"
+import { DataEmpty, DataError, DataLoading } from "@/components/data-state"
 import { useUiStore } from "@/stores/ui"
 
 export default function SentimentHistory() {
   const theme = useUiStore((state) => state.theme)
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
-  const { data: raw = [] } = useSentimentHistory()
+  const historyQuery = useSentimentHistory()
+  const raw = useMemo(() => historyQuery.data ?? [], [historyQuery.data])
 
   const chartData = useMemo(() => {
     const rows = (raw as Array<{ date: string; sentiment: number }>).slice(-10)
@@ -75,7 +76,16 @@ export default function SentimentHistory() {
   return (
     <div className="bg-surface border-hairline p-card-inner rounded-lg border">
       <h3 className="text-caption text-primary mb-4 font-medium">情绪历史走势（近 10 日）</h3>
-      {!chartData.length ? (
+      {historyQuery.isPending ? (
+        <DataLoading size="compact" label="加载情绪历史…" />
+      ) : historyQuery.isError && chartData.length === 0 ? (
+        <DataError
+          size="compact"
+          title="情绪历史获取失败"
+          description={historyQuery.error.message}
+          onRetry={() => void historyQuery.refetch()}
+        />
+      ) : !chartData.length ? (
         <DataEmpty size="compact" title="暂无情绪历史数据" />
       ) : (
         <div ref={containerRef} style={{ height: 200 }} />

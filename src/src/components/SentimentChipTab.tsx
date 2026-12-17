@@ -2,14 +2,17 @@ import { useMemo } from "react"
 import { type SentimentHistoryDay } from "@/stores/data"
 import { useSentimentHistory } from "@/hooks/query/useSentimentHistory"
 import { useOverview } from "@/hooks/query/useOverview"
-import { DataLoading } from "@/components/data-state"
+import { DataEmpty, DataError, DataLoading } from "@/components/data-state"
 import SentimentHistory from "./SentimentHistory"
 
 export default function SentimentChipTab() {
-  const { data: overview } = useOverview()
-  const { data: historyRaw = [] } = useSentimentHistory()
-
-  const history = historyRaw as SentimentHistoryDay[]
+  const overviewQuery = useOverview()
+  const historyQuery = useSentimentHistory()
+  const overview = overviewQuery.data
+  const history = useMemo(
+    () => (historyQuery.data ?? []) as SentimentHistoryDay[],
+    [historyQuery.data]
+  )
 
   const currentSentiment = history.length ? history[history.length - 1].sentiment : 50
   const currentSentimentPct = Math.min(Math.max(currentSentiment, 0), 100)
@@ -85,8 +88,17 @@ export default function SentimentChipTab() {
         {/* 市场情绪周期判断 */}
         <div className="bg-surface border-hairline p-card-inner rounded-lg border">
           <h3 className="text-caption text-primary mb-4 font-medium">市场情绪周期判断</h3>
-          {!history.length ? (
+          {historyQuery.isPending ? (
             <DataLoading size="compact" label="加载情绪数据…" />
+          ) : historyQuery.isError && history.length === 0 ? (
+            <DataError
+              size="compact"
+              title="情绪数据获取失败"
+              description={historyQuery.error.message}
+              onRetry={() => void historyQuery.refetch()}
+            />
+          ) : !history.length ? (
+            <DataEmpty size="compact" title="暂无情绪历史数据" />
           ) : (
             <div className="space-y-3">
               <div className="flex items-center gap-3">
@@ -121,8 +133,17 @@ export default function SentimentChipTab() {
         {/* 市场筹码结构分析 */}
         <div className="bg-surface border-hairline p-card-inner rounded-lg border">
           <h3 className="text-caption text-primary mb-4 font-medium">市场筹码结构分析</h3>
-          {!overview ? (
+          {overviewQuery.isPending ? (
             <DataLoading size="compact" label="加载筹码数据…" />
+          ) : overviewQuery.isError && !overview ? (
+            <DataError
+              size="compact"
+              title="市场概览获取失败"
+              description={overviewQuery.error.message}
+              onRetry={() => void overviewQuery.refetch()}
+            />
+          ) : !overview ? (
+            <DataEmpty size="compact" title="暂无市场概览" />
           ) : (
             <div className="space-y-3">
               <div className="text-caption flex justify-between">

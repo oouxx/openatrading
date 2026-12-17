@@ -8,5 +8,7 @@ export function useSentimentHistory(days = 10) {
     queryKey: sentimentHistoryKeys.byDays(days),
     queryFn: () => fetchJson<SentimentHistoryDay[]>(`/api/sentiment-history?days=${days}`),
     staleTime: 6 * 60 * 60 * 1000,
+    // 接口是 10 个上游请求并行（单日 5 秒超时）：只重试一次，别让错误态拖到 15 秒后才出现。
+    retry: 1,
   })
 }

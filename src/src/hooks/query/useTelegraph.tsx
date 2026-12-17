@@ -18,6 +18,8 @@ export function useTelegraph() {
     queryKey: telegraphKeys.all,
     queryFn: () => fetchJson<TelegraphItem[]>("/api/telegraph"),
     staleTime: 30 * 1000,
+    refetchInterval: 30 * 1000,
+    refetchIntervalInBackground: false,
   })
 }
 
@@ -36,5 +38,8 @@ export function useTelegraphInfinite() {
       return last?.ctime ?? last?.modified_time ?? undefined
     },
     staleTime: 30 * 1000,
+    // 电报面板会长期挂在屏幕上：不轮询的话新的快讯永远进不来。
+    refetchInterval: 30 * 1000,
+    refetchIntervalInBackground: false,
   })
 }

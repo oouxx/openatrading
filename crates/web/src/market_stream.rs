@@ -2,8 +2,8 @@
 //!
 //! **一种行情一个生产者**（`StreamSpec::kind`：`realtime` / `order-book` /
 //! `kline:{period}:{count}`），而不是"一个符号集一个生产者"：生产者每轮拉的是
-//! **所有订阅者符号的并集**，再把同一份 payload 广播给全部连接（前端按 symbol
-//! 只取自己那几只，多余的键本来就会被忽略）。
+//! **所有订阅者符号的并集**，广播给各连接前再按各自订阅的符号裁剪
+//! （`filter_payload_for_symbols`），单个连接不会收到别人的行情。
 //!
 //! 这样上游调用量只跟"全站关注的股票总数"有关，与连接数、分片数无关：
 //! 三个客户端各看 60 只不相干的股票，上游还是一次每轮；以前是三次。
@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use futures::FutureExt;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, Mutex, Notify};
 use tokio::task::JoinHandle;
 
 /// A fetcher maps the current symbol set to a JSON payload string (the batch
@@ -63,6 +63,8 @@ struct StreamEntry {
     last: Arc<Mutex<Option<String>>>,
     /// 所有订阅者的符号并集（符号 → 还有几个连接在看它）。
     symbols: Arc<StdMutex<HashMap<String, usize>>>,
+    /// 新符号进入并集时立刻唤醒生产者补拉一帧（见 `Producer::run`）。
+    wake: Arc<Notify>,
     handle: JoinHandle<()>,
 }
 
@@ -92,6 +94,8 @@ impl Drop for StreamGuard {
 pub struct StreamSubscription {
     rx: broadcast::Receiver<String>,
     last: Option<String>,
+    /// 这个连接要的符号（用于把全站并集 payload 裁成它自己的那几只）。
+    symbols: Vec<String>,
     guard: StreamGuard,
 }
 
@@ -100,6 +104,12 @@ impl StreamSubscription {
     #[must_use]
     pub fn into_parts(self) -> ((broadcast::Receiver<String>, Option<String>), StreamGuard) {
         ((self.rx, self.last), self.guard)
+    }
+
+    /// 这个订阅请求的符号列表。
+    #[must_use]
+    pub fn symbols(&self) -> &[String] {
+        &self.symbols
     }
 }
 
@@ -111,6 +121,42 @@ fn lock_counts(
     counts
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 把全站并集 payload 裁成某个连接订阅的那几只，减少无关行情占用带宽与解析。
+///
+/// 键的格式因流而异（实时/K 线是 `600519.SS`，盘口是裸代码），订阅方也可能
+/// 传裸代码或带交易所前缀：两边都用 `to_yahoo_symbol` 归一后比较，归一失败的
+/// 再退回原串比较。找不到任何一只时返回 `None`（这一帧不发，免得推空对象或
+/// 别人的行情）。
+#[must_use]
+pub fn filter_payload_for_symbols(payload: &str, symbols: &[String]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let object = value.as_object()?;
+
+    let canonical = |raw: &str| -> String {
+        openatrading_core::api::utils::to_yahoo_symbol(raw)
+            .unwrap_or_else(|_| raw.trim().to_ascii_uppercase())
+    };
+    let wanted: Vec<(String, String)> = symbols
+        .iter()
+        .map(|symbol| (symbol.clone(), canonical(symbol)))
+        .collect();
+
+    let mut kept = serde_json::Map::with_capacity(object.len());
+    for (key, value) in object {
+        let key_canonical = canonical(key);
+        let matched = wanted
+            .iter()
+            .any(|(raw, canon)| *raw == *key || *canon == key_canonical);
+        if matched {
+            kept.insert(key.clone(), value.clone());
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&serde_json::Value::Object(kept)).ok()
 }
 
 /// A process-wide multiplexer of market SSE streams. Store one in your app
@@ -152,15 +198,26 @@ impl MarketStreamHub {
                 }
                 let rx = entry.tx.subscribe();
                 let last = entry.last.lock().await.clone();
+                let mut grew = false;
                 {
                     let mut counts = lock_counts(&entry.symbols);
                     for symbol in &symbols {
-                        *counts.entry(symbol.clone()).or_insert(0) += 1;
+                        let count = counts.entry(symbol.clone()).or_insert(0);
+                        if *count == 0 {
+                            grew = true;
+                        }
+                        *count += 1;
                     }
+                }
+                // 回放的 `last` 只覆盖上一批订阅者的符号：新订阅者要的那几只
+                // 必须立刻补拉，否则要等到下一轮（休市时根本不会再有下一轮）。
+                if grew {
+                    entry.wake.notify_one();
                 }
                 return StreamSubscription {
                     rx,
                     last,
+                    symbols: symbols.clone(),
                     guard: StreamGuard {
                         symbols: Arc::clone(&entry.symbols),
                         subscribed: symbols,
@@ -175,6 +232,7 @@ impl MarketStreamHub {
         let (tx, rx) = broadcast::channel(CHANNEL_CAPACITY);
         let last: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let counts: Arc<StdMutex<HashMap<String, usize>>> = Arc::new(StdMutex::new(HashMap::new()));
+        let wake = Arc::new(Notify::new());
         {
             let mut guard = lock_counts(&counts);
             for symbol in &symbols {
@@ -186,6 +244,7 @@ impl MarketStreamHub {
             last: Arc::clone(&last),
             fetch: Arc::clone(&spec.fetch),
             symbols: Arc::clone(&counts),
+            wake: Arc::clone(&wake),
             trading_interval: spec.trading_interval,
             nontrading_interval: spec.nontrading_interval,
             kind: kind.clone(),
@@ -202,12 +261,14 @@ impl MarketStreamHub {
                 tx,
                 last,
                 symbols: Arc::clone(&counts),
+                wake,
                 handle,
             }),
         );
         StreamSubscription {
             rx,
             last: None,
+            symbols: symbols.clone(),
             guard: StreamGuard {
                 symbols: counts,
                 subscribed: symbols,
@@ -246,6 +307,8 @@ struct Producer {
     fetch: FetchFn,
     /// 订阅中的符号并集（引用计数）——每轮现取，订阅者增删立刻反映到下一帧。
     symbols: Arc<StdMutex<HashMap<String, usize>>>,
+    /// 新符号进入并集时立即醒来补拉（不等到下一个轮询周期）。
+    wake: Arc<Notify>,
     trading_interval: Duration,
     nontrading_interval: Duration,
     /// 日志用的生产者标识。
@@ -271,7 +334,12 @@ impl Producer {
             } else {
                 self.nontrading_interval
             };
-            tokio::time::sleep(delay).await;
+            // 新订阅者带了并集里没有的符号时 `subscribe` 会 notify：立刻补拉
+            // 一帧，不能等到下一个周期（休市时周期内根本不回源）。
+            let woken = tokio::select! {
+                () = tokio::time::sleep(delay) => false,
+                () = self.wake.notified() => true,
+            };
 
             if self.tx.receiver_count() == 0 {
                 idle += 1;
@@ -284,8 +352,9 @@ impl Producer {
 
             // Re-check AFTER sleeping — the boundary may have crossed during the
             // wait. Outside trading hours we keep the last payload on the client
-            // (axum's keep-alive holds the connection) and skip refetching.
-            if crate::cache::is_trading_hours() {
+            // (axum's keep-alive holds the connection) and skip timed refetching;
+            // a subscriber-driven wake still fetches once so the new symbol shows.
+            if woken || crate::cache::is_trading_hours() {
                 self.fetch_and_publish().await;
             }
         }
@@ -330,5 +399,135 @@ fn panic_to_string(p: Box<dyn std::any::Any + Send>) -> String {
         s.clone()
     } else {
         "<non-string panic payload>".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recording_fetch(calls: Arc<StdMutex<Vec<Vec<String>>>>) -> FetchFn {
+        Arc::new(move |symbols: &[String]| {
+            let symbols = symbols.to_vec();
+            let calls = Arc::clone(&calls);
+            Box::pin(async move {
+                calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(symbols.clone());
+                let map: serde_json::Map<String, serde_json::Value> = symbols
+                    .iter()
+                    .map(|symbol| (symbol.clone(), serde_json::json!({ "symbol": symbol })))
+                    .collect();
+                Ok(serde_json::Value::Object(map).to_string())
+            })
+        })
+    }
+
+    fn long_interval_spec(fetch: FetchFn) -> StreamSpec {
+        StreamSpec {
+            kind: "realtime".to_string(),
+            trading_interval: Duration::from_secs(3600),
+            nontrading_interval: Duration::from_secs(3600),
+            fetch,
+        }
+    }
+
+    /// 新订阅者加入已有流时必须立刻补拉它要的符号：否则它只能拿到上一批
+    /// 订阅者的回放（不含自己），休市时更是永远等不到自己的数据。
+    #[tokio::test]
+    async fn new_subscriber_symbol_triggers_immediate_fetch() {
+        let hub = MarketStreamHub::new();
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let mut first = hub
+            .subscribe(
+                long_interval_spec(recording_fetch(Arc::clone(&calls))),
+                vec!["600000.SS".to_string()],
+            )
+            .await;
+        let frame_a = tokio::time::timeout(Duration::from_secs(2), first.rx.recv())
+            .await
+            .unwrap_or_else(|e| panic!("initial frame should arrive: {e}"))
+            .unwrap_or_else(|e| panic!("broadcast should be open: {e}"));
+        assert!(frame_a.contains("600000.SS"));
+
+        let mut second = hub
+            .subscribe(
+                long_interval_spec(recording_fetch(Arc::clone(&calls))),
+                vec!["600004.SS".to_string()],
+            )
+            .await;
+        let frame_b = tokio::time::timeout(Duration::from_secs(2), second.rx.recv())
+            .await
+            .unwrap_or_else(|e| panic!("wake should fetch the new symbol immediately: {e}"))
+            .unwrap_or_else(|e| panic!("broadcast should be open: {e}"));
+        assert!(frame_b.contains("600004.SS"));
+        assert!(frame_b.contains("600000.SS"));
+
+        let recorded = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[1], vec!["600000.SS", "600004.SS"]);
+    }
+
+    /// 同一只票重复订阅（加引用计数）不算"新符号"，不应该多打一次上游。
+    #[tokio::test]
+    async fn resubscribing_known_symbol_does_not_refetch() {
+        let hub = MarketStreamHub::new();
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let mut first = hub
+            .subscribe(
+                long_interval_spec(recording_fetch(Arc::clone(&calls))),
+                vec!["600000.SS".to_string()],
+            )
+            .await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), first.rx.recv()).await;
+        let _second = hub
+            .subscribe(
+                long_interval_spec(recording_fetch(Arc::clone(&calls))),
+                vec!["600000.SS".to_string()],
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(calls.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::filter_payload_for_symbols;
+
+    fn syms(list: &[&str]) -> Vec<String> {
+        list.iter().map(std::string::ToString::to_string).collect()
+    }
+
+    #[test]
+    fn keeps_only_requested_symbols() {
+        let payload = r#"{"600000.SS":{"last_px":1},"600004.SS":{"last_px":2}}"#;
+        let filtered = filter_payload_for_symbols(payload, &syms(&["600000.SS"]))
+            .unwrap_or_else(|| panic!("should keep one symbol"));
+        let value: serde_json::Value = serde_json::from_str(&filtered)
+            .unwrap_or_else(|e| panic!("filtered payload should be valid json: {e}"));
+        assert!(value.get("600000.SS").is_some());
+        assert!(value.get("600004.SS").is_none());
+    }
+
+    #[test]
+    fn matches_bare_codes_and_order_book_raw_keys() {
+        let payload = r#"{"600000":{"last":1}}"#;
+        assert!(filter_payload_for_symbols(payload, &syms(&["600000"])).is_some());
+        let payload = r#"{"600000.SS":{"last_px":1}}"#;
+        assert!(filter_payload_for_symbols(payload, &syms(&["600000"])).is_some());
+    }
+
+    #[test]
+    fn does_not_mix_exchanges_with_the_same_bare_code() {
+        let payload = r#"{"000001.SZ":{"last_px":1}}"#;
+        assert!(filter_payload_for_symbols(payload, &syms(&["000001.SS"])).is_none());
+        assert!(filter_payload_for_symbols(payload, &syms(&["000001.SZ"])).is_some());
+    }
+
+    #[test]
+    fn returns_none_when_nothing_matches() {
+        assert!(filter_payload_for_symbols(r#"{"600519.SS":{}}"#, &syms(&["300308.SZ"])).is_none());
     }
 }

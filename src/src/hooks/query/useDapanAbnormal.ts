@@ -16,5 +16,8 @@ export function useDapanAbnormal() {
     queryKey: dapanAbnormalKeys.all,
     queryFn: () => fetchJson<DapanAbnormal[]>("/api/dapan-abnormal"),
     staleTime: 30 * 1000,
+    // 异动是盘中实时流：面板一直开着时不刷新，用户看到的永远是打开那一刻的快照。
+    refetchInterval: 30 * 1000,
+    refetchIntervalInBackground: false,
   })
 }

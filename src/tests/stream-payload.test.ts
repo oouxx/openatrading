@@ -21,10 +21,20 @@ describe("pickSymbolPayload", () => {
     expect(pickSymbolPayload(payload, "300308.SZ")).toBeUndefined()
   })
 
-  test("只有一条时兜底（单发接口的历史形状）", () => {
-    expect(pickSymbolPayload({ "600519.SS": { candles: [] } }, "300308.SZ")).toEqual({
-      candles: [],
-    })
+  test("只有一条但是别人的票也不能兜底（回放的上一帧可能只含另一只票）", () => {
+    expect(pickSymbolPayload({ "600519.SS": quote("600519.SS") }, "300308.SZ")).toBeUndefined()
+  })
+
+  test("同一裸码不同交易所不能串：000001.SS 是上证指数，000001.SZ 是平安银行", () => {
+    const payload = { "000001.SZ": quote("000001.SZ") }
+    expect(pickSymbolPayload(payload, "000001.SS")).toBeUndefined()
+    expect(pickSymbolPayload({ "000001.SS": quote("000001.SS") }, "000001.SZ")).toBeUndefined()
+  })
+
+  test("旧的单发对象形状：声明了同一只票才认", () => {
+    expect(pickSymbolPayload(quote("600519.SS"), "600519.SS")).toEqual(quote("600519.SS"))
+    expect(pickSymbolPayload(quote("600519.SS"), "300308.SZ")).toBeUndefined()
+    expect(pickSymbolPayload(quote("000001.SZ"), "000001.SS")).toBeUndefined()
   })
 
   test("错误 payload 不当作数据", () => {

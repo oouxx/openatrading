@@ -342,7 +342,6 @@ export function subscribeKline<T = unknown>(
   if (!symbol) return () => {}
 
   if (isTauri) {
-    let warned = false
     return startTauriPoll(
       "api_kline_stream",
       { symbol, period, count },
@@ -353,28 +352,21 @@ export function subscribeKline<T = unknown>(
           onError?.(String(parsed.error))
           return
         }
-        // 与 Web 端一致：接口返回 { "600519.SS": <kline> }，按 symbol 取出来
+        // 与 Web 端一致：接口返回 { "600519.SS": <kline> }，按 symbol 取出来。
+        // 共享行情流回放的上一帧可能只含别的票：找不到就忽略，等自己那帧
+        // （服务端在新符号加入时会立刻补拉），不要把它当成这只票的数据。
         const found = pickSymbolPayload(parsed, symbol)
         if (found) onData(found as T)
-        else if (!warned) {
-          warned = true
-          console.warn("[kline] payload 里没有这只票", symbol, Object.keys(parsed))
-        }
       },
       onError
     )
   }
 
   // Web: sseStream passes raw JSON — unwrap batch map to extract single symbol data
-  let warned = false
   const wrappedOnData = (data: unknown) => {
     const map = data as Record<string, unknown>
     const found = pickSymbolPayload(map, symbol)
     if (found) onData(found as T)
-    else if (!warned) {
-      warned = true
-      console.warn("[kline] payload 里没有这只票", symbol, Object.keys(map))
-    }
   }
 
   return sseStream(

@@ -7,6 +7,9 @@ export function useOverview() {
   return useQuery({
     queryKey: overviewKeys.all,
     queryFn: () => fetchJson<OverviewData>("/api/overview"),
-    staleTime: 2 * 60 * 1000,
+    // 后端缓存 30 秒：前端 60 秒一轮，面板开着时情绪/涨停数不会停在打开那一刻。
+    staleTime: 30 * 1000,
+    refetchInterval: 60 * 1000,
+    refetchIntervalInBackground: false,
   })
 }

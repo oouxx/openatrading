@@ -147,19 +147,42 @@ where
     // 失败退避窗口内不再回源：上游挂着的时候，前端的定时轮询不应该每个请求
     // 都去撞一次超时（板块排行、概览这些接口的上游超时是 10~20 秒）。
     if cache::upstream_backoff_active(cache, key) {
-        return Err(format!("上游暂不可用，{key} 正在退避重试"));
+        return Err("行情源暂时不可用，稍后自动重试".to_string());
     }
 
     let value = fetch().await.map_err(|error| {
         cache::record_failure(cache, key);
-        // 上层会把错误折成 HTTP 500（空 body），这里留下原因，便于排查上游异常。
+        // 日志里保留原始错误（含上游 URL），界面上只给一句能看懂的话。
         tracing::error!("[cache] {key} 拉取失败: {error}");
-        error
+        humanize_upstream_error(&error)
     })?;
     let json_string = serde_json::to_string(&value).unwrap_or_default();
     let json_value: serde_json::Value = serde_json::from_str(&json_string).unwrap_or_default();
     cache::set(cache, key, &json_string, policy);
     Ok(json_value)
+}
+
+/// 传输层错误（连接失败/超时/解析失败）里的上游 URL 对用户没有意义，
+/// 统一换成能看懂的一句话；业务性错误（代码非法、参数错）原样透出。
+fn humanize_upstream_error(error: &str) -> String {
+    let lower = error.to_ascii_lowercase();
+    const TRANSPORT_MARKERS: [&str; 7] = [
+        "error sending request",
+        "error decoding response body",
+        "timed out",
+        "timeout",
+        "connection refused",
+        "connection reset",
+        "dns error",
+    ];
+    if TRANSPORT_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        "行情源暂时不可用，请稍后重试".to_string()
+    } else {
+        error.to_string()
+    }
 }
 
 // ── Market data handlers ─────────────────────────────────────────────────
@@ -400,6 +423,24 @@ pub async fn list_sessions_data(state: &Arc<AppState>) -> Result<serde_json::Val
     Ok(serde_json::to_value(sessions).unwrap_or_default())
 }
 
+/// 情绪历史一次取的交易日数。
+const SENTIMENT_HISTORY_DAYS: usize = 10;
+/// 单日请求的等待上限。10 天并行执行，整体耗时不超过这个值。
+const SENTIMENT_HISTORY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 10 天情绪历史全失败时返回错误而不是空数组——空数组在前端是「暂无数据」，
+/// 会把「上游挂了」伪装成「历史就是空的」。
+fn finish_sentiment_history(
+    days: Vec<serde_json::Value>,
+    failed: usize,
+) -> Result<Vec<serde_json::Value>, String> {
+    if days.is_empty() && failed > 0 {
+        Err("情绪历史获取失败：上游行情源暂时不可用".to_string())
+    } else {
+        Ok(days)
+    }
+}
+
 /// GET /api/sentiment-history
 pub async fn get_sentiment_history_data(
     state: &Arc<AppState>,
@@ -409,14 +450,33 @@ pub async fn get_sentiment_history_data(
     get_or_fetch_json_tauri(
         &state.cache,
         "sentiment_history",
-        CachePolicy::realtime(),
+        // 10 日历史是日频数据，用 60 秒快照就够；以前按 10 秒实时缓存，
+        // 交易时段开着这个 tab 会把 10 个上游请求每 10 秒打一轮。
+        CachePolicy::snapshot(),
         || async {
             let client = XuanguBaoClient::new();
-            let trading_days = XuanguBaoClient::last_n_trading_days(10);
+            let trading_days = XuanguBaoClient::last_n_trading_days(SENTIMENT_HISTORY_DAYS);
+            // 以前按天串行请求：上游挂掉时每天等 10 秒超时，整个接口要 100 秒
+            // 才返回 `[]`，前端一直停在骨架屏。并行 + 单日超时，最坏 5 秒。
+            let results = futures::future::join_all(trading_days.iter().map(|date| {
+                let client = client.clone();
+                let date = date.clone();
+                async move {
+                    let result = tokio::time::timeout(
+                        SENTIMENT_HISTORY_TIMEOUT,
+                        client.fetch_market_overview_for_date(&date),
+                    )
+                    .await;
+                    (date, result)
+                }
+            }))
+            .await;
+
             let mut days: Vec<serde_json::Value> = Vec::with_capacity(trading_days.len());
-            for date in &trading_days {
-                match client.fetch_market_overview_for_date(date).await {
-                    Ok(Some(d)) => {
+            let mut failed = 0usize;
+            for (date, result) in results {
+                match result {
+                    Ok(Ok(Some(d))) => {
                         let rise_ratio = f64::from(d.rise_count) / f64::from(d.fall_count.max(1));
                         days.push(serde_json::json!({
                             "date": d.date,
@@ -426,16 +486,21 @@ pub async fn get_sentiment_history_data(
                             "rise_ratio": (rise_ratio * 100.0).round() / 100.0,
                         }));
                     }
-                    Ok(None) => {
-                        openatrading_core::log::error!("sentiment_history: no data for {date}");
+                    Ok(Ok(None)) => {
+                        openatrading_core::log::warn!("sentiment_history: no data for {date}");
                     }
-                    Err(e) => {
-                        openatrading_core::log::error!("sentiment_history error for {date}: {e}");
+                    Ok(Err(e)) => {
+                        failed += 1;
+                        openatrading_core::log::warn!("sentiment_history error for {date}: {e}");
+                    }
+                    Err(_) => {
+                        failed += 1;
+                        openatrading_core::log::warn!("sentiment_history timeout for {date}");
                     }
                 }
             }
             days.reverse();
-            Ok(days)
+            finish_sentiment_history(days, failed)
         },
     )
     .await
@@ -2115,6 +2180,35 @@ mod tests {
     }
 
     #[test]
+    fn sentiment_history_reports_error_only_when_nothing_succeeded() {
+        // 全失败：报错，不能返回 `[]` 把上游故障伪装成「没有历史」。
+        let all_failed = finish_sentiment_history(Vec::new(), 10);
+        assert!(all_failed.is_err());
+
+        // 部分成功：有数据就照常返回，不因为几天缺数据丢整个页面。
+        let partial = finish_sentiment_history(vec![serde_json::json!({"date": "2026-12-17"})], 9);
+        assert_eq!(partial.map(|days| days.len()), Ok(1));
+
+        // 全都没数据但请求都成功（上游返回空）：空数组是真实结果，不算错。
+        let empty = finish_sentiment_history(Vec::new(), 0);
+        assert_eq!(empty.map(|days| days.len()), Ok(0));
+    }
+
+    #[test]
+    fn humanize_upstream_error_hides_transport_noise_but_keeps_business_errors() {
+        assert_eq!(
+            humanize_upstream_error(
+                "overview error: error sending request for url (https://flash-api.xuangubao.cn)"
+            ),
+            "行情源暂时不可用，请稍后重试"
+        );
+        assert_eq!(
+            humanize_upstream_error("无法识别股票代码: abc"),
+            "无法识别股票代码: abc"
+        );
+    }
+
+    #[test]
     fn converts_tencent_board_to_plate_rank_item() {
         let item = plate_rank_item_from_tencent(TencentBoard {
             code: "pt01801120".to_string(),
@@ -2321,6 +2415,28 @@ mod tests {
             vec!["603773.SS", "600721.SS", "600519.SS"],
             "格式应统一为 Yahoo 且按 code 去重"
         );
+    }
+
+    #[test]
+    fn normalize_watchlist_items_keeps_distinct_codes_including_indices_and_etfs() {
+        // 自选里的指数 / ETF 与同裸码个股是不同标的，迁移不能把它们去重掉。
+        let items: Vec<serde_json::Value> = [
+            "513100.SS",
+            "002242.SZ",
+            "000001.SS",
+            "000158.SZ",
+            "002086.SZ",
+            "603667.SS",
+            "399006.SZ",
+            "588170.SS",
+            "000721.SZ",
+        ]
+        .iter()
+        .map(|code| serde_json::json!({ "code": code, "name": code }))
+        .collect();
+        let (normalized, changed) = normalize_watchlist_items(items);
+        assert!(!changed);
+        assert_eq!(normalized.len(), 9);
     }
 
     #[test]

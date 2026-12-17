@@ -55,6 +55,9 @@ impl InFlightRequests {
 
 // ── A-share market hours constants ──────────────────────────
 // Safety: these are compile-time-known valid clock times (HMS).
+/// 集合竞价开始（9:15 起行情开始跳动，不能按"休市"冻到 9:30）。
+#[allow(clippy::unwrap_used, clippy::incompatible_msrv)]
+const AUCTION_OPEN: NaiveTime = NaiveTime::from_hms_opt(9, 15, 0).unwrap();
 #[allow(clippy::unwrap_used, clippy::incompatible_msrv)]
 const MORNING_OPEN: NaiveTime = NaiveTime::from_hms_opt(9, 30, 0).unwrap();
 #[allow(clippy::unwrap_used, clippy::incompatible_msrv)]
@@ -92,7 +95,10 @@ pub fn new_cache() -> Arc<AppCache> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarketPhase {
+    /// 9:15 之前（含盘前）。
     PreOpen,
+    /// 9:15–9:30 集合竞价：价格在这 15 分钟里持续变化，必须按交易时段刷新。
+    CallAuction,
     MorningOpen,
     MorningBreak,
     AfternoonOpen,
@@ -104,12 +110,22 @@ impl MarketPhase {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::PreOpen => "preopen",
+            Self::CallAuction => "callauction",
             Self::MorningOpen => "morningopen",
             Self::MorningBreak => "morningbreak",
             Self::AfternoonOpen => "afternoonopen",
             Self::Closed => "closed",
             Self::Weekend => "weekend",
         }
+    }
+
+    /// 行情活跃时段（连续竞价 + 集合竞价）：策略里的短 TTL 与行情流刷新
+    /// 都按它判断。集合竞价期间价格也在动，算"非交易时段"会把它冻到 9:30。
+    pub const fn is_live(self) -> bool {
+        matches!(
+            self,
+            Self::CallAuction | Self::MorningOpen | Self::AfternoonOpen
+        )
     }
 }
 
@@ -127,8 +143,10 @@ fn market_phase_at(now: chrono::DateTime<chrono::FixedOffset>) -> MarketPhase {
 
     let time = now.time();
 
-    if time < MORNING_OPEN {
+    if time < AUCTION_OPEN {
         MarketPhase::PreOpen
+    } else if time < MORNING_OPEN {
+        MarketPhase::CallAuction
     } else if time < MORNING_CLOSE {
         MarketPhase::MorningOpen
     } else if time < AFTERNOON_OPEN {
@@ -141,10 +159,7 @@ fn market_phase_at(now: chrono::DateTime<chrono::FixedOffset>) -> MarketPhase {
 }
 
 pub fn is_trading_hours() -> bool {
-    matches!(
-        current_market_phase(),
-        MarketPhase::MorningOpen | MarketPhase::AfternoonOpen
-    )
+    current_market_phase().is_live()
 }
 
 /// 下一个开盘时刻的 epoch 秒（`now` 必须带北京时间偏移）。
@@ -161,8 +176,14 @@ fn next_open_timestamp_at(now: chrono::DateTime<chrono::FixedOffset>) -> i64 {
 
     match market_phase_at(now) {
         MarketPhase::PreOpen => {
-            let secs = (MORNING_OPEN - time).num_seconds();
+            // 9:15 集合竞价一开始行情就会动，缓存只活到集合竞价开盘。
+            let secs = (AUCTION_OPEN - time).num_seconds();
             now.timestamp() + secs
+        }
+        MarketPhase::CallAuction => {
+            // 集合竞价期间属于 live，不会走到 NonTradingUntilOpen；
+            // 真被用到时给 1 分钟兜底，别把缓存冻死。
+            now.timestamp() + 60
         }
         MarketPhase::MorningBreak => {
             let secs = (AFTERNOON_OPEN - time).num_seconds();
@@ -174,7 +195,7 @@ fn next_open_timestamp_at(now: chrono::DateTime<chrono::FixedOffset>) -> i64 {
             loop {
                 let day = now.date_naive() + chrono::Duration::days(days_ahead);
                 if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
-                    let open = day.and_time(MORNING_OPEN);
+                    let open = day.and_time(AUCTION_OPEN);
                     // 固定偏移没有夏令时，`single()` 必然命中；仍按 `LocalResult`
                     // 分支处理，避免在生产代码里裸 unwrap。
                     if let chrono::LocalResult::Single(open) = offset.from_local_datetime(&open) {
@@ -593,24 +614,25 @@ mod tests {
     }
 
     #[test]
-    fn next_open_after_close_is_next_trading_day_0930_beijing() {
-        // 2026-12-11 是周五：收盘后写下的缓存只能活到周一 09:30，不能拖到 17:30。
+    fn next_open_after_close_is_next_trading_day_auction_open_beijing() {
+        // 2026-12-11 是周五：收盘后写下的缓存只能活到周一 09:15（集合竞价开始），
+        // 不能拖到 09:30 甚至 17:30。
         let friday_close = beijing(2026, 12, 11, 15, 5);
         assert_eq!(
             next_open_timestamp_at(friday_close),
-            beijing(2026, 12, 14, 9, 30).timestamp()
+            beijing(2026, 12, 14, 9, 15).timestamp()
         );
     }
 
     #[test]
-    fn next_open_on_weekend_is_monday_0930_beijing() {
+    fn next_open_on_weekend_is_monday_auction_open_beijing() {
         assert_eq!(
             next_open_timestamp_at(beijing(2026, 12, 12, 10, 0)),
-            beijing(2026, 12, 14, 9, 30).timestamp()
+            beijing(2026, 12, 14, 9, 15).timestamp()
         );
         assert_eq!(
             next_open_timestamp_at(beijing(2026, 12, 13, 23, 0)),
-            beijing(2026, 12, 14, 9, 30).timestamp()
+            beijing(2026, 12, 14, 9, 15).timestamp()
         );
     }
 
@@ -623,21 +645,54 @@ mod tests {
     }
 
     #[test]
-    fn next_open_before_session_is_today_0930() {
+    fn next_open_before_session_is_today_auction_open() {
         assert_eq!(
             next_open_timestamp_at(beijing(2026, 12, 10, 8, 10)),
-            beijing(2026, 12, 10, 9, 30).timestamp()
+            beijing(2026, 12, 10, 9, 15).timestamp()
         );
     }
 
     #[test]
-    fn closed_session_cache_expires_at_next_open_not_eight_hours_later() {
+    fn call_auction_is_live_market_time() {
+        assert_eq!(
+            market_phase_at(beijing(2026, 12, 10, 9, 14)),
+            MarketPhase::PreOpen
+        );
+        assert!(!market_phase_at(beijing(2026, 12, 10, 9, 14)).is_live());
+
+        assert_eq!(
+            market_phase_at(beijing(2026, 12, 10, 9, 15)),
+            MarketPhase::CallAuction
+        );
+        assert!(market_phase_at(beijing(2026, 12, 10, 9, 20)).is_live());
+        assert_eq!(
+            market_phase_at(beijing(2026, 12, 10, 9, 29)),
+            MarketPhase::CallAuction
+        );
+
+        assert_eq!(
+            market_phase_at(beijing(2026, 12, 10, 9, 30)),
+            MarketPhase::MorningOpen
+        );
+        assert_eq!(
+            market_phase_at(beijing(2026, 12, 10, 11, 30)),
+            MarketPhase::MorningBreak
+        );
+        assert!(!market_phase_at(beijing(2026, 12, 10, 12, 0)).is_live());
+        assert!(market_phase_at(beijing(2026, 12, 10, 13, 0)).is_live());
+        assert!(!market_phase_at(beijing(2026, 12, 10, 15, 0)).is_live());
+        assert!(!market_phase_at(beijing(2026, 12, 12, 9, 20)).is_live());
+    }
+
+    #[test]
+    fn closed_session_cache_expires_at_next_auction_open_not_eight_hours_later() {
         // 回归用例：以前 and_utc() 会把北京 09:30 当成 UTC 09:30，算出北京时间 17:30，
-        // 让收盘快照在下一个交易日整天都“新鲜”。
+        // 让收盘快照在下一个交易日整天都“新鲜”。另外 09:15 集合竞价开始行情就会动，
+        // 缓存必须在那之前过期。
         let expires = CachePolicy::NonTradingUntilOpen
             .compute_expires_at_at(beijing(2026, 12, 9, 15, 5))
             .unwrap_or_else(|| panic!("非交易时段应给出过期时间"));
-        let correct = beijing(2026, 12, 10, 9, 30).timestamp();
+        let correct = beijing(2026, 12, 10, 9, 15).timestamp();
         assert_eq!(expires, correct);
         assert!(expires < beijing(2026, 12, 10, 17, 30).timestamp());
     }

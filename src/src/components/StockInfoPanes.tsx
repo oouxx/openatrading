@@ -16,27 +16,64 @@ import type { ActiveStock } from "@/stores/activeStockStore"
  * 跟「五档行情」「下单」一样跟随工作区当前标的，摆在哪、给多大由布局决定。
  */
 
+/**
+ * 行情流只在有数据时推帧，上游失败不会给客户端任何事件。没有超时的话
+ * 这一格会永远停在骨架屏（与 `useOrderBook` 的 8 秒超时同一口径）。
+ */
+const QUOTE_TIMEOUT_MS = 8_000
+
 /** 交易时段内的快照。切换标的时先清空，避免短暂显示上一只票的数字。 */
 function useQuote(stock: ActiveStock | null): {
   quote: RealtimeQuote | null
   upstream: string
   kind: SymbolKindName
   hasStock: boolean
+  error: string | null
+  retry: () => void
 } {
   const upstream = stock ? toUpstreamSymbol(stock.code) : ""
   const kind = stock ? classifySymbol(upstream) : "stock"
   const [quote, setQuote] = useState<RealtimeQuote | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 换标的先清掉上一只的报价
     setQuote(null)
+    setError(null)
     if (!upstream) return
-    return subscribeRealtime<RealtimeQuote>(upstream, setQuote, (err) =>
-      console.warn("[realtime-stream]", err)
-    )
-  }, [upstream])
 
-  return { quote, upstream, kind, hasStock: !!stock }
+    let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      timer = null
+      setError("行情加载超时（可能接口不可用或尚未开市）")
+    }, QUOTE_TIMEOUT_MS)
+
+    const unsubscribe = subscribeRealtime<RealtimeQuote>(
+      upstream,
+      (quote) => {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        setError(null)
+        setQuote(quote)
+      },
+      (err) => console.warn("[realtime-stream]", err)
+    )
+    return () => {
+      if (timer) clearTimeout(timer)
+      unsubscribe()
+    }
+  }, [upstream, attempt])
+
+  return {
+    quote,
+    upstream,
+    kind,
+    hasStock: !!stock,
+    error,
+    retry: () => setAttempt((n) => n + 1),
+  }
 }
 
 type SymbolKindName = ReturnType<typeof classifySymbol>
@@ -88,7 +125,7 @@ export function QuoteMetricsPane({
   symbolName?: string
 }) {
   const { stock, select } = usePaneStock({ layoutId, leafId, symbol, symbolName })
-  const { quote, kind, hasStock } = useQuote(stock)
+  const { quote, kind, hasStock, error, retry } = useQuote(stock)
 
   return (
     <div className="bg-surface @container flex h-full min-w-0 flex-col overflow-hidden">
@@ -97,6 +134,8 @@ export function QuoteMetricsPane({
         {!hasStock ? (
           // 没有标的时不能一直挂骨架屏：那读起来像"正在加载"
           <p className="text-tertiary text-caption px-1 py-2">在自选/榜单里点一只股票。</p>
+        ) : !quote && error ? (
+          <DataError size="compact" title="行情加载失败" description={error} onRetry={retry} />
         ) : !quote ? (
           <div className="flex flex-col gap-1.5">
             {Array.from({ length: 4 }).map((_, i) => (

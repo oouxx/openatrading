@@ -69,41 +69,41 @@ pub struct PnlHistoryResponse {
 /// GET /api/overview — market overview + risk level + decision summary
 pub async fn get_overview(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_overview_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/sentiment-history
 pub async fn get_sentiment_history(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_sentiment_history_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/limit-up
 pub async fn get_limit_up(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_limit_up_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/limit-down
 pub async fn get_limit_down(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_limit_down_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/plate-abnormal?count=30
@@ -119,12 +119,12 @@ const fn default_plate_count() -> i32 {
 pub async fn get_plate_abnormal(
     State(state): State<Arc<AppState>>,
     Query(q): Query<PlateAbnormalQuery>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let date = q.count.to_string();
     crate::handlers::get_plate_abnormal_data(&state, Some(date))
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 fn json_error(status: StatusCode, message: String) -> (StatusCode, Json<serde_json::Value>) {
@@ -338,11 +338,16 @@ fn market_sse(
     let s = stream! {
         // 守卫在整条 SSE 的生命周期里持有：连接结束时把符号从这一路上游的并集里
         // 摘掉，否则会为没人看的票一直打上游。
+        let symbols = subscription.symbols().to_vec();
         let ((rx, last), _guard) = subscription.into_parts();
         let mut rx = rx;
         let mut skip = last.clone();
+        // 生产者广播的是全站并集；每个连接只发它订阅的那几只（也避免把回放的
+        // 别人那一帧发给它）。
         if let Some(json) = last {
-            yield Ok::<_, std::convert::Infallible>(Event::default().data(json));
+            if let Some(filtered) = crate::market_stream::filter_payload_for_symbols(&json, &symbols) {
+                yield Ok::<_, std::convert::Infallible>(Event::default().data(filtered));
+            }
         }
         loop {
             match rx.recv().await {
@@ -352,7 +357,9 @@ fn market_sse(
                             continue;
                         }
                     }
-                    yield Ok::<_, std::convert::Infallible>(Event::default().data(json));
+                    if let Some(filtered) = crate::market_stream::filter_payload_for_symbols(&json, &symbols) {
+                        yield Ok::<_, std::convert::Infallible>(Event::default().data(filtered));
+                    }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -443,22 +450,22 @@ pub async fn get_kline(
     State(state): State<Arc<AppState>>,
     Path(symbol): Path<String>,
     Query(q): Query<KlineQuery>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_kline_data(&state, &symbol, &q.period, q.count)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/realtime/:symbol — single shot
 pub async fn get_realtime(
     State(state): State<Arc<AppState>>,
     Path(symbol): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_realtime_data(&state, &symbol)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/order-book/stream — SSE，盘口五档，交易时段每 3 秒一帧。
@@ -542,11 +549,11 @@ pub async fn get_order_book_stream(
 pub async fn get_order_book(
     State(state): State<Arc<AppState>>,
     Path(symbol): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_order_book_data(&state, &symbol)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// 一条实时行情订阅最多带多少只票。
@@ -628,31 +635,31 @@ pub async fn get_realtime_stream(
 /// GET /api/yesterday-limit-up
 pub async fn get_yesterday_limit_up(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_yesterday_limit_up_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/super-stock
 pub async fn get_super_stock(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_super_stock_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/index-quotes
 pub async fn get_index_quotes(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_index_quotes_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/telegraph — all categories
@@ -663,7 +670,7 @@ pub async fn get_index_quotes(
 pub async fn get_telegraph_all(
     State(state): State<Arc<AppState>>,
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let last_time = params.get("last_time").and_then(|v| v.parse::<i64>().ok());
     let count: u32 = params
         .get("count")
@@ -673,81 +680,81 @@ pub async fn get_telegraph_all(
     crate::handlers::get_telegraph_all_data(&state, last_time, Some(count))
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/telegraph/:category
 pub async fn get_telegraph(
     State(state): State<Arc<AppState>>,
     Path(category): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_telegraph_data(&state, &category)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/dapan-abnormal
 pub async fn get_dapan_abnormal(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_dapan_abnormal_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/market-trend/:symbol
 pub async fn get_market_trend(
     State(state): State<Arc<AppState>>,
     Path(symbol): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_market_trend_data(&state, &symbol)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 pub async fn get_plates_by_any_stock(
     State(state): State<Arc<AppState>>,
     Path(symbol): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_plates_by_any_stock_data(&state, &symbol)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))
 }
 
 /// GET /api/roles
 pub async fn get_roles(
     State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_roles_data(&state)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// GET /api/roles/:name/positions
 pub async fn get_role_positions(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_role_positions_data(&state, &name)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// GET /api/roles/:name/account
 pub async fn get_role_account(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_role_account_data(&state, &name)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// GET /api/roles/:name/trades?limit=100
@@ -755,12 +762,12 @@ pub async fn get_role_trades(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let limit = parse_u32(&params, "limit", 100);
     crate::handlers::get_role_trades_data(&state, &name, limit)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// 读取 `?key=` 并解析为正整数，缺失/非法时用默认值。
@@ -887,7 +894,7 @@ pub async fn get_role_pnl_history(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let days = params
         .get("days")
         .and_then(|d| d.parse().ok())
@@ -895,7 +902,7 @@ pub async fn get_role_pnl_history(
     crate::handlers::get_role_pnl_history_data(&state, &name, days)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// GET /api/roles/:name/history — closed trades history
@@ -903,12 +910,12 @@ pub async fn get_role_history(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let limit = parse_u32(&params, "limit", 100);
     crate::handlers::get_role_history_data(&state, &name, limit)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 // ── Replay handlers ────────────────────────────────────
@@ -992,21 +999,21 @@ pub struct ReplayNewsQuery {
 pub async fn get_replay_news(
     State(_state): State<Arc<AppState>>,
     Query(q): Query<ReplayNewsQuery>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_replay_news_data(q.tailmark, q.msg_id_mark)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// GET /api/replay/snapshots — 5-min bucketed emotion snapshots
 pub async fn get_replay_snapshots(
     State(_state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_replay_snapshots_data()
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// GET /api/dragon-tiger/detail?date=YYYY-MM-DD
@@ -1039,11 +1046,11 @@ pub struct StockSeatQuery {
 pub async fn get_dragon_tiger_stock_seat(
     State(state): State<Arc<AppState>>,
     Query(query): Query<StockSeatQuery>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     crate::handlers::get_dragon_tiger_stock_seat_data(&state, &query.code, &query.date, &query.flag)
         .await
         .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 /// GET /api/search-stocks?q=keyword — search stocks by name or code
