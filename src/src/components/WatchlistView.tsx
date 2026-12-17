@@ -22,7 +22,7 @@ import { subscribeRealtimeBatch, type RealtimeQuote } from "@/hooks/useRealtimeS
 import type { StockSearchItem } from "@/stores/data"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { DataEmpty, DataLoading } from "@/components/data-state"
+import { DataEmpty, DataError, DataLoading } from "@/components/data-state"
 import { cn } from "@/lib/utils"
 import KlineDrawer from "./KlineDrawer"
 import { useLayoutStore } from "@/stores/layoutStore"
@@ -50,7 +50,7 @@ export default function WatchlistView({
   leafId?: string
   layoutId?: string
 } = {}) {
-  const { data: items = [], isLoading } = useWatchlist()
+  const { data: items = [], isLoading, error, refetch } = useWatchlist()
   const addWatchlist = useAddWatchlist()
   const deleteWatchlist = useDeleteWatchlist()
 
@@ -295,6 +295,14 @@ export default function WatchlistView({
           <section className="bg-surface border-hairline @container overflow-hidden rounded-lg border">
             {isLoading ? (
               <DataLoading size="table" rows={6} label="加载自选股…" />
+            ) : error && items.length === 0 ? (
+              // 请求失败不能落进「还没有自选股」：那会让用户以为自选被清空了。
+              <DataError
+                size="panel"
+                title="自选股加载失败"
+                description={error.message}
+                onRetry={() => void refetch()}
+              />
             ) : sorted.length === 0 ? (
               <DataEmpty
                 size="panel"

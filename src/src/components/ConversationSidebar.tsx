@@ -18,9 +18,21 @@ import { useAppMode } from "@/contexts/useAppMode"
 import type { ChatSession } from "@/hooks/useChatThreads"
 import { paneKinds, useActiveLayout } from "@/stores/layoutStore"
 import { cn } from "@/lib/utils"
+import { filterSessions } from "@/lib/session-filter"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 
 interface ConversationSidebarProps {
   threads: ChatSession[]
+  /** 会话列表拉取失败的原因；有值时不能显示成「还没有会话」。 */
+  threadsError?: string | null
+  onRetryThreads?: () => void
   activeThreadId: string | null
   onSelectThread: (id: string) => void
   onNewThread: () => void
@@ -34,6 +46,8 @@ const WORKSPACE_NAV = [
 
 export default function ConversationSidebar({
   threads,
+  threadsError,
+  onRetryThreads,
   activeThreadId,
   onSelectThread,
   onNewThread,
@@ -42,6 +56,8 @@ export default function ConversationSidebar({
   const { mode, setMode } = useAppMode()
   const activeLayout = useActiveLayout()
   const [search, setSearch] = useState("")
+  // 删除会话会同时删掉会话文件和附件，且无法恢复：先确认再删。
+  const [pendingDelete, setPendingDelete] = useState<ChatSession | null>(null)
 
   // 布局里已经摆了模拟盘/自选的列，侧栏再留一份入口就是同一块屏幕上两个入口指向
   // 同一份内容——点下去还会把工作区顶掉。按当前布局的列内容动态收起。
@@ -54,11 +70,7 @@ export default function ConversationSidebar({
     )
   }, [activeLayout])
 
-  const filteredThreads = useMemo(() => {
-    if (!search.trim()) return threads
-    const q = search.trim().toLowerCase()
-    return threads.filter((t) => (t.name ?? "").toLowerCase().includes(q))
-  }, [threads, search])
+  const filteredThreads = useMemo(() => filterSessions(threads, search), [threads, search])
 
   return (
     <Sidebar collapsible="icon">
@@ -143,7 +155,22 @@ export default function ConversationSidebar({
           </div>
 
           <SidebarMenu>
-            {filteredThreads.length === 0 ? (
+            {threadsError && threads.length === 0 ? (
+              <div className="px-2 py-6 text-center group-data-[collapsible=icon]:hidden">
+                <p className="text-danger text-caption">会话列表加载失败</p>
+                <p className="text-tertiary text-caption mt-1 break-words">{threadsError}</p>
+                {onRetryThreads && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="mt-2"
+                    onClick={() => onRetryThreads()}
+                  >
+                    重试
+                  </Button>
+                )}
+              </div>
+            ) : filteredThreads.length === 0 ? (
               <p className="text-tertiary text-caption px-2 py-6 text-center leading-relaxed group-data-[collapsible=icon]:hidden">
                 {search.trim() ? "没有匹配的会话" : "还没有会话"}
               </p>
@@ -170,10 +197,10 @@ export default function ConversationSidebar({
                     className="text-tertiary hover:text-danger absolute top-1/2 right-1.5 z-10 -translate-y-1/2 opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 focus-visible:opacity-100"
                     onClick={(e) => {
                       e.stopPropagation()
-                      onDeleteThread(t.id)
+                      setPendingDelete(t)
                     }}
                     title="删除"
-                    aria-label={`删除会话 ${t.name || t.id}`}
+                    aria-label={`删除会话 ${t.name || t.first_message || t.id}`}
                   >
                     <Trash2 />
                   </Button>
@@ -183,6 +210,43 @@ export default function ConversationSidebar({
           </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
+
+      <Dialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>
+              删除会话
+              {pendingDelete
+                ? `「${pendingDelete.name || pendingDelete.first_message || pendingDelete.id}」`
+                : ""}
+            </DialogTitle>
+            <DialogDescription className="sr-only">确认删除会话及其附件</DialogDescription>
+          </DialogHeader>
+          <p className="text-body text-secondary">
+            会话消息与附件都会被删除，历史无法恢复。
+          </p>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const id = pendingDelete?.id
+                setPendingDelete(null)
+                if (id) onDeleteThread(id)
+              }}
+            >
+              删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <SidebarFooter className="border-hairline border-t px-3 py-2 group-data-[collapsible=icon]:px-1.5">
         <SidebarMenu>

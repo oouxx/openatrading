@@ -75,7 +75,7 @@ export default function AppShell() {
 
   const layout = useMemo(() => (isMobile ? COMPACT_LAYOUT : activeLayout), [isMobile, activeLayout])
 
-  const { sessions, deleteSession, reload } = useThreads()
+  const { sessions, error: threadsError, deleteSession, reload } = useThreads()
 
   const handleNewThread = () => {
     setActiveThreadId(null)
@@ -126,6 +126,8 @@ export default function AppShell() {
         ) : (
           <ConversationSidebar
             threads={sessions}
+            threadsError={threadsError}
+            onRetryThreads={reload}
             activeThreadId={activeThreadId}
             onSelectThread={handleActiveChange}
             onNewThread={handleNewThread}

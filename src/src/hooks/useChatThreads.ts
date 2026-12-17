@@ -20,13 +20,16 @@ export interface ChatSession {
 export function useThreads() {
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   const reload = useCallback(async () => {
     try {
       const data = await fetchJson<ChatSession[]>("/api/ai/sessions")
       setSessions(data || [])
-    } catch {
-      setSessions([])
+      setError(null)
+    } catch (e) {
+      // 失败时保留现有列表：接口抖一下不能把侧栏清空成「还没有会话」。
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
     }
@@ -41,7 +44,7 @@ export function useThreads() {
     setSessions((prev) => prev.filter((s) => s.id !== id))
   }, [])
 
-  return { sessions, loading, reload, deleteSession }
+  return { sessions, loading, error, reload, deleteSession }
 }
 
 export async function fetchCommands() {
