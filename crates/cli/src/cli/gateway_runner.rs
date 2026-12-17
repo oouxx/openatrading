@@ -240,6 +240,9 @@ pub async fn cmd_gateway_run(cron_only: bool, web_only: bool, no_mcp: bool) -> R
     for h in handles {
         h.abort();
     }
+    // 主动释放调度租约：不释放的话，重启后的 gateway 只能等 120 秒 TTL + 60 秒
+    // watchdog 才能接管定时任务，中间的新闻推送/采集会被跳过。
+    automation_hub.release_scheduler_lease();
 
     Ok(())
 }
