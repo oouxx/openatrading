@@ -218,7 +218,7 @@ async fn run_collection(ctx: &AppContext) -> Result<()> {
         }
     }
 
-    match ctx.api.xuangubao.fetch_limit_up().await {
+    match ctx.api.stock_pool.fetch_limit_up().await {
         Ok(stocks) => {
             let json = serde_json::to_string(&stocks).unwrap_or_else(|_| "[]".into());
             ctx.memory.save_snapshot("xuangubao_limit_up", &json)?;
@@ -230,7 +230,7 @@ async fn run_collection(ctx: &AppContext) -> Result<()> {
         }
     }
 
-    match ctx.api.xuangubao.fetch_super_stock().await {
+    match ctx.api.stock_pool.fetch_super_stock().await {
         Ok(stocks) => {
             let json = serde_json::to_string(&stocks).unwrap_or_else(|_| "[]".into());
             ctx.memory.save_snapshot("xuangubao_super_stock", &json)?;

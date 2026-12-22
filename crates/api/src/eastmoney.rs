@@ -1447,6 +1447,9 @@ fn extract_publish_date(html: &str) -> String {
 
 const ZT_POOL_URL: &str = "https://push2ex.eastmoney.com/getTopicZTPool";
 const ZB_POOL_URL: &str = "https://push2ex.eastmoney.com/getTopicZBPool";
+const DT_POOL_URL: &str = "https://push2ex.eastmoney.com/getTopicDTPool";
+const YESTERDAY_ZT_POOL_URL: &str = "https://push2ex.eastmoney.com/getYesterdayZTPool";
+const QS_POOL_URL: &str = "https://push2ex.eastmoney.com/getTopicQSPool";
 const TREND_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/trends2/get";
 const KLINE_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
 const FUND_FLOW_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get";
@@ -1461,6 +1464,7 @@ const SEARCH_TOKEN: &str = "D43BF722C8E33BDC906FB84D85E326E8";
 const MARKET_LIST_PAGE_SIZE: u32 = 100;
 const MARKET_LIST_MAX_PAGES: u32 = 100;
 const MARKET_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const POOL_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// 资金流榜单一次最多取多少条（东财单页上限）。
 const FUND_FLOW_LIST_MAX: usize = 100;
 const FUND_FLOW_STOCK_FS: &str = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23";
@@ -1523,6 +1527,71 @@ pub struct BrokenBoardStock {
     pub amplitude: Option<f64>,
     /// 涨速。
     pub speed: Option<f64>,
+    pub industry: Option<String>,
+    pub limit_up_stats: Option<LimitUpStats>,
+}
+
+/// 跌停股池条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LimitDownStock {
+    pub code: String,
+    pub name: String,
+    pub price: Option<f64>,
+    pub change_percent: Option<f64>,
+    pub amount: Option<f64>,
+    pub float_market_cap: Option<f64>,
+    pub total_market_cap: Option<f64>,
+    pub pe: Option<f64>,
+    pub turnover_rate: Option<f64>,
+    /// 封单资金（元）。
+    pub seal_funds: Option<f64>,
+    /// 最后封板时间，格式 `HH:MM:SS`。
+    pub last_seal_time: Option<String>,
+    /// 板上成交额（元）。
+    pub board_amount: Option<f64>,
+    pub consecutive_limit_down: Option<u32>,
+    pub open_times: Option<u32>,
+    pub industry: Option<String>,
+}
+
+/// 昨日涨停股池条目（含今日表现）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YesterdayLimitUpStock {
+    pub code: String,
+    pub name: String,
+    pub price: Option<f64>,
+    pub limit_up_price: Option<f64>,
+    pub change_percent: Option<f64>,
+    pub amount: Option<f64>,
+    pub float_market_cap: Option<f64>,
+    pub total_market_cap: Option<f64>,
+    pub turnover_rate: Option<f64>,
+    pub amplitude: Option<f64>,
+    pub speed: Option<f64>,
+    /// 昨日封板时间，格式 `HH:MM:SS`。
+    pub yesterday_first_seal_time: Option<String>,
+    pub yesterday_consecutive_boards: Option<u32>,
+    pub industry: Option<String>,
+    pub limit_up_stats: Option<LimitUpStats>,
+}
+
+/// 强势股池条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrongStock {
+    pub code: String,
+    pub name: String,
+    pub price: Option<f64>,
+    pub limit_up_price: Option<f64>,
+    pub change_percent: Option<f64>,
+    pub amount: Option<f64>,
+    pub float_market_cap: Option<f64>,
+    pub total_market_cap: Option<f64>,
+    pub turnover_rate: Option<f64>,
+    pub volume_ratio: Option<f64>,
+    pub speed: Option<f64>,
+    pub is_new_high: Option<bool>,
+    /// 东财入选理由编码：1=60日新高，2=近期多次涨停，3=两者兼有。
+    pub selection_reason: Option<u32>,
     pub industry: Option<String>,
     pub limit_up_stats: Option<LimitUpStats>,
 }
@@ -2176,6 +2245,7 @@ impl EastmoneyClient {
                 ("sort", "fbt:asc"),
                 ("date", date.as_str()),
             ])
+            .timeout(POOL_REQUEST_TIMEOUT)
             .send()
             .await
             .context("涨停股池请求失败")?
@@ -2209,6 +2279,7 @@ impl EastmoneyClient {
                 ("sort", "fbt:asc"),
                 ("date", date.as_str()),
             ])
+            .timeout(POOL_REQUEST_TIMEOUT)
             .send()
             .await
             .context("炸板股池请求失败")?
@@ -2220,6 +2291,109 @@ impl EastmoneyClient {
             return Ok(Vec::new());
         };
         Ok(pool.iter().filter_map(parse_broken_board_row).collect())
+    }
+
+    /// 跌停股池。
+    ///
+    /// `date` 使用 `YYYYMMDD` 或 `YYYY-MM-DD`。东方财富只提供最近约 30 个交易日的数据。
+    ///
+    /// # Errors
+    /// Returns an error if the date is invalid, the HTTP request fails, or the
+    /// response cannot be parsed.
+    pub async fn limit_down_pool(&self, date: &str) -> Result<Vec<LimitDownStock>> {
+        let date = compact_date(date)?;
+        let response: Value = self
+            .client
+            .get(DT_POOL_URL)
+            .query(&[
+                ("ut", UT),
+                ("dpt", "wz.ztzt"),
+                ("Pageindex", "0"),
+                ("pagesize", "10000"),
+                ("sort", "fund:asc"),
+                ("date", date.as_str()),
+            ])
+            .timeout(POOL_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .context("跌停股池请求失败")?
+            .json()
+            .await
+            .context("跌停股池响应不是合法 JSON")?;
+
+        let Some(pool) = response["data"]["pool"].as_array() else {
+            return Ok(Vec::new());
+        };
+        Ok(pool.iter().filter_map(parse_limit_down_row).collect())
+    }
+
+    /// 昨日涨停股池（昨日封板、今日表现）。
+    ///
+    /// `date` 是查询交易日，接口返回该日之前一个交易日的涨停股。
+    ///
+    /// # Errors
+    /// Returns an error if the date is invalid, the HTTP request fails, or the
+    /// response cannot be parsed.
+    pub async fn yesterday_limit_up_pool(&self, date: &str) -> Result<Vec<YesterdayLimitUpStock>> {
+        let date = compact_date(date)?;
+        let response: Value = self
+            .client
+            .get(YESTERDAY_ZT_POOL_URL)
+            .query(&[
+                ("ut", UT),
+                ("dpt", "wz.ztzt"),
+                ("Pageindex", "0"),
+                ("pagesize", "5000"),
+                ("sort", "zs:desc"),
+                ("date", date.as_str()),
+            ])
+            .timeout(POOL_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .context("昨日涨停股池请求失败")?
+            .json()
+            .await
+            .context("昨日涨停股池响应不是合法 JSON")?;
+
+        let Some(pool) = response["data"]["pool"].as_array() else {
+            return Ok(Vec::new());
+        };
+        Ok(pool
+            .iter()
+            .filter_map(parse_yesterday_limit_up_row)
+            .collect())
+    }
+
+    /// 强势股池（60 日新高、近期多次涨停或两者兼有）。
+    ///
+    /// # Errors
+    /// Returns an error if the date is invalid, the HTTP request fails, or the
+    /// response cannot be parsed.
+    pub async fn strong_stock_pool(&self, date: &str) -> Result<Vec<StrongStock>> {
+        let date = compact_date(date)?;
+        let response: Value = self
+            .client
+            .get(QS_POOL_URL)
+            .query(&[
+                ("ut", UT),
+                ("dpt", "wz.ztzt"),
+                ("Pageindex", "0"),
+                ("pagesize", "5000"),
+                ("sort", "zdp:desc"),
+                ("date", date.as_str()),
+            ])
+            .timeout(POOL_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .context("强势股池请求失败")?
+            .json()
+            .await
+            .context("强势股池响应不是合法 JSON")?;
+
+        let Some(pool) = response["data"]["pool"].as_array() else {
+            return Ok(Vec::new());
+        };
+        Ok(pool.iter().filter_map(parse_strong_stock_row).collect())
     }
 
     /// 个股分钟 K 线。
@@ -2919,6 +3093,66 @@ fn parse_broken_board_row(row: &Value) -> Option<BrokenBoardStock> {
     })
 }
 
+fn parse_limit_down_row(row: &Value) -> Option<LimitDownStock> {
+    Some(LimitDownStock {
+        code: row["c"].as_str()?.to_string(),
+        name: row["n"].as_str()?.to_string(),
+        price: json_f64(row, "p").map(|value| value / 1000.0),
+        change_percent: json_f64(row, "zdp"),
+        amount: json_f64(row, "amount"),
+        float_market_cap: json_f64(row, "ltsz"),
+        total_market_cap: json_f64(row, "tshare"),
+        pe: json_f64(row, "pe"),
+        turnover_rate: json_f64(row, "hs"),
+        seal_funds: json_f64(row, "fund"),
+        last_seal_time: format_seal_time(json_u64(row, "lbt")),
+        board_amount: json_f64(row, "fba"),
+        consecutive_limit_down: json_u32(row, "days"),
+        open_times: json_u32(row, "oc"),
+        industry: row["hybk"].as_str().map(std::string::ToString::to_string),
+    })
+}
+
+fn parse_yesterday_limit_up_row(row: &Value) -> Option<YesterdayLimitUpStock> {
+    Some(YesterdayLimitUpStock {
+        code: row["c"].as_str()?.to_string(),
+        name: row["n"].as_str()?.to_string(),
+        price: json_f64(row, "p").map(|value| value / 1000.0),
+        limit_up_price: json_f64(row, "ztp").map(|value| value / 1000.0),
+        change_percent: json_f64(row, "zdp"),
+        amount: json_f64(row, "amount"),
+        float_market_cap: json_f64(row, "ltsz"),
+        total_market_cap: json_f64(row, "tshare"),
+        turnover_rate: json_f64(row, "hs"),
+        amplitude: json_f64(row, "zf"),
+        speed: json_f64(row, "zs"),
+        yesterday_first_seal_time: format_seal_time(json_u64(row, "yfbt")),
+        yesterday_consecutive_boards: json_u32(row, "ylbc"),
+        industry: row["hybk"].as_str().map(std::string::ToString::to_string),
+        limit_up_stats: parse_limit_up_stats(&row["zttj"]),
+    })
+}
+
+fn parse_strong_stock_row(row: &Value) -> Option<StrongStock> {
+    Some(StrongStock {
+        code: row["c"].as_str()?.to_string(),
+        name: row["n"].as_str()?.to_string(),
+        price: json_f64(row, "p").map(|value| value / 1000.0),
+        limit_up_price: json_f64(row, "ztp").map(|value| value / 1000.0),
+        change_percent: json_f64(row, "zdp"),
+        amount: json_f64(row, "amount"),
+        float_market_cap: json_f64(row, "ltsz"),
+        total_market_cap: json_f64(row, "tshare"),
+        turnover_rate: json_f64(row, "hs"),
+        volume_ratio: json_f64(row, "lb"),
+        speed: json_f64(row, "zs"),
+        is_new_high: json_u32(row, "nh").map(|value| value == 1),
+        selection_reason: json_u32(row, "cc"),
+        industry: row["hybk"].as_str().map(std::string::ToString::to_string),
+        limit_up_stats: parse_limit_up_stats(&row["zttj"]),
+    })
+}
+
 fn parse_limit_up_stats(value: &Value) -> Option<LimitUpStats> {
     Some(LimitUpStats {
         days: u32::try_from(value["days"].as_u64()?).ok()?,
@@ -3264,6 +3498,79 @@ mod market_tests {
         assert_eq!(row.first_seal_time.as_deref(), Some("09:25:00"));
         assert_eq!(row.broken_times, Some(1));
         assert_eq!(row.industry.as_deref(), Some("专业工程"));
+    }
+
+    #[test]
+    fn parses_limit_down_yesterday_and_strong_pool_rows() {
+        let down = parse_limit_down_row(&serde_json::json!({
+            "c": "600567",
+            "n": "山鹰国际",
+            "p": 710,
+            "zdp": -10.12,
+            "amount": 347_630_624,
+            "ltsz": 4_405_875_255.26,
+            "tshare": 4_405_875_304.96,
+            "pe": -2.89,
+            "hs": 7.79,
+            "fund": 30_364_381,
+            "lbt": 103724,
+            "fba": 2_297_072_940_u64,
+            "days": 2,
+            "oc": 7,
+            "hybk": "造纸"
+        }))
+        .unwrap_or_else(|| panic!("limit-down row should parse"));
+        assert_eq!(down.price, Some(0.71));
+        assert_eq!(down.consecutive_limit_down, Some(2));
+        assert_eq!(down.last_seal_time.as_deref(), Some("10:37:24"));
+        assert_eq!(down.open_times, Some(7));
+
+        let yesterday = parse_yesterday_limit_up_row(&serde_json::json!({
+            "c": "000525",
+            "n": "红太阳",
+            "p": 5880,
+            "ztp": 6060,
+            "zdp": 6.71,
+            "amount": 1_006_211_856,
+            "ltsz": 6_537_148_829.4,
+            "tshare": 7_661_279_203.2,
+            "hs": 16.57,
+            "zf": 13.25,
+            "zs": 0.51,
+            "yfbt": 140936,
+            "ylbc": 3,
+            "hybk": "农化制品",
+            "zttj": { "days": 2, "ct": 1 }
+        }))
+        .unwrap_or_else(|| panic!("yesterday limit-up row should parse"));
+        assert_eq!(
+            yesterday.yesterday_first_seal_time.as_deref(),
+            Some("14:09:36")
+        );
+        assert_eq!(yesterday.yesterday_consecutive_boards, Some(3));
+
+        let strong = parse_strong_stock_row(&serde_json::json!({
+            "c": "300320",
+            "n": "海达股份",
+            "p": 9870,
+            "ztp": 10180,
+            "zdp": 16.39,
+            "amount": 460_107_248,
+            "ltsz": 4_802_136_189.27,
+            "tshare": 5_934_181_475.04,
+            "hs": 10.05,
+            "nh": 1,
+            "cc": 3,
+            "lb": 16.47,
+            "zs": 0.0,
+            "hybk": "橡胶",
+            "zttj": { "days": 0, "ct": 0 }
+        }))
+        .unwrap_or_else(|| panic!("strong-stock row should parse"));
+        assert_eq!(strong.is_new_high, Some(true));
+        assert_eq!(strong.selection_reason, Some(3));
+        assert_eq!(strong.volume_ratio, Some(16.47));
+        assert_eq!(strong.industry.as_deref(), Some("橡胶"));
     }
 
     #[test]

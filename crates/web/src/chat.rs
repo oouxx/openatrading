@@ -402,7 +402,7 @@ pub async fn get_ai_roles(
 }
 
 pub async fn fetch_super_stock_json(api: &ApiClient) -> Option<String> {
-    match api.xuangubao.fetch_super_stock().await {
+    match api.stock_pool.fetch_super_stock().await {
         Ok(stocks) if !stocks.is_empty() => serde_json::to_string(&stocks).ok(),
         _ => None,
     }

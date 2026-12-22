@@ -75,7 +75,7 @@ pub struct PlateReason {
     pub plate_reason: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct SurgeReason {
     pub symbol: String,
     pub stock_reason: String,
@@ -185,7 +185,7 @@ pub struct ApiResponse<T> {
 /// 带 `date` 的「历史快照」没有 `stock_type` 但多一个 `prev_close_price`。
 /// 因此除 `symbol`/`stock_chi_name` 外的字段一律 `#[serde(default)]`，
 /// 避免上游漏字段时整池反序列化失败（曾经直接表现为接口 500）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Stock {
     pub symbol: String,
     pub stock_chi_name: String,
@@ -3690,10 +3690,8 @@ mod tests {
             };
         }
 
-        check!("pool limit_up", client.fetch_limit_up());
-        check!("pool limit_down", client.fetch_limit_down());
-        check!("pool super_stock", client.fetch_super_stock());
-        check!("pool yesterday_limit_up", client.fetch_yesterday_limit_up());
+        // 四个股票池已迁到 StockPoolClient（东财 + 同花顺），
+        // 由 stock_pool::tests::live_stock_pools_have_reasons 单独验收。
         check!("market_overview", client.fetch_market_overview());
         check!(
             "market_indicator_line",

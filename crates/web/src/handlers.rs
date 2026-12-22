@@ -243,15 +243,18 @@ pub async fn get_overview_data(state: &Arc<AppState>) -> Result<serde_json::Valu
 
 /// GET /api/limit-up
 pub async fn get_limit_up_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_tauri(
         &state.cache,
         "limit_up",
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
-            let data = client.fetch_limit_up().await.map_err(|e| e.to_string())?;
+            let data = state
+                .ctx
+                .api
+                .stock_pool
+                .fetch_limit_up()
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(data)
         },
     )
@@ -260,15 +263,18 @@ pub async fn get_limit_up_data(state: &Arc<AppState>) -> Result<serde_json::Valu
 
 /// GET /api/limit-down
 pub async fn get_limit_down_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_tauri(
         &state.cache,
         "limit_down",
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
-            let data = client.fetch_limit_down().await.map_err(|e| e.to_string())?;
+            let data = state
+                .ctx
+                .api
+                .stock_pool
+                .fetch_limit_down()
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(data)
         },
     )
@@ -277,15 +283,15 @@ pub async fn get_limit_down_data(state: &Arc<AppState>) -> Result<serde_json::Va
 
 /// GET /api/super-stock
 pub async fn get_super_stock_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_tauri(
         &state.cache,
         "super_stock",
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
-            let data = client
+            let data = state
+                .ctx
+                .api
+                .stock_pool
                 .fetch_super_stock()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -299,15 +305,15 @@ pub async fn get_super_stock_data(state: &Arc<AppState>) -> Result<serde_json::V
 pub async fn get_yesterday_limit_up_data(
     state: &Arc<AppState>,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_tauri(
         &state.cache,
         "yesterday_limit_up",
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
-            let data = client
+            let data = state
+                .ctx
+                .api
+                .stock_pool
                 .fetch_yesterday_limit_up()
                 .await
                 .map_err(|e| e.to_string())?;

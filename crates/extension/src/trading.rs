@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use openatrading_api::cls::ClsClient;
 use openatrading_api::eastmoney::{LhbClient, ReportCategory, StockRankingOrder};
 use openatrading_api::sina::SinaQuoteClient;
+use openatrading_api::stock_pool::StockPoolClient;
 use openatrading_api::tencent::{BoardKind, TencentClient};
 use openatrading_api::xuangubao::{KlinePeriod, PlateRankType, XuanguBaoClient};
 
@@ -77,19 +78,19 @@ impl MarketDataExtension {
     async fn dispatch(&self, tool_name: &str, params: Value) -> Option<ToolCallOutput> {
         let result: Result<serde_json::Value, String> = match tool_name {
             "get_limit_up" => {
-                call(|| async { XuanguBaoClient::new().fetch_limit_up().await }).await
+                call(|| async { StockPoolClient::new().fetch_limit_up().await }).await
             }
             "get_limit_down" => {
-                call(|| async { XuanguBaoClient::new().fetch_limit_down().await }).await
+                call(|| async { StockPoolClient::new().fetch_limit_down().await }).await
             }
             "get_super_stock" => {
-                call(|| async { XuanguBaoClient::new().fetch_super_stock().await }).await
+                call(|| async { StockPoolClient::new().fetch_super_stock().await }).await
             }
             "get_market_overview" => {
                 call(|| async { XuanguBaoClient::new().fetch_market_overview().await }).await
             }
             "get_yesterday_limit_up" => {
-                call(|| async { XuanguBaoClient::new().fetch_yesterday_limit_up().await }).await
+                call(|| async { StockPoolClient::new().fetch_yesterday_limit_up().await }).await
             }
             "get_dapan_abnormal" => {
                 call(|| async { XuanguBaoClient::new().fetch_dapan_abnormal().await }).await
