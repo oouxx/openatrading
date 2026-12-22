@@ -413,7 +413,7 @@ pub async fn fetch_super_stock_json(api: &ApiClient) -> Option<String> {
 /// # Errors
 /// Returns an error if the API request fails.
 pub async fn fetch_overview_data(api: &ApiClient) -> anyhow::Result<OverviewResponse> {
-    let overview = api.xuangubao.fetch_market_overview().await?;
+    let overview = api.market_overview.fetch_market_overview().await?;
 
     let ratio = f64::from(overview.rise_count) / f64::from(overview.fall_count.max(1));
     let risk_level = if ratio < 0.8 && overview.bomb_rate > 0.3 {

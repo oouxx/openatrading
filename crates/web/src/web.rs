@@ -120,8 +120,7 @@ pub async fn get_plate_abnormal(
     State(state): State<Arc<AppState>>,
     Query(q): Query<PlateAbnormalQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let date = q.count.to_string();
-    crate::handlers::get_plate_abnormal_data(&state, Some(date))
+    crate::handlers::get_plate_abnormal_data(&state, q.count)
         .await
         .map(Json)
         .map_err(|error| json_error(StatusCode::BAD_GATEWAY, error))

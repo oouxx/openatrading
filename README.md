@@ -284,7 +284,7 @@ pi-rs 原生支持的进阶字段同样可用：`exposure`（`direct` / `deferre
 
 外部 server 在运行时新增/移除工具（`tools/list_changed`）会同步到会话。MCP resources 由 pi-rs 的三个工具（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`）消费。
 
-**Server** — 把 29 个行情工具按 MCP 标准对外暴露，可被 Claude Desktop / Cursor 等 MCP 客户端消费：
+**Server** — 把 40 个行情工具按 MCP 标准对外暴露，可被 Claude Desktop / Cursor 等 MCP 客户端消费：
 
 ```bash
 openatrading mcp serve --transport stdio                     # 本地客户端

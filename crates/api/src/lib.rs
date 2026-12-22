@@ -1,8 +1,12 @@
 pub mod cls;
 pub mod cninfo;
 pub mod eastmoney;
+pub mod legu;
+pub mod market_events;
+pub mod market_overview;
 pub mod order_book;
 pub mod sina;
+pub mod stock_metrics;
 pub mod stock_pool;
 pub mod taoguba;
 pub mod tencent;
@@ -13,7 +17,10 @@ pub mod xueqiu;
 use cls::ClsClient;
 
 use cninfo::CninfoClient;
+use market_events::MarketEventsClient;
+use market_overview::MarketOverviewClient;
 use sina::SinaQuoteClient;
+use stock_metrics::StockMetricsClient;
 use stock_pool::StockPoolClient;
 use tencent::TencentClient;
 use xuangubao::XuanguBaoClient;
@@ -26,7 +33,10 @@ pub struct Client {
     pub cls: ClsClient,
     pub eastmoney: EastmoneyClient,
     pub cninfo: CninfoClient,
+    pub market_events: MarketEventsClient,
+    pub market_overview: MarketOverviewClient,
     pub sina: SinaQuoteClient,
+    pub stock_metrics: StockMetricsClient,
     pub stock_pool: StockPoolClient,
     pub tencent: TencentClient,
     pub xueqiu: XueqiuClient,
@@ -39,7 +49,10 @@ impl Client {
             cls: ClsClient::new(),
             eastmoney: EastmoneyClient::new(),
             cninfo: CninfoClient::new(),
+            market_events: MarketEventsClient::new(),
+            market_overview: MarketOverviewClient::new(),
             sina: SinaQuoteClient::new(),
+            stock_metrics: StockMetricsClient::new(),
             stock_pool: StockPoolClient::new(),
             tencent: TencentClient::new(),
             xueqiu: XueqiuClient::new(),

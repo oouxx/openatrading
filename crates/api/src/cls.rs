@@ -1,4 +1,5 @@
 use anyhow::{Ok, Result};
+use chrono::TimeZone;
 use md5;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest as Sha1Digest, Sha1};
@@ -93,22 +94,16 @@ impl ClsClient {
         last_time: Option<i64>,
         count: u32,
     ) -> Result<Vec<TelegramInfo>> {
-        let api_url = if category.is_empty() {
-            format!("{ROOT_URL}/api/cache")
-        } else {
-            format!("{ROOT_URL}/v1/roll/get_roll_list")
-        };
+        let api_url = format!("{ROOT_URL}/v1/roll/get_roll_list");
         let mut params = BTreeMap::new();
-        if category.is_empty() {
-            params.insert("name".to_string(), "telegraph".to_string());
-        } else {
+        if !category.is_empty() {
             params.insert("category".to_string(), category.to_string());
             params.insert("hasFirstVipArticle".to_string(), "1".to_string());
-            params.insert("rn".to_string(), count.to_string());
-            params.insert("refresh_type".to_string(), "1".to_string());
-            if let Some(lt) = last_time {
-                params.insert("last_time".to_string(), lt.to_string());
-            }
+        }
+        params.insert("rn".to_string(), count.to_string());
+        params.insert("refresh_type".to_string(), "1".to_string());
+        if let Some(lt) = last_time {
+            params.insert("last_time".to_string(), lt.to_string());
         }
         let querystr = get_search_params(params);
         let url = format!("{api_url}?{querystr}");
@@ -141,28 +136,26 @@ impl ClsClient {
     ///
     /// # Panics
     /// Panics if the UTC+8 offset is invalid (should never happen).
-    ///
-    /// TODO: 当前无调用方——同名工具 `get_telegraph_allday` 实际调用的是
-    /// `fetch_telegraph`，本函数未接线。接线前需先修下方时区错误：
-    /// `and_hms_opt(0,0,0).and_utc()` 把北京零点当成 UTC 零点，`today_start`
-    /// 会比真实值大 8 小时，会丢掉北京时间 00:00–08:00 的电报。
     pub async fn fetch_telegraph_allday(&self, category: &str) -> Result<Vec<TelegramInfo>> {
-        let today_start = chrono::Utc::now()
-            .with_timezone(
-                &chrono::FixedOffset::east_opt(8 * 3600)
-                    .unwrap_or_else(|| panic!("8*3600 is a valid offset")),
+        let offset = chrono::FixedOffset::east_opt(8 * 3600)
+            .unwrap_or_else(|| panic!("8*3600 is a valid offset"));
+        let today = chrono::Utc::now().with_timezone(&offset).date_naive();
+        let today_start = offset
+            .from_local_datetime(
+                &today
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap_or_else(|| panic!("0,0,0 is a valid time")),
             )
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .unwrap_or_else(|| panic!("0,0,0 is a valid time"))
-            .and_utc()
+            .single()
+            .unwrap_or_else(|| panic!("Beijing midnight should be unambiguous"))
             .timestamp();
 
         let mut all_items: Vec<TelegramInfo> = Vec::new();
         let mut cursor: Option<i64> = None;
         let page_size: u32 = 50;
+        const MAX_PAGES: u32 = 100;
 
-        loop {
+        for _ in 0..MAX_PAGES {
             let page = self.fetch_telegraph(category, cursor, page_size).await?;
             if page.is_empty() {
                 break;
@@ -176,6 +169,9 @@ impl ClsClient {
             all_items.extend(keep);
 
             if oldest_ts < today_start {
+                break;
+            }
+            if cursor == Some(oldest_ts) {
                 break;
             }
             cursor = Some(oldest_ts);
@@ -236,4 +232,18 @@ async fn test_fetch_telegraph() {
         !items.is_empty(),
         "should return at least one telegraph item"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "integration test, requires network"]
+async fn test_fetch_telegraph_allday() {
+    let client = ClsClient::new();
+    let items = client
+        .fetch_telegraph_allday("")
+        .await
+        .unwrap_or_else(|error| panic!("fetch all-day telegraph failed: {error}"));
+    assert!(!items.is_empty(), "should return today's telegraph items");
+    assert!(items
+        .windows(2)
+        .all(|pair| { pair[0].ctime.unwrap_or_default() <= pair[1].ctime.unwrap_or_default() }));
 }

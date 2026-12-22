@@ -18,11 +18,20 @@ use pi_extension_api::{
 use serde_json::{json, Value};
 
 use openatrading_api::cls::ClsClient;
-use openatrading_api::eastmoney::{LhbClient, ReportCategory, StockRankingOrder};
+use openatrading_api::cninfo::{CninfoClient, CninfoMarket, CninfoQuery};
+use openatrading_api::eastmoney::{
+    FundFlowOrder, LhbClient, ReportCategory, SeatFlag, StatsCycle, StockMarketFilter,
+    StockRankingOrder, StockRankingRequest,
+};
+use openatrading_api::market_events::MarketEventsClient;
+use openatrading_api::market_overview::MarketOverviewClient;
 use openatrading_api::sina::SinaQuoteClient;
+use openatrading_api::stock_metrics::StockMetricsClient;
 use openatrading_api::stock_pool::StockPoolClient;
 use openatrading_api::tencent::{BoardKind, TencentClient};
+use openatrading_api::utils::to_yahoo_symbol;
 use openatrading_api::xuangubao::{KlinePeriod, PlateRankType, XuanguBaoClient};
+use openatrading_api::Client as ApiClient;
 
 /// Market data extension providing A-share market-data tools.
 ///
@@ -68,6 +77,17 @@ impl MarketDataExtension {
             reports_tool(),
             stock_reports_tool(),
             report_detail_tool(),
+            search_stocks_tool(),
+            order_book_tool(),
+            stock_rankings_tool(),
+            broken_board_pool_tool(),
+            stock_fund_flow_ranking_tool(),
+            stock_fund_flow_history_tool(),
+            board_fund_flow_ranking_tool(),
+            announcements_tool(),
+            index_quotes_tool(),
+            lhb_stock_seat_tool(),
+            lhb_stock_statistic_tool(),
         ]
     }
 
@@ -87,7 +107,7 @@ impl MarketDataExtension {
                 call(|| async { StockPoolClient::new().fetch_super_stock().await }).await
             }
             "get_market_overview" => {
-                call(|| async { XuanguBaoClient::new().fetch_market_overview().await }).await
+                call(|| async { MarketOverviewClient::new().fetch_market_overview().await }).await
             }
             "get_yesterday_limit_up" => {
                 call(|| async { StockPoolClient::new().fetch_yesterday_limit_up().await }).await
@@ -109,29 +129,34 @@ impl MarketDataExtension {
                     .await
             }
             "get_plate_abnormal" => {
-                let count = str_arg(&params, "count");
-                call(|| async move {
-                    XuanguBaoClient::new()
-                        .fetch_plate_abnormal_str(&count)
+                let count = parse_usize_arg(&params, "count", 30, 500);
+                match count {
+                    Ok(count) => {
+                        call(|| async move {
+                            MarketEventsClient::new().fetch_plate_abnormal(count).await
+                        })
                         .await
-                })
-                .await
+                    }
+                    Err(error) => Err(error),
+                }
             }
             "get_plate_rankings" => {
                 let rank_type = parse_rank_type(&str_arg(&params, "type"));
                 let limit = parse_usize_arg(&params, "limit", 10, 50);
                 match (rank_type, limit) {
                     (Ok(rank_type), Ok(limit)) => {
-                        let kinds: &[BoardKind] = match rank_type {
-                            PlateRankType::All => &[BoardKind::Industry, BoardKind::Concept],
-                            PlateRankType::Industry => &[BoardKind::Industry],
-                            PlateRankType::Concept | PlateRankType::Style => &[BoardKind::Concept],
+                        let kinds = match rank_type {
+                            PlateRankType::All => vec![BoardKind::Industry, BoardKind::Concept],
+                            PlateRankType::Industry => vec![BoardKind::Industry],
+                            PlateRankType::Concept | PlateRankType::Style => {
+                                vec![BoardKind::Concept]
+                            }
                         };
                         call(|| async move {
                             let client = TencentClient::new();
                             let mut gainers = Vec::new();
                             let mut losers = Vec::new();
-                            for &kind in kinds {
+                            for kind in kinds {
                                 let (up, down) = tokio::try_join!(
                                     client.board_rankings(kind, StockRankingOrder::Gainers, limit),
                                     client.board_rankings(kind, StockRankingOrder::Losers, limit),
@@ -166,8 +191,19 @@ impl MarketDataExtension {
                         terminate: None,
                     });
                 }
-                call(|| async move { TencentClient::new().board_constituents(&code, 200).await })
-                    .await
+                call(|| async move {
+                    let rows = if code.trim().to_ascii_lowercase().starts_with("pt") {
+                        serde_json::to_value(
+                            TencentClient::new().board_constituents(&code, 200).await?,
+                        )?
+                    } else {
+                        serde_json::to_value(
+                            LhbClient::new().board_constituents(&code, 200).await?,
+                        )?
+                    };
+                    Ok::<_, anyhow::Error>(rows)
+                })
+                .await
             }
             "get_kline" => {
                 let symbol = str_arg(&params, "symbol");
@@ -190,11 +226,20 @@ impl MarketDataExtension {
                 .await
             }
             "get_market_indicators" => {
-                call(|| async { XuanguBaoClient::new().fetch_market_indicator_line().await }).await
+                call(|| async {
+                    MarketOverviewClient::new()
+                        .fetch_market_indicator_line()
+                        .await
+                })
+                .await
             }
             "get_market_pcp_distribution" => {
-                call(|| async { XuanguBaoClient::new().fetch_market_pcp_distribution().await })
-                    .await
+                call(|| async {
+                    MarketOverviewClient::new()
+                        .fetch_market_pcp_distribution()
+                        .await
+                })
+                .await
             }
             "get_fund_flow" => {
                 let codes = parse_codes_arg(&params, "codes");
@@ -222,7 +267,7 @@ impl MarketDataExtension {
                     Ok(codes) => {
                         call(|| async move {
                             let refs = codes.iter().map(String::as_str).collect::<Vec<_>>();
-                            let data = XuanguBaoClient::new().fetch_stock_data(&refs).await?;
+                            let data = StockMetricsClient::new().fetch_stock_data(&refs).await?;
                             Ok::<_, anyhow::Error>(
                                 data.into_iter()
                                     .collect::<std::collections::BTreeMap<_, _>>(),
@@ -239,7 +284,7 @@ impl MarketDataExtension {
                     Ok(codes) => {
                         call(|| async move {
                             let refs = codes.iter().map(String::as_str).collect::<Vec<_>>();
-                            let data = XuanguBaoClient::new().fetch_stock_labels(&refs).await?;
+                            let data = StockMetricsClient::new().fetch_stock_labels(&refs).await?;
                             Ok::<_, anyhow::Error>(
                                 data.into_iter()
                                     .collect::<std::collections::BTreeMap<_, _>>(),
@@ -257,18 +302,14 @@ impl MarketDataExtension {
             }
             "get_telegraph" => {
                 let category = str_arg(&params, "category");
-                let cat = if category.is_empty() {
-                    ""
-                } else {
-                    category.as_str()
-                };
-                call(|| async move { ClsClient::new().fetch_telegraph(cat, None, 20).await }).await
+                call(|| async move { ClsClient::new().fetch_telegraph(&category, None, 20).await })
+                    .await
             }
             "get_telegraph_allday" => {
-                call(|| async { ClsClient::new().fetch_telegraph("", None, 100).await }).await
+                call(|| async { ClsClient::new().fetch_telegraph_allday("").await }).await
             }
             "get_all_day_events" => {
-                call(|| async { XuanguBaoClient::new().fetch_all_day_events(0.03).await }).await
+                call(|| async { MarketEventsClient::new().fetch_all_day_events().await }).await
             }
             "get_auction_quotes" => {
                 let codes_str = str_arg(&params, "codes");
@@ -348,6 +389,215 @@ impl MarketDataExtension {
                 };
                 call(|| async move { LhbClient::new().report_detail(&info_code, cat).await }).await
             }
+            "search_stocks" => {
+                let keyword = str_arg(&params, "keyword");
+                if keyword.trim().is_empty() {
+                    Err("keyword 不能为空".to_string())
+                } else {
+                    call(|| async move { LhbClient::new().search_stocks(&keyword).await }).await
+                }
+            }
+            "get_order_book" => {
+                let symbol = str_arg(&params, "symbol");
+                if symbol.trim().is_empty() {
+                    Err("symbol 不能为空".to_string())
+                } else {
+                    call(|| async move { ApiClient::new().fetch_order_book(&symbol).await }).await
+                }
+            }
+            "get_stock_rankings" => {
+                let parsed = (|| -> Result<StockRankingRequest, String> {
+                    let order = parse_optional::<StockRankingOrder>(
+                        &params,
+                        "order",
+                        StockRankingOrder::Gainers,
+                    )?;
+                    let market = parse_optional::<StockMarketFilter>(
+                        &params,
+                        "market",
+                        StockMarketFilter::All,
+                    )?;
+                    let exclude_st = parse_bool_arg(&params, "exclude_st", false);
+                    let offset = parse_nonnegative_arg(&params, "offset", 0, 10_000)?;
+                    let limit = parse_usize_arg(&params, "limit", 20, 100)?;
+                    Ok(StockRankingRequest {
+                        order,
+                        market,
+                        exclude_st,
+                        offset,
+                        limit,
+                    })
+                })();
+                match parsed {
+                    Ok(request) => {
+                        call(|| async move {
+                            let sina = SinaQuoteClient::new();
+                            match sina.stock_rankings(request).await {
+                                Ok(page) => Ok(page),
+                                Err(primary) => LhbClient::new()
+                                    .stock_rankings(request)
+                                    .await
+                                    .map_err(|fallback| {
+                                        anyhow::Error::msg(format!(
+                                            "新浪排行失败: {primary}; 东财回退失败: {fallback}"
+                                        ))
+                                    }),
+                            }
+                        })
+                        .await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            "get_broken_board_pool" => {
+                call(|| async { StockPoolClient::new().fetch_broken_board_pool().await }).await
+            }
+            "get_stock_fund_flow_ranking" => {
+                let order =
+                    parse_optional::<FundFlowOrder>(&params, "order", FundFlowOrder::Inflow);
+                let limit = parse_usize_arg(&params, "limit", 20, 100);
+                match (order, limit) {
+                    (Ok(order), Ok(limit)) => {
+                        call(|| async move {
+                            let sina = SinaQuoteClient::new();
+                            match sina.stock_fund_flow_ranking(order, limit).await {
+                                Ok(rows) => Ok(rows),
+                                Err(primary) => LhbClient::new()
+                                    .stock_fund_flow_ranking(order, limit)
+                                    .await
+                                    .map_err(|fallback| {
+                                        anyhow::Error::msg(format!(
+                                        "新浪资金流排行失败: {primary}; 东财回退失败: {fallback}"
+                                    ))
+                                    }),
+                            }
+                        })
+                        .await
+                    }
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                }
+            }
+            "get_stock_fund_flow_history" => {
+                let symbol = str_arg(&params, "symbol");
+                let days = parse_usize_arg(&params, "days", 20, 20);
+                match (symbol.trim().is_empty(), days) {
+                    (true, _) => Err("symbol 不能为空".to_string()),
+                    (_, Err(error)) => Err(error),
+                    (false, Ok(days)) => {
+                        call(|| async move {
+                            let rows =
+                                match SinaQuoteClient::new().individual_fund_flow(&symbol).await {
+                                    Ok(rows) => rows,
+                                    Err(primary) => LhbClient::new()
+                                        .individual_fund_flow(&symbol)
+                                        .await
+                                        .map_err(|fallback| {
+                                            anyhow::Error::msg(format!(
+                                        "新浪资金流历史失败: {primary}; 东财回退失败: {fallback}"
+                                    ))
+                                        })?,
+                                };
+                            let start = rows.len().saturating_sub(days);
+                            Ok::<_, anyhow::Error>(rows[start..].to_vec())
+                        })
+                        .await
+                    }
+                }
+            }
+            "get_board_fund_flow_ranking" => {
+                let kind = parse_board_kind(&params);
+                let order =
+                    parse_optional::<FundFlowOrder>(&params, "order", FundFlowOrder::Inflow);
+                let limit = parse_usize_arg(&params, "limit", 20, 50);
+                match (kind, order, limit) {
+                    (Ok(kind), Ok(order), Ok(limit)) => {
+                        call(|| async move {
+                            TencentClient::new()
+                                .board_money_flow_ranking(kind, order, limit)
+                                .await
+                        })
+                        .await
+                    }
+                    (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
+                }
+            }
+            "get_announcements" => {
+                let parsed = (|| -> Result<CninfoQuery, String> {
+                    let symbol = str_arg(&params, "symbol");
+                    let keyword = str_arg(&params, "keyword");
+                    let market =
+                        parse_optional::<CninfoMarket>(&params, "market", CninfoMarket::Szse)?;
+                    let page_size = parse_usize_arg(&params, "page_size", 30, 100)?;
+                    let max_pages = parse_usize_arg(&params, "max_pages", 2, 20)?;
+                    let start_date = str_arg(&params, "start_date");
+                    let end_date = str_arg(&params, "end_date");
+
+                    let mut query = CninfoQuery::new(symbol)
+                        .market(market)
+                        .page_size(page_size)
+                        .max_pages(max_pages);
+                    if !keyword.trim().is_empty() {
+                        query = query.keyword(keyword);
+                    }
+                    if !start_date.trim().is_empty() || !end_date.trim().is_empty() {
+                        let start = if start_date.trim().is_empty() {
+                            query.start_date.clone()
+                        } else {
+                            start_date
+                        };
+                        let end = if end_date.trim().is_empty() {
+                            query.end_date.clone()
+                        } else {
+                            end_date
+                        };
+                        query = query.date_range(start, end);
+                    }
+                    Ok(query)
+                })();
+                match parsed {
+                    Ok(query) => {
+                        call(|| async move { CninfoClient::new().announcements(&query).await })
+                            .await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            "get_index_quotes" => {
+                call(|| async {
+                    XuanguBaoClient::new()
+                        .fetch_market_real(&["000001.SS", "399001.SZ", "399006.SZ"])
+                        .await
+                })
+                .await
+            }
+            "get_lhb_stock_seat" => {
+                let symbol = str_arg(&params, "symbol");
+                let code = to_yahoo_symbol(&symbol).map(|value| {
+                    let code = value.split_once('.').map(|(code, _)| code.to_string());
+                    code.unwrap_or(value)
+                });
+                let date = str_arg(&params, "date");
+                let side = parse_seat_flag(&params);
+                match (code, date.trim().is_empty(), side) {
+                    (Err(error), _, _) => Err(error.to_string()),
+                    (Ok(_), true, _) => Err("date 不能为空（YYYYMMDD）".to_string()),
+                    (Ok(_), _, Err(error)) => Err(error),
+                    (Ok(code), false, Ok(side)) => call(|| async move {
+                        LhbClient::new().lhb_stock_seat(&code, &date, side).await
+                    })
+                    .await,
+                }
+            }
+            "get_lhb_stock_statistic" => {
+                let cycle = parse_stats_cycle(&params);
+                match cycle {
+                    Ok(cycle) => {
+                        call(|| async move { LhbClient::new().lhb_stock_statistic(cycle).await })
+                            .await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
             _ => return None,
         };
 
@@ -409,7 +659,7 @@ fn limit_up_tool() -> ToolDefinition {
         name: "get_limit_up".into(),
         label: Some("涨停板".into()),
         description: "获取今日涨停股票完整列表。每只股票包含：代码(symbol)、名称(stock_chi_name)、现价、涨跌幅、\
-            连板天数(limit_up_days)、首次/最后封板时间、炸板次数、封单量比、换手率、量比、涨停原因(surge_reason)等。\
+            连板天数(limit_up_days)、首次/最后封板时间、炸板次数、换手率、总市值、涨停原因(surge_reason)等。\
             用法：与 get_yesterday_limit_up 对比得出连板晋级率，构建连板天梯，计算炸板率。".into(),
         prompt_guidelines: Some(vec![
             "盘前/盘中调用以判断市场连板强度与封板质量".into(),
@@ -425,7 +675,7 @@ fn limit_down_tool() -> ToolDefinition {
         name: "get_limit_down".into(),
         label: Some("跌停板".into()),
         description:
-            "获取今日跌停股票列表。包含代码、名称、连跌天数(limit_down_days)、跌停封单数据等。\
+            "获取今日跌停股票列表。包含代码、名称、连跌天数(limit_down_days)、最后封板时间、开板次数、换手率和市值等。\
             用法：判断市场亏钱效应与恐慌程度——跌停数/昨日涨停数 = 亏钱效应比率。"
                 .into(),
         prompt_guidelines: Some(vec!["用于识别退潮与系统性风险信号".into()]),
@@ -453,7 +703,8 @@ fn market_overview_tool() -> ToolDefinition {
         label: Some("市场全景".into()),
         description:
             "获取市场全景概览：上涨家数、下跌家数、涨停家数、跌停家数、炸板率、市场温度(0~100)、\
-            昨日涨停今日平均涨幅。用法：首先调用，快速判断市场整体强弱——温度>60且炸板率<0.2为强势。"
+            昨日涨停今日平均涨幅。市场温度采用乐咕活跃度（涨跌宽度代理）。\
+            用法：首先调用，快速判断市场整体强弱——温度>60且炸板率<0.2为强势。"
                 .into(),
         prompt_guidelines: Some(vec!["每次市场分析的第一步，用于定调整体情绪".into()]),
         parameters: Some(empty_schema()),
@@ -533,8 +784,8 @@ fn plate_abnormal_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_plate_abnormal".into(),
         label: Some("板块异动".into()),
-        description: "获取板块异动事件：板块涨跌幅、异动类型、关联个股、利好/利空方向判断。\
-            用法：发现资金攻击方向——连续多条同一板块异动 = 资金抱团，可能形成主线。"
+        description: "获取当日板块异动聚合：板块涨跌幅、主力净流入、异动总次数、最活跃个股及方向、异动类型统计。\
+            用法：发现资金攻击方向——异动次数持续靠前且资金净流入的板块可能形成主线。"
             .into(),
         prompt_guidelines: Some(vec!["用于发现资金主线与轮动节奏".into()]),
         parameters: Some(str_schema(&[("count", "返回条数，默认30")])),
@@ -546,7 +797,7 @@ fn plate_rankings_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_plate_rankings".into(),
         label: Some("板块涨跌榜".into()),
-        description: "获取板块涨幅榜和跌幅榜，返回板块代码、名称、涨跌幅、5日/20日涨幅、领涨股。type 可选 0=全部、1=概念、2=行业。".into(),
+        description: "获取板块涨幅榜和跌幅榜，返回板块代码、名称、涨跌幅、5日/20日涨幅、领涨股。type 可选 0=全部、1=概念、2=行业、3=风格（当前按概念口径返回）。".into(),
         prompt_guidelines: Some(vec![
             "分析市场主线、板块轮动与资金聚焦方向时优先使用".into(),
             "涨幅榜和跌幅榜应分别解读，不要把 0% 板块混入任一侧".into(),
@@ -566,9 +817,9 @@ fn plate_detail_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_plate_detail".into(),
         label: Some("板块成分股".into()),
-        description: "获取板块成分股，返回代码、名称、现价、涨跌幅、换手率、市盈率、市值等。code 为板块排行返回的腾讯板块代码（如 pt01801881）。".into(),
+        description: "获取板块成分股，返回代码、名称、现价、涨跌幅、换手率、市盈率、市值等。支持腾讯代码（pt...）和东财 BK 代码，可直接使用 get_plate_rankings / get_plates_by_stock 返回的 code。".into(),
         prompt_guidelines: Some(vec!["从板块排行下钻到成分股时使用".into()]),
-        parameters: Some(str_schema(&[("code", "板块代码，如 pt01801881")])),
+        parameters: Some(str_schema(&[("code", "板块代码，如 pt01801881 或 BK0477")])),
         ..Default::default()
     }
 }
@@ -576,9 +827,9 @@ fn plate_detail_tool() -> ToolDefinition {
 fn market_indicators_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_market_indicators".into(),
-        label: Some("市场指标序列".into()),
+        label: Some("市场指标快照".into()),
         description:
-            "获取市场涨跌家数、涨跌停、炸板家数/比例、市场情绪温度和昨日涨停平均涨幅的分时序列。"
+            "获取当前最新市场指标快照：涨跌家数、涨跌停、炸板家数/比例、市场温度和昨日涨停平均涨幅。公开源暂无原生分时序列，返回单点时点。"
                 .into(),
         prompt_guidelines: Some(vec!["分析盘中市场宽度和情绪变化时使用".into()]),
         parameters: Some(empty_schema()),
@@ -590,7 +841,7 @@ fn market_pcp_distribution_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_market_pcp_distribution".into(),
         label: Some("涨跌幅分布".into()),
-        description: "获取全市场涨跌幅档位分布、涨跌停数量、ST 涨跌停、停牌和总股票数。".into(),
+        description: "获取全市场涨跌幅档位分布（buckets 键 10/7/5/3/1/0/-1/-3/-5/-7/-10 分别对应各涨跌幅区间）、涨跌停数量、ST 涨跌停、停牌和总股票数。".into(),
         prompt_guidelines: Some(vec!["判断市场赚钱效应和涨跌幅结构时使用".into()]),
         parameters: Some(empty_schema()),
         ..Default::default()
@@ -616,7 +867,7 @@ fn stock_data_tool() -> ToolDefinition {
         name: "get_stock_data".into(),
         label: Some("股票指标".into()),
         description:
-            "批量获取股票价格、涨跌幅、换手率、流通/总市值、PE、连板天数和最新涨停时间等指标。"
+            "批量获取股票价格、涨跌幅、换手率、流通/总市值、PE、连板天数、最新涨停时间和涨停状态(limit_status: 1=涨停/-1=跌停/2=炸板/0=正常)。"
                 .into(),
         prompt_guidelines: Some(vec!["补充连板、市值和涨停时间等个股指标时使用".into()]),
         parameters: Some(str_schema(&[(
@@ -631,8 +882,8 @@ fn stock_labels_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_stock_labels".into(),
         label: Some("股票标签".into()),
-        description: "批量获取股票标签，包含标签名称、类型、说明和 effect 方向编码。".into(),
-        prompt_guidelines: Some(vec!["识别白马、ST、破净、龙虎榜等个股特征时使用".into()]),
+        description: "批量获取组合标签：风险警示、新股、破净、停牌/无成交、当前所属行业/概念板块。包含标签名称、类型、说明和 effect 方向编码。".into(),
+        prompt_guidelines: Some(vec!["识别 ST、破净、新股、停牌和板块归属时使用".into()]),
         parameters: Some(str_schema(&[(
             "codes",
             "逗号分隔的股票代码，如 000001.SZ,600519.SS",
@@ -692,7 +943,7 @@ fn telegraph_allday_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_telegraph_allday".into(),
         label: Some("全天电报".into()),
-        description: "获取财联社全天电报（所有分类，不限条数）。用法：盘后复盘时获取全天重要消息，按时间线梳理事件脉络。".into(),
+        description: "获取财联社当天 00:00 至当前的全部电报（全部分类，自动翻页）。用法：盘后复盘时按时间线梳理事件脉络。".into(),
         prompt_guidelines: Some(vec!["盘后复盘梳理全天事件".into()]),
         parameters: Some(empty_schema()),
         ..Default::default()
@@ -703,8 +954,8 @@ fn all_day_events_tool() -> ToolDefinition {
     ToolDefinition {
         name: "get_all_day_events".into(),
         label: Some("全天异动".into()),
-        description: "获取今日盘中全量异动事件（板块异动+个股异动），按时间倒序排列。\
-            用法：盘后/盘中复盘时梳理全天异动时间线，结合涨停数据分析「异动→封板」转化率。"
+        description: "获取今日个股盘口异动（22 类：火箭发射、大笔买入、封涨停板、打开涨停板、60日新高等）及板块异动聚合。\
+            个股事件按时间倒序，板块按异动总次数降序。用法：盘中/盘后复盘资金异动与板块联动。"
             .into(),
         prompt_guidelines: Some(vec!["复盘全天异动时间线".into()]),
         parameters: Some(empty_schema()),
@@ -860,14 +1111,207 @@ fn lhb_active_yyb_tool() -> ToolDefinition {
     }
 }
 
+fn search_stocks_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "search_stocks".into(),
+        label: Some("搜索证券".into()),
+        description:
+            "按名称或代码搜索沪深京、指数、基金、债券等证券，返回 code、name、symbol、kind。\
+            用法：调用其他行情工具前，先用它把名称或模糊代码解析成规范 Yahoo symbol。"
+                .into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "keyword": { "type": "string", "description": "名称或代码，如 贵州茅台、600519、上证指数" }
+            },
+            "required": ["keyword"]
+        })),
+        ..Default::default()
+    }
+}
+
+fn order_book_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_order_book".into(),
+        label: Some("五档盘口".into()),
+        description: "获取单只沪深 A 股的买卖五档盘口、最新价、涨跌幅、成交量与成交额。\
+            用法：观察短线承接、封单和抛压时使用。"
+            .into(),
+        parameters: Some(str_schema(&[("symbol", "股票代码，如 600519.SS")])),
+        ..Default::default()
+    }
+}
+
+fn stock_rankings_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_stock_rankings".into(),
+        label: Some("全市场排行".into()),
+        description:
+            "获取全市场个股涨幅/跌幅排行（新浪主源，东财自动回退），支持主板/创业板/科创板过滤、\n            排除 ST 和分页。用法：快速扫描当日领涨领跌、筛选候选股。"
+                .into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "order": { "type": "string", "description": "gainers(涨幅榜) / losers(跌幅榜)", "default": "gainers" },
+                "market": { "type": "string", "description": "all/main/chinext/star", "default": "all" },
+                "exclude_st": { "type": "boolean", "description": "是否排除 ST 股票", "default": false },
+                "offset": { "type": "integer", "description": "分页偏移，默认 0", "default": 0 },
+                "limit": { "type": "integer", "description": "返回条数，1~100，默认 20", "default": 20 }
+            },
+            "required": []
+        })),
+        ..Default::default()
+    }
+}
+
+fn broken_board_pool_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_broken_board_pool".into(),
+        label: Some("炸板股池".into()),
+        description:
+            "获取最近交易日曾触及涨停但当前未封住的炸板股池，包含首次封板时间、炸板次数、振幅、涨速、行业等。"
+                .into(),
+        parameters: Some(empty_schema()),
+        ..Default::default()
+    }
+}
+
+fn stock_fund_flow_ranking_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_stock_fund_flow_ranking".into(),
+        label: Some("个股资金流排行".into()),
+        description:
+            "获取全市场个股主力资金流排行（新浪主源，东财自动回退），返回主力净流入、净占比、超大单等信息。"
+                .into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "order": { "type": "string", "description": "inflow(净流入) / outflow(净流出)", "default": "inflow" },
+                "limit": { "type": "integer", "description": "返回条数，1~100，默认 20", "default": 20 }
+            },
+            "required": []
+        })),
+        ..Default::default()
+    }
+}
+
+fn stock_fund_flow_history_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_stock_fund_flow_history".into(),
+        label: Some("个股资金流历史".into()),
+        description:
+            "获取个股最近若干交易日的主力/超大单/大单/中单/小单资金流历史，默认最近 20 个交易日。"
+                .into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "symbol": { "type": "string", "description": "股票代码，如 600519.SS" },
+                "days": { "type": "integer", "description": "返回最近交易日数，1~20，默认 20", "default": 20 }
+            },
+            "required": ["symbol"]
+        })),
+        ..Default::default()
+    }
+}
+
+fn board_fund_flow_ranking_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_board_fund_flow_ranking".into(),
+        label: Some("板块资金流排行".into()),
+        description:
+            "获取行业或概念板块主力资金流排行，包含涨跌幅、主力净额、主力净占比、涨跌家数和领涨股。"
+                .into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "description": "industry(行业) / concept(概念)", "default": "industry" },
+                "order": { "type": "string", "description": "inflow(净流入) / outflow(净流出)", "default": "inflow" },
+                "limit": { "type": "integer", "description": "返回条数，1~50，默认 20", "default": 20 }
+            },
+            "required": []
+        })),
+        ..Default::default()
+    }
+}
+
+fn announcements_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_announcements".into(),
+        label: Some("巨潮公告".into()),
+        description:
+            "检索巨潮资讯公告，返回标题、代码、公告时间、分类、详情链接和 PDF 链接。\n            可传 symbol、keyword、日期范围和市场；不传 symbol/keyword 时做全市场检索。"
+                .into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "symbol": { "type": "string", "description": "股票代码或 Yahoo symbol，如 600519.SS；留空可全市场检索" },
+                "keyword": { "type": "string", "description": "公告标题关键词" },
+                "market": { "type": "string", "description": "szse/hke/third/fund/bond/regulator/pre_disclosure", "default": "szse" },
+                "start_date": { "type": "string", "description": "起始日期 YYYYMMDD 或 YYYY-MM-DD" },
+                "end_date": { "type": "string", "description": "结束日期 YYYYMMDD 或 YYYY-MM-DD" },
+                "page_size": { "type": "integer", "description": "每页条数 1~100，默认 30", "default": 30 },
+                "max_pages": { "type": "integer", "description": "最多页数 1~20，默认 2", "default": 2 }
+            },
+            "required": []
+        })),
+        ..Default::default()
+    }
+}
+
+fn index_quotes_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_index_quotes".into(),
+        label: Some("指数行情".into()),
+        description: "获取上证指数、深证成指、创业板指三个主要指数的实时行情快照。".into(),
+        parameters: Some(empty_schema()),
+        ..Default::default()
+    }
+}
+
+fn lhb_stock_seat_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_lhb_stock_seat".into(),
+        label: Some("龙虎榜席位".into()),
+        description: "获取指定股票在指定交易日的龙虎榜买入或卖出前五席位明细。日期格式 YYYYMMDD。"
+            .into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "symbol": { "type": "string", "description": "股票代码，如 000788 或 000788.SZ" },
+                "date": { "type": "string", "description": "交易日 YYYYMMDD，如 20260615" },
+                "side": { "type": "string", "description": "buy(买入) / sell(卖出)，默认 buy", "default": "buy" }
+            },
+            "required": ["symbol", "date"]
+        })),
+        ..Default::default()
+    }
+}
+
+fn lhb_stock_statistic_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "get_lhb_stock_statistic".into(),
+        label: Some("龙虎榜个股统计".into()),
+        description:
+            "获取近一月/三月/六月/一年龙虎榜个股上榜统计，包含上榜次数、涨跌幅、净买入等。".into(),
+        parameters: Some(json!({
+            "type": "object",
+            "properties": {
+                "cycle": { "type": "string", "description": "one_month/three_months/six_months/one_year", "default": "one_month" }
+            },
+            "required": []
+        })),
+        ..Default::default()
+    }
+}
+
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 /// Run an async API call, converting success into a JSON string and errors
 /// into a display string (so the tool result carries the error text).
 async fn call<F, Fut, T, E>(f: F) -> Result<serde_json::Value, String>
 where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<T, E>>,
+    F: FnOnce() -> Fut + Send,
+    Fut: std::future::Future<Output = Result<T, E>> + Send,
     T: serde::Serialize,
     E: std::fmt::Display,
 {
@@ -915,6 +1359,85 @@ fn parse_usize_arg(
         return Err(format!("{name} 必须在 1..={max}"));
     }
     Ok(parsed)
+}
+
+fn parse_nonnegative_arg(
+    params: &Value,
+    name: &str,
+    default: usize,
+    max: usize,
+) -> Result<usize, String> {
+    let Some(value) = params.get(name) else {
+        return Ok(default);
+    };
+    let parsed = value
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .or_else(|| value.as_str()?.trim().parse::<usize>().ok())
+        .ok_or_else(|| format!("{name} 必须是非负整数"))?;
+    if parsed > max {
+        return Err(format!("{name} 必须在 0..={max}"));
+    }
+    Ok(parsed)
+}
+
+fn parse_bool_arg(params: &Value, name: &str, default: bool) -> bool {
+    match params.get(name) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) => match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "是" => true,
+            "false" | "0" | "no" | "否" => false,
+            _ => default,
+        },
+        _ => default,
+    }
+}
+
+fn parse_optional<T>(params: &Value, name: &str, default: T) -> Result<T, String>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    let raw = str_arg(params, name);
+    if raw.trim().is_empty() {
+        Ok(default)
+    } else {
+        raw.trim().parse::<T>().map_err(|error| error.to_string())
+    }
+}
+
+fn parse_board_kind(params: &Value) -> Result<BoardKind, String> {
+    match str_arg(params, "kind").trim().to_ascii_lowercase().as_str() {
+        "" | "industry" | "hy" | "行业" => Ok(BoardKind::Industry),
+        "concept" | "gn" | "概念" => Ok(BoardKind::Concept),
+        other => Err(format!(
+            "不支持的板块类型: {other}（可选 industry/concept）"
+        )),
+    }
+}
+
+fn parse_seat_flag(params: &Value) -> Result<SeatFlag, String> {
+    match str_arg(params, "side").trim().to_ascii_lowercase().as_str() {
+        "" | "buy" | "买入" => Ok(SeatFlag::Buy),
+        "sell" | "卖出" => Ok(SeatFlag::Sell),
+        other => Err(format!("不支持的席位方向: {other}（可选 buy/sell）")),
+    }
+}
+
+fn parse_stats_cycle(params: &Value) -> Result<StatsCycle, String> {
+    match str_arg(params, "cycle")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "one_month" | "1m" | "month" | "近一月" => Ok(StatsCycle::OneMonth),
+        "three_months" | "3m" | "近三月" => Ok(StatsCycle::ThreeMonths),
+        "six_months" | "6m" | "近六月" => Ok(StatsCycle::SixMonths),
+        "one_year" | "1y" | "year" | "近一年" => Ok(StatsCycle::OneYear),
+        other => Err(format!(
+            "不支持的统计周期: {other}（可选 one_month/three_months/six_months/one_year）"
+        )),
+    }
 }
 
 fn parse_codes_arg(params: &Value, name: &str) -> Result<Vec<String>, String> {
@@ -1017,10 +1540,45 @@ mod tests {
     }
 
     #[test]
+    fn parses_new_tool_options() {
+        assert_eq!(
+            parse_nonnegative_arg(&json!({"offset": 0}), "offset", 0, 100),
+            Ok(0)
+        );
+        assert_eq!(
+            parse_nonnegative_arg(&json!({"offset": 5}), "offset", 0, 100),
+            Ok(5)
+        );
+        assert!(parse_nonnegative_arg(&json!({"offset": 101}), "offset", 0, 100).is_err());
+        assert!(parse_bool_arg(
+            &json!({"exclude_st": true}),
+            "exclude_st",
+            false
+        ));
+        assert!(parse_bool_arg(
+            &json!({"exclude_st": "是"}),
+            "exclude_st",
+            false
+        ));
+        assert!(matches!(
+            parse_board_kind(&json!({"kind": "concept"})),
+            Ok(BoardKind::Concept)
+        ));
+        assert!(matches!(
+            parse_seat_flag(&json!({"side": "sell"})),
+            Ok(SeatFlag::Sell)
+        ));
+        assert!(matches!(
+            parse_stats_cycle(&json!({"cycle": "six_months"})),
+            Ok(StatsCycle::SixMonths)
+        ));
+    }
+
+    #[test]
     fn market_tools_include_rank_detail_and_capital_flow() {
         let tools = MarketDataExtension::market_definitions();
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 40);
         for expected in [
             "get_plate_rankings",
             "get_plate_detail",
@@ -1030,9 +1588,101 @@ mod tests {
             "get_stock_data",
             "get_stock_labels",
             "get_security_type",
+            "search_stocks",
+            "get_order_book",
+            "get_stock_rankings",
+            "get_broken_board_pool",
+            "get_stock_fund_flow_ranking",
+            "get_stock_fund_flow_history",
+            "get_board_fund_flow_ranking",
+            "get_announcements",
+            "get_index_quotes",
+            "get_lhb_stock_seat",
+            "get_lhb_stock_statistic",
         ] {
             assert!(names.contains(&expected), "missing tool: {expected}");
         }
         assert!(!names.contains(&"get_community"));
+    }
+
+    #[tokio::test]
+    #[ignore = "integration test, requires network"]
+    async fn live_fixed_and_added_tool_handlers() {
+        let extension = MarketDataExtension::new();
+        let mut cases = vec![
+            ("get_market_overview", json!({})),
+            ("get_market_indicators", json!({})),
+            ("get_market_pcp_distribution", json!({})),
+            ("get_plate_abnormal", json!({"count": 5})),
+            ("get_all_day_events", json!({})),
+            ("get_stock_data", json!({"codes": "600519.SS,000001.SZ"})),
+            ("get_stock_labels", json!({"codes": "600519.SS"})),
+            ("get_telegraph_allday", json!({})),
+            (
+                "get_reports",
+                json!({"category": "stock", "page": 2, "size": 3}),
+            ),
+            ("get_stock_reports", json!({"page": 2, "size": 3})),
+            ("search_stocks", json!({"keyword": "贵州茅台"})),
+            ("get_order_book", json!({"symbol": "600519.SS"})),
+            (
+                "get_stock_rankings",
+                json!({"order": "gainers", "limit": 5}),
+            ),
+            ("get_broken_board_pool", json!({})),
+            ("get_stock_fund_flow_ranking", json!({"limit": 5})),
+            (
+                "get_stock_fund_flow_history",
+                json!({"symbol": "600519.SS", "days": 5}),
+            ),
+            ("get_board_fund_flow_ranking", json!({"limit": 5})),
+            (
+                "get_announcements",
+                json!({"symbol": "600519.SS", "page_size": 3, "max_pages": 1}),
+            ),
+            ("get_index_quotes", json!({})),
+            ("get_lhb_stock_statistic", json!({"cycle": "one_month"})),
+        ];
+
+        if let Some(board) = LhbClient::new()
+            .stock_boards("600519.SS")
+            .await
+            .ok()
+            .and_then(|boards| boards.into_iter().next())
+        {
+            cases.push(("get_plate_detail", json!({"code": board.code})));
+        }
+
+        let dates = openatrading_api::utils::last_n_trading_days(10);
+        let start = dates.last().cloned().unwrap_or_default();
+        let end = dates.first().cloned().unwrap_or_default();
+        if let Ok(details) = LhbClient::new().lhb_detail(&start, &end).await {
+            if let Some(first) = details.first() {
+                let date: String = first
+                    .trade_date
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .take(8)
+                    .collect();
+                cases.push((
+                    "get_lhb_stock_seat",
+                    json!({"symbol": first.code, "date": date, "side": "buy"}),
+                ));
+            }
+        }
+
+        let mut failures = Vec::new();
+        for (name, params) in cases {
+            match extension.dispatch(name, params).await {
+                Some(output) if !output.is_error => {}
+                Some(output) => failures.push(format!("{name}: {:?}", output.content)),
+                None => failures.push(format!("{name}: not dispatched")),
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "tool failures:\n{}",
+            failures.join("\n")
+        );
     }
 }

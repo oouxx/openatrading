@@ -8,7 +8,8 @@ use anyhow::Result;
 use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use crate::eastmoney::{
-    EastmoneyClient, LimitDownStock, LimitUpStock, StrongStock, YesterdayLimitUpStock,
+    BrokenBoardStock, EastmoneyClient, LimitDownStock, LimitUpStock, StrongStock,
+    YesterdayLimitUpStock,
 };
 use crate::ths::ThsClient;
 use crate::utils::{last_n_trading_days, to_yahoo_symbol};
@@ -68,6 +69,19 @@ impl StockPoolClient {
                 continue;
             }
             return Ok(rows.iter().map(|row| map_limit_down(&date, row)).collect());
+        }
+        Ok(Vec::new())
+    }
+
+    /// 最新交易日的炸板股池（曾涨停但当前未封住）。
+    ///
+    /// # Errors
+    /// 东财接口请求失败或响应无法解析时返回错误。
+    pub async fn fetch_broken_board_pool(&self) -> Result<Vec<BrokenBoardStock>> {
+        for date in last_n_trading_days(POOL_DATE_LOOKBACK) {
+            if !self.eastmoney.limit_up_pool(&date).await?.is_empty() {
+                return self.eastmoney.broken_board_pool(&date).await;
+            }
         }
         Ok(Vec::new())
     }
@@ -367,7 +381,7 @@ fn pool_symbol(code: &str) -> String {
     to_yahoo_symbol(code).unwrap_or_else(|_| code.to_string())
 }
 
-fn seal_time_ts(date: &str, time: Option<&str>) -> i64 {
+pub(crate) fn seal_time_ts(date: &str, time: Option<&str>) -> i64 {
     let Some(time) = time else {
         return 0;
     };

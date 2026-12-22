@@ -198,7 +198,7 @@ async fn run_collection(ctx: &AppContext) -> Result<()> {
     let mut sources = Vec::new();
     let mut snapshot_count = 0u32;
 
-    match ctx.api.xuangubao.fetch_market_overview().await {
+    match ctx.api.market_overview.fetch_market_overview().await {
         Ok(overview) => {
             let json = serde_json::json!({
                 "rise_count": overview.rise_count,

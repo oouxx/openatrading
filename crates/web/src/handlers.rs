@@ -189,15 +189,15 @@ fn humanize_upstream_error(error: &str) -> String {
 
 /// GET /api/overview — market overview + risk level + decision summary
 pub async fn get_overview_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_tauri(
         &state.cache,
         "overview",
         CachePolicy::overview(),
         || async {
-            let client = XuanguBaoClient::new();
-            let overview = client
+            let overview = state
+                .ctx
+                .api
+                .market_overview
                 .fetch_market_overview()
                 .await
                 .map_err(|e| format!("overview error: {e}"))?;
@@ -515,25 +515,20 @@ pub async fn get_sentiment_history_data(
 /// GET /api/plate-abnormal
 pub async fn get_plate_abnormal_data(
     state: &Arc<AppState>,
-    date: Option<String>,
+    count: i32,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
-    let date = date.unwrap_or_else(|| {
-        openatrading_core::api::utils::last_n_trading_days(1)
-            .first()
-            .cloned()
-            .unwrap_or_default()
-    });
+    let count = if count <= 0 { 30 } else { count.min(500) };
 
     get_or_fetch_json_tauri(
         &state.cache,
-        &format!("plate_abnormal_{date}"),
+        &format!("plate_abnormal_{count}"),
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
-            let data = client
-                .fetch_plate_abnormal_str(&date)
+            let data = state
+                .ctx
+                .api
+                .market_events
+                .fetch_plate_abnormal(count as usize)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(data)

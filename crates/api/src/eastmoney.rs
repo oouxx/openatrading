@@ -1168,18 +1168,6 @@ pub enum ReportCategory {
     Stock,
 }
 
-impl ReportCategory {
-    fn path_segment(self) -> &'static str {
-        match self {
-            Self::StrategyReport => "strategyreport",
-            Self::MacroResearch => "macresearch",
-            Self::BrokerReport => "brokerreport",
-            Self::Industry => "industry",
-            Self::Stock => "stock",
-        }
-    }
-}
-
 /// 研报列表条目（非个股研报）
 ///
 /// 东方财富列表接口返回 camelCase 字段（`orgName`/`publishDate`/`encodeUrl` 等），
@@ -1187,6 +1175,7 @@ impl ReportCategory {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportItem {
+    #[serde(default)]
     pub id: i64,
     pub title: String,
     pub author: Vec<String>,
@@ -1243,27 +1232,64 @@ impl EastmoneyClient {
     pub async fn reports(
         &self,
         category: ReportCategory,
-        _page: u32,
-        _size: u32,
+        page: u32,
+        size: u32,
     ) -> Result<Vec<serde_json::Value>, LhbError> {
-        let url = format!(
-            "https://data.eastmoney.com/report/{}",
-            category.path_segment()
-        );
-        let resp = self.client.get(&url).send().await?;
-        let html = resp.text().await?;
+        let page = page.max(1);
+        let size = size.clamp(1, 100);
+        let (url, qtype, is_list) = match category {
+            ReportCategory::Stock => (REPORT_LIST_URL, "0", true),
+            ReportCategory::Industry => (REPORT_LIST_URL, "1", true),
+            ReportCategory::StrategyReport => (REPORT_JG_URL, "2", false),
+            ReportCategory::MacroResearch => (REPORT_JG_URL, "3", false),
+            ReportCategory::BrokerReport => (REPORT_JG_URL, "4", false),
+        };
 
-        let data = extract_initdata(&html).ok_or(LhbError::EmptyResult)?;
-        Ok(data)
+        let page_text = page.to_string();
+        let size_text = size.to_string();
+        let mut params: AHashMap<&str, String> = [
+            ("pageSize", size_text),
+            ("pageNo", page_text.clone()),
+            ("fields", String::new()),
+            ("beginTime", String::new()),
+            ("endTime", String::new()),
+            ("qType", qtype.to_string()),
+        ]
+        .into();
+        if is_list {
+            params.extend([
+                ("industryCode", "*".to_string()),
+                ("industry", "*".to_string()),
+                ("rating", "*".to_string()),
+                ("ratingChange", "*".to_string()),
+                ("orgCode", String::new()),
+                ("code", String::new()),
+                ("rcode", String::new()),
+                ("p", page_text.clone()),
+                ("pageNum", page_text.clone()),
+                ("pageNumber", page_text),
+            ]);
+        }
+
+        let response: serde_json::Value = self
+            .client
+            .get(url)
+            .query(&params.iter().collect::<Vec<_>>())
+            .header("Referer", "https://data.eastmoney.com/report/")
+            .send()
+            .await?
+            .json()
+            .await?;
+        Ok(response["data"].as_array().cloned().unwrap_or_default())
     }
 
     /// 获取个股研报列表（含盈利预测）。
     pub async fn stock_reports(
         &self,
-        _page: u32,
-        _size: u32,
+        page: u32,
+        size: u32,
     ) -> Result<Vec<StockReportItem>, LhbError> {
-        let items = self.reports(ReportCategory::Stock, _page, _size).await?;
+        let items = self.reports(ReportCategory::Stock, page, size).await?;
         let reports: Vec<StockReportItem> = items
             .into_iter()
             .filter_map(|v| serde_json::from_value(v).ok())
@@ -1325,14 +1351,6 @@ impl EastmoneyClient {
             publish_date: extract_publish_date(&html),
         })
     }
-}
-
-/// 从东方财富页面 HTML 中提取 initdata JSON。
-fn extract_initdata(html: &str) -> Option<Vec<serde_json::Value>> {
-    let re = regex::Regex::new(r"initdata\s*=\s*(\{.*?\});").ok()?;
-    let cap = re.captures(html)?;
-    let parsed: serde_json::Value = serde_json::from_str(&cap[1]).ok()?;
-    parsed.get("data")?.as_array().cloned()
 }
 
 /// 从研报详情页 HTML 中提取 PDF 链接。
@@ -1450,6 +1468,11 @@ const ZB_POOL_URL: &str = "https://push2ex.eastmoney.com/getTopicZBPool";
 const DT_POOL_URL: &str = "https://push2ex.eastmoney.com/getTopicDTPool";
 const YESTERDAY_ZT_POOL_URL: &str = "https://push2ex.eastmoney.com/getYesterdayZTPool";
 const QS_POOL_URL: &str = "https://push2ex.eastmoney.com/getTopicQSPool";
+const STOCK_CHANGE_URL: &str = "https://push2ex.eastmoney.com/getAllStockChanges";
+const BOARD_CHANGE_URL: &str = "https://push2ex.eastmoney.com/getAllBKChanges";
+const QUOTE_SNAPSHOT_URL: &str = "https://push2.eastmoney.com/api/qt/ulist.np/get";
+const REPORT_LIST_URL: &str = "https://reportapi.eastmoney.com/report/list";
+const REPORT_JG_URL: &str = "https://reportapi.eastmoney.com/report/jg";
 const TREND_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/trends2/get";
 const KLINE_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
 const FUND_FLOW_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get";
@@ -1475,6 +1498,93 @@ const STOCK_BOARD_FIELDS: &str = "f3,f12,f13,f14,f104,f105,f106,f128,f136,f140,f
 const BOARD_RANKING_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f184";
 const BOARD_RANKING_SAFE_FIELDS: &str = "f3,f12,f14,f104,f105,f106";
 const BOARD_CONSTITUENT_FIELDS: &str = "f2,f3,f4,f8,f9,f10,f12,f13,f14,f20,f21";
+const QUOTE_SNAPSHOT_FIELDS: &str = "f2,f3,f5,f6,f8,f9,f10,f12,f13,f14,f20,f21,f23,f26";
+const QUOTE_SNAPSHOT_CHUNK_SIZE: usize = 80;
+
+/// 东财盘口异动类型：`(代码, 名称, 方向)`，方向 1=偏多，-1=偏空。
+pub static STOCK_CHANGE_TYPES: [(&str, &str, i32); 22] = [
+    ("8201", "火箭发射", 1),
+    ("8202", "快速反弹", 1),
+    ("8193", "大笔买入", 1),
+    ("4", "封涨停板", 1),
+    ("32", "打开跌停板", 1),
+    ("64", "有大买盘", 1),
+    ("8207", "竞价上涨", 1),
+    ("8209", "高开5日线", 1),
+    ("8211", "向上缺口", 1),
+    ("8213", "60日新高", 1),
+    ("8215", "60日大幅上涨", 1),
+    ("8204", "加速下跌", -1),
+    ("8203", "高台跳水", -1),
+    ("8194", "大笔卖出", -1),
+    ("8", "封跌停板", -1),
+    ("16", "打开涨停板", -1),
+    ("128", "有大卖盘", -1),
+    ("8208", "竞价下跌", -1),
+    ("8210", "低开5日线", -1),
+    ("8212", "向下缺口", -1),
+    ("8214", "60日新低", -1),
+    ("8216", "60日大幅下跌", -1),
+];
+
+/// 个股实时快照（东财 `ulist.np/get` 字段）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockQuote {
+    pub symbol: String,
+    pub code: String,
+    pub name: String,
+    pub price: Option<f64>,
+    /// 单位：百分比（例如 10.05）。
+    pub change_percent: Option<f64>,
+    pub volume: Option<f64>,
+    pub amount: Option<f64>,
+    /// 单位：百分比。
+    pub turnover_rate: Option<f64>,
+    pub pe: Option<f64>,
+    pub volume_ratio: Option<f64>,
+    pub total_market_cap: Option<f64>,
+    pub float_market_cap: Option<f64>,
+    pub pb: Option<f64>,
+    /// 上市日期，格式 `YYYYMMDD`。
+    pub listing_date: Option<String>,
+}
+
+/// 个股盘口异动事件。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockChangeEvent {
+    /// 发生时间，格式 `HH:MM:SS`。
+    pub time: String,
+    pub code: String,
+    pub symbol: String,
+    pub name: String,
+    pub event_type_code: i32,
+    pub event_type: String,
+    pub direction: i32,
+    /// 原始附加信息，字段随异动类型变化。
+    pub info: String,
+}
+
+/// 板块异动聚合条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardChangeSummary {
+    pub code: String,
+    pub name: String,
+    /// 单位：百分比。
+    pub change_percent: Option<f64>,
+    pub main_net_inflow: Option<f64>,
+    pub total_changes: u32,
+    pub top_stock_code: Option<String>,
+    pub top_stock_name: Option<String>,
+    pub top_direction: Option<String>,
+    pub event_types: Vec<BoardEventTypeCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardEventTypeCount {
+    pub event_type_code: i32,
+    pub event_type: String,
+    pub count: u32,
+}
 
 // ─── Domain types ────────────────────────────────────────────────────────────
 
@@ -2396,6 +2506,118 @@ impl EastmoneyClient {
         Ok(pool.iter().filter_map(parse_strong_stock_row).collect())
     }
 
+    /// 批量个股实时快照（东财 `ulist.np/get`）。
+    ///
+    /// # Errors
+    /// 代码无法识别、请求失败或响应结构不符合约定时返回错误。
+    pub async fn quote_snapshots(&self, symbols: &[String]) -> Result<Vec<StockQuote>> {
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut quotes = Vec::with_capacity(symbols.len());
+        for chunk in symbols.chunks(QUOTE_SNAPSHOT_CHUNK_SIZE) {
+            let mut secids = Vec::with_capacity(chunk.len());
+            for symbol in chunk {
+                secids.push(stock_secid(symbol)?);
+            }
+            let secids = secids.join(",");
+            let response: Value = self
+                .client
+                .get(QUOTE_SNAPSHOT_URL)
+                .query(&[
+                    ("ut", UT),
+                    ("fltt", "2"),
+                    ("invt", "2"),
+                    ("fields", QUOTE_SNAPSHOT_FIELDS),
+                    ("secids", secids.as_str()),
+                ])
+                .header("Referer", "https://quote.eastmoney.com/")
+                .timeout(POOL_REQUEST_TIMEOUT)
+                .send()
+                .await
+                .context("个股快照请求失败")?
+                .json()
+                .await
+                .context("个股快照响应不是合法 JSON")?;
+
+            let rc = response["rc"].as_i64().unwrap_or_default();
+            if rc != 0 {
+                bail!("个股快照响应异常: rc={rc}");
+            }
+            let rows = collect_diff_rows(&response["data"]);
+            quotes.extend(rows.iter().filter_map(parse_stock_quote_row));
+        }
+        Ok(quotes)
+    }
+
+    /// 个股盘口异动（东财 `getAllStockChanges`）。
+    ///
+    /// `event_type_code` 必须来自 [`STOCK_CHANGE_TYPES`]。
+    ///
+    /// # Errors
+    /// 异动类型非法、请求失败或响应结构不符合约定时返回错误。
+    pub async fn stock_changes(&self, event_type_code: &str) -> Result<Vec<StockChangeEvent>> {
+        let (event_type, direction) = stock_change_type(event_type_code)
+            .with_context(|| format!("不支持的盘口异动类型: {event_type_code}"))?;
+        let response: Value = self
+            .client
+            .get(STOCK_CHANGE_URL)
+            .query(&[
+                ("type", event_type_code),
+                ("pageindex", "0"),
+                ("pagesize", "5000"),
+                ("ut", UT),
+                ("dpt", "wzchanges"),
+            ])
+            .header("Referer", "https://quote.eastmoney.com/")
+            .timeout(POOL_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .context("个股盘口异动请求失败")?
+            .json()
+            .await
+            .context("个股盘口异动响应不是合法 JSON")?;
+
+        let Some(rows) = response["data"]["allstock"].as_array() else {
+            return Ok(Vec::new());
+        };
+        let query_code = event_type_code.parse::<i32>().unwrap_or_default();
+        Ok(rows
+            .iter()
+            .filter_map(|row| parse_stock_change_row(row, query_code, event_type, direction))
+            .collect())
+    }
+
+    /// 当日板块异动聚合（东财 `getAllBKChanges`）。
+    ///
+    /// # Errors
+    /// 请求失败或响应结构不符合约定时返回错误。
+    pub async fn board_changes(&self) -> Result<Vec<BoardChangeSummary>> {
+        let response: Value = self
+            .client
+            .get(BOARD_CHANGE_URL)
+            .query(&[
+                ("ut", UT),
+                ("dpt", "wzchanges"),
+                ("pageindex", "0"),
+                ("pagesize", "5000"),
+            ])
+            .header("Referer", "https://quote.eastmoney.com/")
+            .timeout(POOL_REQUEST_TIMEOUT)
+            .send()
+            .await
+            .context("板块异动请求失败")?
+            .json()
+            .await
+            .context("板块异动响应不是合法 JSON")?;
+
+        let Some(rows) = response["data"]["allbk"].as_array() else {
+            return Ok(Vec::new());
+        };
+        Ok(rows.iter().filter_map(parse_board_change_row).collect())
+    }
+
     /// 个股分钟 K 线。
     ///
     /// 1 分钟周期返回均价；5/15/30/60 分钟周期返回涨跌幅、振幅、换手率等字段。
@@ -3153,6 +3375,126 @@ fn parse_strong_stock_row(row: &Value) -> Option<StrongStock> {
     })
 }
 
+/// 按异动类型编码查名称与方向。
+#[must_use]
+pub fn stock_change_type(code: &str) -> Option<(&'static str, i32)> {
+    STOCK_CHANGE_TYPES
+        .iter()
+        .find(|(type_code, _, _)| *type_code == code)
+        .map(|(_, name, direction)| (*name, *direction))
+}
+
+/// 按异动类型数字编码查名称与方向。
+#[must_use]
+pub fn stock_change_type_by_code(code: i32) -> Option<(&'static str, i32)> {
+    STOCK_CHANGE_TYPES
+        .iter()
+        .find(|(type_code, _, _)| type_code.parse::<i32>().ok() == Some(code))
+        .map(|(_, name, direction)| (*name, *direction))
+}
+
+fn parse_stock_quote_row(row: &Value) -> Option<StockQuote> {
+    let code = row["f12"].as_str()?.trim().to_string();
+    let name = row["f14"].as_str()?.trim().to_string();
+    if code.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(StockQuote {
+        symbol: market_symbol_from_row(row)?,
+        code,
+        name,
+        price: json_f64(row, "f2"),
+        change_percent: json_f64(row, "f3"),
+        volume: json_f64(row, "f5"),
+        amount: json_f64(row, "f6"),
+        turnover_rate: json_f64(row, "f8"),
+        pe: json_f64(row, "f9"),
+        volume_ratio: json_f64(row, "f10"),
+        total_market_cap: json_f64(row, "f20"),
+        float_market_cap: json_f64(row, "f21"),
+        pb: json_f64(row, "f23"),
+        listing_date: json_u64(row, "f26")
+            .filter(|value| *value >= 19_000_101)
+            .map(|value| value.to_string()),
+    })
+}
+
+fn parse_stock_change_row(
+    row: &Value,
+    query_code: i32,
+    query_name: &str,
+    query_direction: i32,
+) -> Option<StockChangeEvent> {
+    let code = row["c"].as_str()?.trim().to_string();
+    let name = row["n"].as_str()?.trim().to_string();
+    if code.is_empty() || name.is_empty() {
+        return None;
+    }
+    let event_type_code = row["t"]
+        .as_i64()
+        .and_then(|value| i32::try_from(value).ok())
+        .unwrap_or(query_code);
+    let (event_type, direction) =
+        stock_change_type_by_code(event_type_code).unwrap_or((query_name, query_direction));
+    Some(StockChangeEvent {
+        time: format_seal_time(json_u64(row, "tm")).unwrap_or_default(),
+        symbol: to_yahoo_symbol(&code).unwrap_or_else(|_| code.clone()),
+        code,
+        name,
+        event_type_code,
+        event_type: event_type.to_string(),
+        direction,
+        info: row["i"].as_str().unwrap_or_default().trim().to_string(),
+    })
+}
+
+fn parse_board_change_row(row: &Value) -> Option<BoardChangeSummary> {
+    let code = row["c"].as_str()?.trim().to_string();
+    let name = row["n"].as_str()?.trim().to_string();
+    if code.is_empty() || name.is_empty() {
+        return None;
+    }
+    let top_direction = match row["ms"]["m"].as_i64() {
+        Some(0) => Some("大笔买入".to_string()),
+        Some(1) => Some("大笔卖出".to_string()),
+        _ => None,
+    };
+    let event_types = row["ydl"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let event_type_code = item["t"]
+                        .as_i64()
+                        .and_then(|value| i32::try_from(value).ok())?;
+                    let count = json_u32(item, "ct").unwrap_or_default();
+                    let event_type = stock_change_type_by_code(event_type_code)
+                        .map(|(name, _)| name.to_string())
+                        .unwrap_or_else(|| event_type_code.to_string());
+                    Some(BoardEventTypeCount {
+                        event_type_code,
+                        event_type,
+                        count,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Some(BoardChangeSummary {
+        code,
+        name,
+        change_percent: json_f64(row, "u"),
+        main_net_inflow: json_f64(row, "zjl"),
+        total_changes: json_u32(row, "ct").unwrap_or_default(),
+        top_stock_code: row["ms"]["c"].as_str().map(str::to_string),
+        top_stock_name: row["ms"]["n"].as_str().map(str::to_string),
+        top_direction,
+        event_types,
+    })
+}
+
 fn parse_limit_up_stats(value: &Value) -> Option<LimitUpStats> {
     Some(LimitUpStats {
         days: u32::try_from(value["days"].as_u64()?).ok()?,
@@ -3574,6 +3916,68 @@ mod market_tests {
     }
 
     #[test]
+    fn parses_quote_snapshot_and_change_rows() {
+        let quote = parse_stock_quote_row(&serde_json::json!({
+            "f2": 1517.24,
+            "f3": 1.09,
+            "f5": 16446,
+            "f6": 2479974906.0,
+            "f8": 0.13,
+            "f9": 22.07,
+            "f10": 1.08,
+            "f12": "600519",
+            "f13": 1,
+            "f14": "贵州茅台",
+            "f20": 1896673808301_u64,
+            "f21": 1896673808301_u64,
+            "f23": 7.93,
+            "f26": 20010827
+        }))
+        .unwrap_or_else(|| panic!("quote row should parse"));
+        assert_eq!(quote.symbol, "600519.SS");
+        assert_eq!(quote.listing_date.as_deref(), Some("20010827"));
+        assert_eq!(quote.pb, Some(7.93));
+
+        let stock_change = parse_stock_change_row(
+            &serde_json::json!({
+                "tm": 104427,
+                "c": "603069",
+                "m": 1,
+                "n": "海汽集团",
+                "t": 4,
+                "i": "13.37,2317600"
+            }),
+            4,
+            "封涨停板",
+            1,
+        )
+        .unwrap_or_else(|| panic!("stock change row should parse"));
+        assert_eq!(stock_change.symbol, "603069.SS");
+        assert_eq!(stock_change.time, "10:44:27");
+        assert_eq!(stock_change.event_type, "封涨停板");
+        assert_eq!(stock_change.direction, 1);
+
+        let board_change = parse_board_change_row(&serde_json::json!({
+            "c": "BK0596",
+            "m": 90,
+            "n": "融资融券",
+            "u": "-0.65",
+            "zjl": -2307779.6864,
+            "ct": 4772,
+            "ms": { "c": "688827", "m": 1, "n": "钶锐锶", "t": 8193 },
+            "ydl": [
+                { "t": 8201, "ct": 682 },
+                { "t": 8193, "ct": 120 }
+            ]
+        }))
+        .unwrap_or_else(|| panic!("board change row should parse"));
+        assert_eq!(board_change.name, "融资融券");
+        assert_eq!(board_change.top_direction.as_deref(), Some("大笔卖出"));
+        assert_eq!(board_change.event_types.len(), 2);
+        assert_eq!(board_change.event_types[0].event_type, "火箭发射");
+    }
+
+    #[test]
     fn parses_one_minute_line() {
         let candle = parse_one_minute_line(
             "2026-10-21 09:31,1330.88,1323.36,1331.98,1323.33,721,95668150.00,1328.633",
@@ -3984,5 +4388,47 @@ mod market_tests {
             .await
             .unwrap_or_else(|error| panic!("industry board request failed: {error}"));
         assert!(!industry_rows.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "integration test, requires network"]
+    async fn integration_reports_pagination_and_categories() {
+        let client = EastmoneyClient::new();
+        let stock_page_1 = client
+            .reports(ReportCategory::Stock, 1, 5)
+            .await
+            .unwrap_or_else(|error| panic!("stock reports page 1 failed: {error}"));
+        let stock_page_2 = client
+            .reports(ReportCategory::Stock, 2, 5)
+            .await
+            .unwrap_or_else(|error| panic!("stock reports page 2 failed: {error}"));
+        assert_eq!(stock_page_1.len(), 5);
+        assert_eq!(stock_page_2.len(), 5);
+        assert_ne!(stock_page_1[0]["title"], stock_page_2[0]["title"]);
+
+        for category in [
+            ReportCategory::Industry,
+            ReportCategory::StrategyReport,
+            ReportCategory::MacroResearch,
+            ReportCategory::BrokerReport,
+        ] {
+            let rows = client
+                .reports(category, 1, 5)
+                .await
+                .unwrap_or_else(|error| panic!("reports {category:?} failed: {error}"));
+            assert!(!rows.is_empty(), "{category:?} should return rows");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "integration test, requires network"]
+    async fn integration_quote_snapshots() {
+        let client = EastmoneyClient::new();
+        let rows = client
+            .quote_snapshots(&["600519.SS".to_string(), "000001.SZ".to_string()])
+            .await
+            .unwrap_or_else(|error| panic!("quote snapshots failed: {error}"));
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.price.unwrap_or_default() > 0.0));
     }
 }
