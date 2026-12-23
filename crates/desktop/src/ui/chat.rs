@@ -1,5 +1,6 @@
 //! 对话页：消息转写 + 输入框 + 附件。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,8 +10,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, ImageFormat,
     InteractiveElement as _, IntoElement, ListAlignment, ParentElement as _, PathPromptOptions,
-    Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription,
-    WeakEntity, Window,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity,
+    Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -22,11 +23,11 @@ use gpui_kit::component::{
     bubble::{Bubble, BubbleVariant},
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
-    group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
     message::MessageAlignment,
     message_scroller::{MessageScroller, MessageScrollerState},
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     text::TextView,
     v_flex, Disableable as _, Icon, Sizable as _, StyledExt as _,
@@ -34,9 +35,11 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use openatrading_core::utils::attachment_store;
 use openatrading_core::utils::attachments::{FileAttachment, ImageAttachment, MAX_ATTACHMENTS};
+use serde_json::Value;
 
 use crate::chat_model::{Block, NoticeBlock, Role, ToolCallBlock, ToolStatus, Turn, TurnStatus};
 use crate::chat_store::{ChatStore, SlashCommand};
+use crate::theme::{palette, Palette};
 use crate::ui::common;
 
 const SUGGESTIONS: [&str; 4] = [
@@ -76,6 +79,7 @@ pub struct ChatView {
     rendered_session: Option<String>,
     last_turn_count: usize,
     last_signature: usize,
+    ui_toggles: HashMap<String, bool>,
     _subs: Vec<Subscription>,
 }
 
@@ -117,12 +121,25 @@ impl ChatView {
             rendered_session: None,
             last_turn_count: 0,
             last_signature: 0,
+            ui_toggles: HashMap::new(),
             _subs: vec![input_sub, store_sub, scroller_sub],
         }
     }
 
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn toggle_ui(&mut self, key: String, default_open: bool, cx: &mut Context<Self>) {
+        let current = self.ui_toggles.get(&key).copied().unwrap_or(default_open);
+        self.ui_toggles.insert(key, !current);
+        let count = self.last_turn_count;
+        if count > 0 {
+            self.scroller.update(cx, |state, cx| {
+                let _ = state.remeasure_items(0..count, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn set_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,351 +330,6 @@ impl ChatView {
             }))
     }
 
-    fn render_block_static(
-        session_id: Option<&str>,
-        turn_id: u64,
-        block_kind_idx: usize,
-        block: &Block,
-        weak: &WeakEntity<ChatView>,
-        cx: &mut App,
-    ) -> AnyElement {
-        match block {
-            Block::Text {
-                id,
-                content,
-                streaming,
-            } => {
-                let c = crate::theme::palette(cx);
-                v_flex()
-                    .w_full()
-                    .text_color(c.fg)
-                    .when(*streaming && content.is_empty(), |this| {
-                        this.child(div().text_sm().text_color(c.muted_fg).child("正在生成…"))
-                    })
-                    .when(!content.is_empty(), |this| {
-                        this.child(
-                            TextView::markdown(format!("md-{turn_id}-{id}"), content.clone())
-                                .selectable(true),
-                        )
-                    })
-                    .into_any_element()
-            }
-            Block::Thinking {
-                id: _,
-                content,
-                streaming,
-            } => {
-                let c = crate::theme::palette(cx);
-                v_flex()
-                    .w_full()
-                    .gap(px(4.))
-                    .pl(px(12.))
-                    .border_l_2()
-                    .border_color(c.border)
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child(Icon::new(IconName::Sparkles).size(px(13.)))
-                            .child(if *streaming {
-                                "思考中…".to_string()
-                            } else {
-                                "思考过程".to_string()
-                            }),
-                    )
-                    .when(!content.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(c.muted_fg)
-                                .line_height(px(21.))
-                                .child(content.clone()),
-                        )
-                    })
-                    .into_any_element()
-            }
-            Block::ToolCall(tc) => Self::render_tool_call_static(tc, cx),
-            Block::SystemNotice(notice) => {
-                let (label, text) = notice_text(notice);
-                let id =
-                    SharedString::from(format!("notice-{turn_id}-{block_kind_idx}-{}", notice.id));
-                let has_detail = !text.is_empty();
-                let message = if has_detail {
-                    text.clone()
-                } else {
-                    label.clone()
-                };
-                let mut alert = if notice.is_error {
-                    Alert::error(id, message)
-                } else {
-                    Alert::info(id, message)
-                };
-                if has_detail {
-                    alert = alert.title(label);
-                }
-                alert.small().into_any_element()
-            }
-            Block::File { id: _, name, size } => Attachment::new()
-                .id(SharedString::from(format!(
-                    "file-{turn_id}-{block_kind_idx}"
-                )))
-                .xsmall()
-                .media(AttachmentMedia::new().child(Icon::new(IconName::FileText)))
-                .content(
-                    AttachmentContent::new()
-                        .title(AttachmentTitle::new(name.clone()))
-                        .description(AttachmentDescription::new(format!(
-                            "文件 · {}",
-                            crate::format::format_file_size(*size)
-                        ))),
-                )
-                .into_any_element(),
-            Block::Image {
-                id: _,
-                mime_type,
-                data,
-                url: _,
-                path,
-            } => {
-                let mut title = "图片".to_string();
-                let mut source: Option<gpui::ImageSource> = None;
-                if let Some(path) = path {
-                    if let Some(name) = std::path::Path::new(path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                    {
-                        title = name;
-                    }
-                    source = Some(PathBuf::from(path).into());
-                } else if let Some(data) = data {
-                    if let Some(format) = ImageFormat::from_mime_type(mime_type) {
-                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
-                            source = Some(Arc::new(Image::from_bytes(format, bytes)).into());
-                        }
-                    }
-                }
-                let mut attachment = Attachment::new()
-                    .id(SharedString::from(format!(
-                        "image-{turn_id}-{block_kind_idx}"
-                    )))
-                    .content(
-                        AttachmentContent::new()
-                            .title(AttachmentTitle::new(title))
-                            .description(AttachmentDescription::new(mime_type.clone())),
-                    );
-                attachment = if let Some(source) = source {
-                    attachment.media(AttachmentMedia::new().src(source).w(px(180.)).h(px(120.)))
-                } else {
-                    attachment
-                        .xsmall()
-                        .media(AttachmentMedia::new().child(Icon::new(IconName::Image)))
-                };
-                attachment.into_any_element()
-            }
-            Block::PermissionRequest {
-                id,
-                tool_name,
-                tool_input,
-                resolved,
-            } => {
-                let c = crate::theme::palette(cx);
-                let sid = session_id.map(str::to_string);
-                let request_id = id.clone();
-                let approved_id = request_id.clone();
-                let denied_id = request_id.clone();
-                let allow_sid = sid.clone();
-                let deny_sid = sid.clone();
-                let weak_allow = weak.clone();
-                let weak_deny = weak.clone();
-                let tool_name_allow = tool_name.clone();
-                let tool_name_deny = tool_name.clone();
-                let request_id_allow = request_id.clone();
-                let request_id_deny = request_id.clone();
-                let mut card = v_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.warning)
-                    .bg(c.muted)
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(
-                                Icon::new(IconName::TriangleAlert)
-                                    .size(px(14.))
-                                    .text_color(c.warning),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .child(format!("权限请求：{tool_name}")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child(tool_input.to_string()),
-                    );
-                if *resolved {
-                    card = card.child(div().text_xs().text_color(c.muted_fg).child("已处理"));
-                } else {
-                    card = card.child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(
-                                Button::new(format!("perm-allow-{tool_name}-{request_id}"))
-                                    .primary()
-                                    .small()
-                                    .label("允许")
-                                    .on_click(move |_, _, cx| {
-                                        if let Some(sid) = allow_sid.clone() {
-                                            if let Some(view) = weak_allow.upgrade() {
-                                                view.update(cx, |this, cx| {
-                                                    this.store.update(cx, |store, cx| {
-                                                        store.respond_permission(
-                                                            &sid,
-                                                            &approved_id,
-                                                            true,
-                                                            cx,
-                                                        );
-                                                    });
-                                                });
-                                            }
-                                        }
-                                        let _ = (&tool_name_allow, &request_id_allow);
-                                    }),
-                            )
-                            .child(
-                                Button::new(format!("perm-deny-{tool_name}-{request_id}"))
-                                    .outline()
-                                    .small()
-                                    .label("拒绝")
-                                    .on_click(move |_, _, cx| {
-                                        if let Some(sid) = deny_sid.clone() {
-                                            if let Some(view) = weak_deny.upgrade() {
-                                                view.update(cx, |this, cx| {
-                                                    this.store.update(cx, |store, cx| {
-                                                        store.respond_permission(
-                                                            &sid, &denied_id, false, cx,
-                                                        );
-                                                    });
-                                                });
-                                            }
-                                        }
-                                        let _ = (&tool_name_deny, &request_id_deny);
-                                    }),
-                            ),
-                    );
-                }
-                card.into_any_element()
-            }
-        }
-    }
-
-    fn render_tool_call_static(tc: &ToolCallBlock, cx: &mut App) -> AnyElement {
-        let c = crate::theme::palette(cx);
-        let (status_label, status_color) = match tc.status {
-            ToolStatus::Streaming => ("准备中", c.info),
-            ToolStatus::Running => ("执行中", c.warning),
-            ToolStatus::Done => ("完成", c.success),
-            ToolStatus::Error => ("失败", c.danger),
-        };
-        let input_preview = truncate_chars(&tc.input, 260);
-        let result_text = tc
-            .result
-            .as_ref()
-            .or(tc.partial_result.as_ref())
-            .map(|s| truncate_chars(s, 700));
-        GroupBox::new()
-            .outline()
-            .content_style(StyleRefinement::default().p_2())
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(6.))
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .items_center()
-                            .child(
-                                Icon::new(IconName::Wrench)
-                                    .size(px(14.))
-                                    .text_color(c.muted_fg),
-                            )
-                            .child(div().text_sm().font_medium().child(tc.name.clone()))
-                            .child(common::chip(status_label, status_color, c.muted)),
-                    )
-                    .when(!input_preview.is_empty(), |this| {
-                        this.child(div().text_xs().text_color(c.muted_fg).child(input_preview))
-                    })
-                    .when_some(result_text, |this, result| {
-                        this.child(
-                            div()
-                                .p(px(8.))
-                                .rounded(px(6.))
-                                .bg(c.bg)
-                                .text_xs()
-                                .text_color(c.fg)
-                                .child(result),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_turn_static(
-        turn: &Turn,
-        session_id: Option<&str>,
-        weak: &WeakEntity<ChatView>,
-        cx: &mut App,
-    ) -> AnyElement {
-        let c = crate::theme::palette(cx);
-        match turn.role {
-            Role::User => {
-                let mut children: Vec<AnyElement> = Vec::new();
-                for (idx, block) in turn.blocks.iter().enumerate() {
-                    match block {
-                        Block::Text { content, .. } => {
-                            children.push(
-                                div()
-                                    .text_sm()
-                                    .line_height(px(22.))
-                                    .child(content.clone())
-                                    .into_any_element(),
-                            );
-                        }
-                        other => {
-                            children.push(Self::render_block_static(
-                                session_id, turn.id, idx, other, weak, cx,
-                            ));
-                        }
-                    }
-                }
-                Bubble::new()
-                    .alignment(MessageAlignment::End)
-                    .with_variant(BubbleVariant::Muted)
-                    .max_w(px(620.))
-                    .children(children)
-                    .into_any_element()
-            }
-            Role::Assistant => v_flex()
-                .w_full()
-                .gap(px(10.))
-                .text_color(c.fg)
-                .children(turn.blocks.iter().enumerate().map(|(idx, block)| {
-                    Self::render_block_static(session_id, turn.id, idx, block, weak, cx)
-                }))
-                .into_any_element(),
-        }
-    }
-
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = crate::theme::palette(cx);
         let value = self.input.read(cx).value().to_string();
@@ -838,6 +510,1515 @@ impl ChatView {
     }
 }
 
+#[derive(Clone)]
+struct RenderUnit {
+    turn_id: u64,
+    role: Role,
+    blocks: Vec<Block>,
+    complete: bool,
+}
+
+fn build_render_units(turns: &[Turn]) -> Vec<RenderUnit> {
+    let mut units: Vec<RenderUnit> = Vec::new();
+    for turn in turns {
+        if turn.role == Role::Assistant {
+            if let Some(last) = units.last_mut() {
+                if last.role == Role::Assistant {
+                    last.blocks.extend(turn.blocks.iter().cloned());
+                    last.complete = turn.status == TurnStatus::Complete;
+                    continue;
+                }
+            }
+        }
+        units.push(RenderUnit {
+            turn_id: turn.id,
+            role: turn.role,
+            blocks: turn.blocks.clone(),
+            complete: turn.status == TurnStatus::Complete,
+        });
+    }
+    units
+}
+
+#[derive(Clone)]
+enum ActivityEntry {
+    Thinking {
+        id: String,
+        content: String,
+        streaming: bool,
+    },
+    Tool {
+        tc: ToolCallBlock,
+    },
+}
+
+fn strip_mcp_namespace(name: &str) -> &str {
+    let Some(rest) = name.strip_prefix("mcp__") else {
+        return name;
+    };
+    match rest.rfind("__") {
+        Some(sep) if sep > 0 => &rest[sep + 2..],
+        _ => name,
+    }
+}
+
+fn parse_args_object(args: &str) -> Option<serde_json::Map<String, Value>> {
+    let value: Value = serde_json::from_str(args).ok()?;
+    value.as_object().cloned()
+}
+
+fn pick_string(args: Option<&serde_json::Map<String, Value>>, keys: &[&str]) -> Option<String> {
+    let map = args?;
+    for key in keys {
+        if let Some(value) = map.get(*key).and_then(Value::as_str) {
+            if !value.trim().is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn arg_string(args: Option<&serde_json::Map<String, Value>>, keys: &[&str]) -> String {
+    pick_string(args, keys).unwrap_or_default()
+}
+
+fn to_title_case(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| if ch == '-' || ch == '_' { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => {
+                    format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn summarize_tool(name: &str, args: &str) -> String {
+    let tool = strip_mcp_namespace(name);
+    let parsed = parse_args_object(args);
+    let p = |keys: &[&str]| arg_string(parsed.as_ref(), keys);
+    match tool {
+        "read" | "read_file" => {
+            let path = p(&["path", "uri", "file_path"]);
+            return if path.is_empty() {
+                "查看文件".into()
+            } else {
+                format!("查看 {path}")
+            };
+        }
+        "write" | "write_file" | "create_file" => {
+            let path = p(&["path", "file_path"]);
+            return if path.is_empty() {
+                "写入文件".into()
+            } else {
+                format!("写入 {path}")
+            };
+        }
+        "edit" | "edit_file" | "file_edit" => {
+            let path = p(&["path", "file_path"]);
+            return if path.is_empty() {
+                "编辑文件".into()
+            } else {
+                format!("编辑 {path}")
+            };
+        }
+        "bash" | "shell" | "execute_command" | "run" => {
+            let command = p(&["command", "cmd"]);
+            return if command.is_empty() {
+                "运行命令".into()
+            } else {
+                format!("运行 {command}")
+            };
+        }
+        "glob" => {
+            let pattern = p(&["pattern"]);
+            return if pattern.is_empty() {
+                "查找文件".into()
+            } else {
+                format!("查找 {pattern}")
+            };
+        }
+        "grep" => {
+            let pattern = p(&["pattern"]);
+            return if pattern.is_empty() {
+                "搜索代码".into()
+            } else {
+                format!("搜索 {pattern}")
+            };
+        }
+        "web_search" | "search" => {
+            let query = p(&["query", "q"]);
+            return if query.is_empty() {
+                "网页搜索".into()
+            } else {
+                format!("搜索 {query}")
+            };
+        }
+        "web_fetch" | "fetch" => {
+            let url = p(&["url"]);
+            return if url.is_empty() {
+                "抓取网页".into()
+            } else {
+                format!("抓取 {url}")
+            };
+        }
+        _ => {}
+    }
+    let readable = to_title_case(tool);
+    if let Some(map) = parsed.as_ref() {
+        let keys: Vec<&String> = map.keys().collect();
+        if keys.len() == 1 {
+            let value = &map[keys[0]];
+            let short = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let meaningful = !short.is_empty()
+                && short != "{}"
+                && short
+                    .chars()
+                    .any(|ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '`'));
+            if meaningful {
+                return format!("{readable} · {short}");
+            }
+            return readable;
+        }
+        if keys.len() > 1 {
+            let joined = keys
+                .iter()
+                .map(|key| key.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("{readable} · {joined}");
+        }
+    }
+    readable
+}
+
+struct EditArgs {
+    path: Option<String>,
+    old_text: Option<String>,
+    new_text: Option<String>,
+}
+
+fn extract_edit(args: Option<&serde_json::Map<String, Value>>) -> Option<EditArgs> {
+    let map = args?;
+    let path = pick_string(Some(map), &["path", "file_path", "uri"]);
+    let old_text = pick_string(
+        Some(map),
+        &["old_string", "old_text", "oldText", "old_str", "search"],
+    );
+    let new_text = pick_string(
+        Some(map),
+        &["new_string", "new_text", "newText", "new_str", "replace"],
+    );
+    if old_text.is_none() && new_text.is_none() {
+        return None;
+    }
+    Some(EditArgs {
+        path,
+        old_text,
+        new_text,
+    })
+}
+
+fn extract_body(args: Option<&serde_json::Map<String, Value>>) -> Option<(Option<String>, String)> {
+    let map = args?;
+    let path = pick_string(Some(map), &["path", "file_path", "uri"]);
+    let body = pick_string(
+        Some(map),
+        &[
+            "content",
+            "text",
+            "body",
+            "command",
+            "cmd",
+            "new_string",
+            "new_text",
+        ],
+    )?;
+    if !body.contains('\n') && body.chars().count() <= 120 {
+        return None;
+    }
+    Some((path, body))
+}
+
+fn inline_fields(parsed: Option<&serde_json::Map<String, Value>>) -> Option<Vec<(String, String)>> {
+    let map = parsed?;
+    if map.is_empty() || map.len() > 3 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (key, raw) in map {
+        let value = match raw {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => return None,
+        };
+        if value.chars().count() > 200 || value.contains('\n') {
+            return None;
+        }
+        out.push((key.clone(), value));
+    }
+    Some(out)
+}
+
+fn tool_icon_for(name: &str, c: Palette) -> (IconName, gpui::Hsla) {
+    let plain = strip_mcp_namespace(name);
+    if plain == "write_file"
+        || plain == "create_file"
+        || plain == "file_edit"
+        || plain.starts_with("edit")
+    {
+        (IconName::FilePen, c.warning)
+    } else if plain == "execute_command" || plain == "run" || plain.starts_with("bash") {
+        (IconName::SquareTerminal, c.info)
+    } else {
+        (IconName::Wrench, c.secondary_fg)
+    }
+}
+
+fn chat_toggle_handler(
+    weak: &WeakEntity<ChatView>,
+    key: String,
+    default_open: bool,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    let weak = weak.clone();
+    move |_, _, cx| {
+        if let Some(view) = weak.upgrade() {
+            let key = key.clone();
+            view.update(cx, |this, cx| this.toggle_ui(key, default_open, cx));
+        }
+    }
+}
+
+fn render_tool_status(status: ToolStatus, c: Palette) -> AnyElement {
+    match status {
+        ToolStatus::Streaming => h_flex()
+            .gap(px(4.))
+            .items_center()
+            .flex_shrink_0()
+            .child(Spinner::new().small().color(c.primary))
+            .child(div().text_xs().text_color(c.primary).child("准备中"))
+            .into_any_element(),
+        ToolStatus::Running => h_flex()
+            .gap(px(4.))
+            .items_center()
+            .flex_shrink_0()
+            .child(Spinner::new().small().color(c.warning))
+            .child(div().text_xs().text_color(c.warning).child("运行中"))
+            .into_any_element(),
+        ToolStatus::Error => h_flex()
+            .gap(px(4.))
+            .items_center()
+            .flex_shrink_0()
+            .child(
+                Icon::new(IconName::CircleAlert)
+                    .size(px(13.))
+                    .text_color(c.danger),
+            )
+            .child(div().text_xs().text_color(c.danger).child("失败"))
+            .into_any_element(),
+        ToolStatus::Done => Icon::new(IconName::Check)
+            .size(px(14.))
+            .text_color(c.success)
+            .into_any_element(),
+    }
+}
+
+fn render_tool_args_content(
+    args_str: &str,
+    parsed: Option<&serde_json::Map<String, Value>>,
+    edit: Option<&EditArgs>,
+    body: Option<&(Option<String>, String)>,
+    c: Palette,
+) -> AnyElement {
+    if let Some(edit) = edit {
+        let mut col = v_flex().w_full().min_w_0().gap(px(2.));
+        if let Some(path) = edit.path.as_ref() {
+            col = col.child(div().text_xs().text_color(c.muted_fg).child(path.clone()));
+        }
+        let mut lines = v_flex().w_full().min_w_0().gap(px(0.));
+        if let Some(old) = edit.old_text.as_ref() {
+            for line in old.split('\n') {
+                lines = lines.child(
+                    div()
+                        .text_xs()
+                        .text_color(c.danger)
+                        .child(format!("-{line}")),
+                );
+            }
+        }
+        if let Some(new) = edit.new_text.as_ref() {
+            for line in new.split('\n') {
+                lines = lines.child(
+                    div()
+                        .text_xs()
+                        .text_color(c.success)
+                        .child(format!("+{line}")),
+                );
+            }
+        }
+        return col
+            .child(
+                div()
+                    .w_full()
+                    .max_h(px(260.))
+                    .overflow_y_scrollbar()
+                    .child(lines),
+            )
+            .into_any_element();
+    }
+    if let Some((path, body)) = body {
+        let mut col = v_flex().w_full().min_w_0().gap(px(2.));
+        if let Some(path) = path.as_ref() {
+            col = col.child(div().text_xs().text_color(c.muted_fg).child(path.clone()));
+        }
+        return col
+            .child(
+                div()
+                    .w_full()
+                    .max_h(px(260.))
+                    .overflow_y_scrollbar()
+                    .text_xs()
+                    .text_color(c.secondary_fg)
+                    .line_height(px(18.))
+                    .child(body.clone()),
+            )
+            .into_any_element();
+    }
+    if let Some(fields) = inline_fields(parsed) {
+        return v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(2.))
+            .children(fields.into_iter().map(|(key, value)| {
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .items_start()
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child(key),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(c.secondary_fg)
+                            .child(value),
+                    )
+            }))
+            .into_any_element();
+    }
+    let formatted = serde_json::from_str::<Value>(args_str)
+        .ok()
+        .and_then(|value| serde_json::to_string_pretty(&value).ok())
+        .unwrap_or_else(|| args_str.to_string());
+    div()
+        .w_full()
+        .max_h(px(260.))
+        .overflow_y_scrollbar()
+        .text_xs()
+        .text_color(c.secondary_fg)
+        .line_height(px(18.))
+        .child(formatted)
+        .into_any_element()
+}
+
+fn render_tool_call_card(
+    tc: &ToolCallBlock,
+    session_id: Option<&str>,
+    key: &str,
+    toggles: &HashMap<String, bool>,
+    weak: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    let _ = session_id;
+    let c = palette(cx);
+    let status = tc.status;
+    let is_running = matches!(status, ToolStatus::Streaming | ToolStatus::Running);
+    let is_error = status == ToolStatus::Error;
+    let result_text = tc.result.clone().unwrap_or_default();
+    let live_text = tc.partial_result.clone().unwrap_or_default();
+    let has_result = !result_text.is_empty() || !live_text.is_empty();
+    let has_args = !tc.input.is_empty();
+    let expandable = has_args || has_result;
+    let default_open = is_error;
+    let expanded = toggles.get(key).copied().unwrap_or(default_open);
+
+    let parsed = parse_args_object(&tc.input);
+    let edit = extract_edit(parsed.as_ref());
+    let body = extract_body(parsed.as_ref());
+    let summary = {
+        let s = summarize_tool(&tc.name, &tc.input);
+        if s.is_empty() {
+            if tc.name.is_empty() {
+                "工具调用".into()
+            } else {
+                tc.name.clone()
+            }
+        } else {
+            s
+        }
+    };
+    let meta = if let Some(edit) = edit.as_ref() {
+        let removed = edit
+            .old_text
+            .as_ref()
+            .map(|t| t.split('\n').count())
+            .unwrap_or(0);
+        let added = edit
+            .new_text
+            .as_ref()
+            .map(|t| t.split('\n').count())
+            .unwrap_or(0);
+        Some(format!("+{added} −{removed}"))
+    } else if !result_text.is_empty() {
+        let lines = result_text.trim_end_matches('\n').split('\n').count();
+        if lines > 1 {
+            Some(format!("{lines} 行"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut header = h_flex()
+        .id(SharedString::from(format!("{key}-header")))
+        .w_full()
+        .min_w_0()
+        .gap(px(8.))
+        .items_center()
+        .px(px(10.))
+        .py(px(7.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_medium()
+                .text_color(c.fg)
+                .child(summary),
+        )
+        .when_some(meta, |this, meta| {
+            this.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(meta),
+            )
+        })
+        .child(render_tool_status(status, c))
+        .when(expandable, |this| {
+            this.child(
+                Icon::new(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px(13.))
+                .text_color(c.muted_fg),
+            )
+        });
+    if expandable {
+        header = header
+            .cursor_pointer()
+            .hover(|style| style.bg(c.hover))
+            .on_click(chat_toggle_handler(weak, key.to_string(), default_open));
+    }
+
+    let mut card = v_flex()
+        .w_full()
+        .min_w_0()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if is_error {
+            crate::theme::alpha(c.danger, 0.3)
+        } else {
+            c.hairline
+        })
+        .bg(if is_error {
+            crate::theme::alpha(c.danger, 0.1)
+        } else {
+            crate::theme::alpha(c.hover, 0.5)
+        })
+        .child(header);
+
+    if expandable && expanded {
+        let mut detail = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(c.hairline);
+        if has_args {
+            detail = detail.child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(div().text_xs().text_color(c.muted_fg).child("参数"))
+                    .child(render_tool_args_content(
+                        &tc.input,
+                        parsed.as_ref(),
+                        edit.as_ref(),
+                        body.as_ref(),
+                        c,
+                    )),
+            );
+        }
+        if has_result {
+            let display = if is_running && !live_text.is_empty() {
+                live_text.clone()
+            } else {
+                result_text.clone()
+            };
+            let result_key = format!("{key}-result-full");
+            let full_open = toggles.get(&result_key).copied().unwrap_or(false);
+            const CLIENT_TRUNCATE_AT: usize = 4000;
+            let char_count = display.chars().count();
+            let truncated = char_count > CLIENT_TRUNCATE_AT && !full_open;
+            let shown: String = if truncated {
+                display.chars().take(CLIENT_TRUNCATE_AT).collect::<String>() + "\n…"
+            } else {
+                display
+            };
+            let mut result_section = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(3.))
+                .child(div().text_xs().text_color(c.muted_fg).child("结果"))
+                .child(
+                    div()
+                        .w_full()
+                        .max_h(px(300.))
+                        .overflow_y_scrollbar()
+                        .text_xs()
+                        .text_color(if is_error { c.danger } else { c.secondary_fg })
+                        .line_height(px(18.))
+                        .child(shown),
+                );
+            if char_count > CLIENT_TRUNCATE_AT {
+                let label = if full_open {
+                    "收起".to_string()
+                } else {
+                    format!("展开全部（共 {char_count} 字符）")
+                };
+                result_section = result_section.child(
+                    Button::new(SharedString::from(format!("{key}-result-toggle")))
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .on_click(chat_toggle_handler(weak, result_key, false)),
+                );
+            }
+            detail = detail.child(result_section);
+        }
+        if !tc.name.trim().is_empty() {
+            detail = detail.child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(tc.name.clone()),
+            );
+        }
+        card = card.child(detail);
+    }
+    card.into_any_element()
+}
+
+fn render_thinking_block(
+    key: &str,
+    content: &str,
+    streaming: bool,
+    toggles: &HashMap<String, bool>,
+    weak: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    let c = palette(cx);
+    let default_open = streaming;
+    let open = toggles.get(key).copied().unwrap_or(default_open);
+    let mut trigger = h_flex()
+        .id(SharedString::from(format!("{key}-trigger")))
+        .w_full()
+        .gap(px(6.))
+        .items_center()
+        .px(px(10.))
+        .py(px(7.))
+        .cursor_pointer()
+        .hover(|style| style.bg(c.hover))
+        .on_click(chat_toggle_handler(weak, key.to_string(), default_open))
+        .child(
+            div()
+                .text_xs()
+                .font_medium()
+                .text_color(c.muted_fg)
+                .child("思考过程"),
+        )
+        .when(streaming, |this| {
+            this.child(Spinner::new().small().color(c.primary))
+        })
+        .child(div().flex_1())
+        .child(
+            Icon::new(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(px(12.))
+            .text_color(c.muted_fg),
+        );
+    let mut card = v_flex()
+        .w_full()
+        .min_w_0()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if open {
+            crate::theme::alpha(c.primary, 0.15)
+        } else {
+            c.hairline
+        })
+        .bg(if open {
+            crate::theme::alpha(c.primary, 0.03)
+        } else {
+            crate::theme::alpha(c.primary, 0.0)
+        })
+        .child(trigger);
+    if open && !content.is_empty() {
+        card = card.child(
+            div()
+                .id(SharedString::from(format!("{key}-content")))
+                .w_full()
+                .max_h(px(192.))
+                .overflow_y_scrollbar()
+                .px(px(10.))
+                .pb(px(10.))
+                .text_xs()
+                .text_color(c.muted_fg)
+                .line_height(px(20.))
+                .child(content.to_string()),
+        );
+    }
+    card.into_any_element()
+}
+
+fn render_activity_group(
+    entries: &[ActivityEntry],
+    session_id: Option<&str>,
+    unit_id: u64,
+    group_idx: usize,
+    toggles: &HashMap<String, bool>,
+    weak: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    if entries.is_empty() {
+        return div().into_any_element();
+    }
+    let c = palette(cx);
+    let group_key = format!("act-{unit_id}-{group_idx}");
+    let open = toggles.get(&group_key).copied().unwrap_or(false);
+
+    let live = entries.iter().rev().find(|entry| match entry {
+        ActivityEntry::Thinking { streaming, .. } => *streaming,
+        ActivityEntry::Tool { tc } => {
+            matches!(tc.status, ToolStatus::Streaming | ToolStatus::Running)
+        }
+    });
+    let label = match live {
+        Some(ActivityEntry::Thinking { .. }) => "思考中".to_string(),
+        Some(ActivityEntry::Tool { tc }) => {
+            let s = summarize_tool(&tc.name, &tc.input);
+            if s.is_empty() {
+                "工具调用".to_string()
+            } else {
+                s
+            }
+        }
+        None => entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                ActivityEntry::Tool { tc } => {
+                    let s = summarize_tool(&tc.name, &tc.input);
+                    if s.is_empty() {
+                        Some("工具调用".to_string())
+                    } else {
+                        Some(s)
+                    }
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "思考过程".to_string()),
+    };
+
+    let trigger = h_flex()
+        .id(SharedString::from(format!("{group_key}-trigger")))
+        .max_w_full()
+        .gap(px(6.))
+        .items_center()
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(c.hairline)
+        .cursor_pointer()
+        .hover(|style| style.bg(c.hover))
+        .on_click(chat_toggle_handler(weak, group_key.clone(), false))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(c.secondary_fg)
+                .child(label),
+        )
+        .child(
+            Icon::new(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(px(12.))
+            .text_color(c.muted_fg),
+        );
+
+    let mut container = v_flex().w_full().min_w_0().items_start().child(trigger);
+    if open {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            let node = match entry {
+                ActivityEntry::Thinking { .. } => Icon::new(IconName::Sparkles)
+                    .size(px(13.))
+                    .text_color(c.warning)
+                    .into_any_element(),
+                ActivityEntry::Tool { tc } => {
+                    let (icon, color) = tool_icon_for(&tc.name, c);
+                    Icon::new(icon)
+                        .size(px(13.))
+                        .text_color(color)
+                        .into_any_element()
+                }
+            };
+            let content = match entry {
+                ActivityEntry::Thinking {
+                    id,
+                    content,
+                    streaming,
+                } => {
+                    let key = format!("think-{unit_id}-{id}");
+                    render_thinking_block(&key, content, *streaming, toggles, weak, cx)
+                }
+                ActivityEntry::Tool { tc } => {
+                    let key = format!("tool-{unit_id}-{}", tc.id);
+                    render_tool_call_card(tc, session_id, &key, toggles, weak, cx)
+                }
+            };
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .items_start()
+                    .when(idx + 1 < entries.len(), |this| this.pb(px(8.)))
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(22.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(c.hairline)
+                            .bg(c.surface)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(node),
+                    )
+                    .child(div().flex_1().min_w_0().child(content))
+                    .into_any_element(),
+            );
+        }
+        container = container.child(
+            v_flex()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .pt(px(8.))
+                .pl(px(4.))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(14.))
+                        .top(px(18.))
+                        .bottom(px(12.))
+                        .w(px(1.))
+                        .bg(c.hairline),
+                )
+                .children(rows),
+        );
+    }
+    container.into_any_element()
+}
+
+fn render_system_notice(
+    notice: &NoticeBlock,
+    unit_id: u64,
+    block_idx: usize,
+    c: Palette,
+) -> AnyElement {
+    let id = format!("notice-{unit_id}-{block_idx}-{}", notice.id);
+    match notice.kind.as_str() {
+        "turn" => h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(8.))
+            .py(px(2.))
+            .child(div().flex_1().h(px(1.)).bg(c.hairline))
+            .when(!notice.detail.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(notice.detail.clone()),
+                )
+            })
+            .child(
+                Icon::new(IconName::ArrowRight)
+                    .size(px(10.))
+                    .text_color(c.muted_fg),
+            )
+            .into_any_element(),
+        "compaction" => {
+            let active = notice.status == "active";
+            let failed = notice.status == "error" || notice.is_error;
+            let color = if failed {
+                c.danger
+            } else if active {
+                c.info
+            } else {
+                c.muted_fg
+            };
+            let border = if failed {
+                crate::theme::alpha(c.danger, 0.25)
+            } else {
+                crate::theme::alpha(c.info, if active { 0.25 } else { 0.15 })
+            };
+            let bg = if failed {
+                crate::theme::alpha(c.danger, 0.1)
+            } else if active {
+                crate::theme::alpha(c.info, 0.1)
+            } else {
+                crate::theme::alpha(c.info, 0.05)
+            };
+            let mut card =
+                v_flex()
+                    .w_full()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .items_center()
+                            .px(px(10.))
+                            .py(px(7.))
+                            .when(active, |this| {
+                                this.child(Spinner::new().small().color(c.info))
+                            })
+                            .when(!active, |this| {
+                                this.child(
+                                    Icon::new(if failed {
+                                        IconName::CircleX
+                                    } else {
+                                        IconName::Check
+                                    })
+                                    .size(px(13.))
+                                    .text_color(if failed { c.danger } else { c.info }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(color)
+                                    .child("会话压缩"),
+                            )
+                            .child(div().flex_1())
+                            .when(active, |this| {
+                                this.child(div().text_xs().text_color(c.muted_fg).child("压缩中…"))
+                            })
+                            .when(failed, |this| {
+                                this.child(div().text_xs().text_color(c.danger).child("压缩失败"))
+                            })
+                            .when(notice.status == "done" && !failed, |this| {
+                                this.child(div().text_xs().text_color(c.info).child("已完成"))
+                            }),
+                    );
+            if !notice.detail.is_empty() && !active {
+                card = card.child(
+                    div()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(c.hairline)
+                        .px(px(10.))
+                        .py(px(7.))
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .line_height(px(19.))
+                        .child(notice.detail.clone()),
+                );
+            }
+            card.into_any_element()
+        }
+        "retry" => {
+            let active = notice.status == "active";
+            let failed = notice.status == "error" || notice.is_error;
+            let color = if failed {
+                c.danger
+            } else if active {
+                c.warning
+            } else {
+                c.success
+            };
+            let border = if failed {
+                crate::theme::alpha(c.danger, 0.25)
+            } else if active {
+                crate::theme::alpha(c.warning, 0.25)
+            } else {
+                crate::theme::alpha(c.success, 0.15)
+            };
+            let bg = if failed {
+                crate::theme::alpha(c.danger, 0.1)
+            } else if active {
+                crate::theme::alpha(c.warning, 0.1)
+            } else {
+                crate::theme::alpha(c.success, 0.05)
+            };
+            let mut head = h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .px(px(10.))
+                .py(px(7.));
+            if active {
+                head = head.child(Spinner::new().small().color(c.warning));
+            } else {
+                head = head.child(
+                    Icon::new(if failed {
+                        IconName::CircleX
+                    } else {
+                        IconName::Check
+                    })
+                    .size(px(13.))
+                    .text_color(if failed { c.danger } else { c.success }),
+                );
+            }
+            head = head
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(color)
+                        .child("自动重试"),
+                )
+                .when_some(
+                    notice.attempt.zip(notice.max_attempts),
+                    |this, (attempt, max)| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child(format!("{attempt}/{max}")),
+                        )
+                    },
+                )
+                .child(div().flex_1())
+                .when(active, |this| {
+                    this.child(div().text_xs().text_color(c.muted_fg).child("重试中…"))
+                })
+                .when(notice.status == "done" && !failed, |this| {
+                    this.child(div().text_xs().text_color(c.success).child("重试成功"))
+                })
+                .when(failed, |this| {
+                    this.child(div().text_xs().text_color(c.danger).child("已达上限"))
+                });
+            let mut card = v_flex()
+                .w_full()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .child(head);
+            if !notice.detail.is_empty() {
+                card = card.child(
+                    div()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(c.hairline)
+                        .px(px(10.))
+                        .py(px(7.))
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .line_height(px(19.))
+                        .child(notice.detail.clone()),
+                );
+            }
+            card.into_any_element()
+        }
+        _ => {
+            let failed = notice.is_error || notice.status == "error";
+            let (color, border, bg) = if failed {
+                (
+                    c.danger,
+                    crate::theme::alpha(c.danger, 0.25),
+                    crate::theme::alpha(c.danger, 0.1),
+                )
+            } else {
+                (
+                    c.secondary_fg,
+                    c.hairline,
+                    crate::theme::alpha(c.hover, 0.5),
+                )
+            };
+            v_flex()
+                .id(SharedString::from(format!("notice-{id}")))
+                .w_full()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            Icon::new(if failed {
+                                IconName::TriangleAlert
+                            } else {
+                                IconName::Check
+                            })
+                            .size(px(13.))
+                            .text_color(color),
+                        )
+                        .child(div().flex_1().min_w_0().text_xs().text_color(color).child(
+                            if notice.detail.is_empty() {
+                                "通知".to_string()
+                            } else {
+                                notice.detail.clone()
+                            },
+                        )),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+fn render_basic_block(
+    session_id: Option<&str>,
+    unit_id: u64,
+    block_idx: usize,
+    block: &Block,
+    weak: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    let c = palette(cx);
+    match block {
+        Block::Text {
+            id,
+            content,
+            streaming,
+        } => v_flex()
+            .w_full()
+            .text_color(c.fg)
+            .when(*streaming && content.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .py(px(2.))
+                        .child(Spinner::new().small().color(c.muted_fg))
+                        .child(div().text_xs().text_color(c.muted_fg).child("正在生成…")),
+                )
+            })
+            .when(!content.is_empty(), |this| {
+                this.child(
+                    TextView::markdown(format!("md-{unit_id}-{id}"), content.clone())
+                        .selectable(true),
+                )
+            })
+            .into_any_element(),
+        Block::Thinking { .. } | Block::ToolCall(_) => div().into_any_element(),
+        Block::SystemNotice(notice) => render_system_notice(notice, unit_id, block_idx, c),
+        Block::File { name, size, .. } => Attachment::new()
+            .id(SharedString::from(format!("file-{unit_id}-{block_idx}")))
+            .xsmall()
+            .media(AttachmentMedia::new().child(Icon::new(IconName::FileText)))
+            .content(
+                AttachmentContent::new()
+                    .title(AttachmentTitle::new(name.clone()))
+                    .description(AttachmentDescription::new(format!(
+                        "文件 · {}",
+                        crate::format::format_file_size(*size)
+                    ))),
+            )
+            .into_any_element(),
+        Block::Image {
+            mime_type,
+            data,
+            url: _,
+            path,
+            ..
+        } => {
+            let mut title = "图片".to_string();
+            let mut source: Option<gpui::ImageSource> = None;
+            if let Some(path) = path {
+                if let Some(name) = std::path::Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                {
+                    title = name;
+                }
+                source = Some(PathBuf::from(path).into());
+            } else if let Some(data) = data {
+                if let Some(format) = ImageFormat::from_mime_type(mime_type) {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
+                        source = Some(Arc::new(Image::from_bytes(format, bytes)).into());
+                    }
+                }
+            }
+            let mut attachment = Attachment::new()
+                .id(SharedString::from(format!("image-{unit_id}-{block_idx}")))
+                .content(
+                    AttachmentContent::new()
+                        .title(AttachmentTitle::new(title))
+                        .description(AttachmentDescription::new(mime_type.clone())),
+                );
+            attachment = if let Some(source) = source {
+                attachment.media(AttachmentMedia::new().src(source).w(px(180.)).h(px(120.)))
+            } else {
+                attachment
+                    .xsmall()
+                    .media(AttachmentMedia::new().child(Icon::new(IconName::Image)))
+            };
+            attachment.into_any_element()
+        }
+        Block::PermissionRequest {
+            id,
+            tool_name,
+            tool_input,
+            resolved,
+        } => {
+            if *resolved {
+                return div().into_any_element();
+            }
+            let sid = session_id.map(str::to_string);
+            let request_id = id.clone();
+            let approved_id = request_id.clone();
+            let denied_id = request_id.clone();
+            let allow_sid = sid.clone();
+            let deny_sid = sid.clone();
+            let weak_allow = weak.clone();
+            let weak_deny = weak.clone();
+            let summary = summarize_tool(tool_name, &tool_input.to_string());
+            let pretty =
+                serde_json::to_string_pretty(tool_input).unwrap_or_else(|_| tool_input.to_string());
+            v_flex()
+                .w_full()
+                .gap(px(8.))
+                .overflow_hidden()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(crate::theme::alpha(c.warning, 0.3))
+                .bg(crate::theme::alpha(c.warning, 0.1))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(c.warning)
+                                .child(format!("允许执行「{summary}」？")),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(c.hairline)
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_xs()
+                        .text_color(c.secondary_fg)
+                        .line_height(px(18.))
+                        .child(pretty),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(c.hairline)
+                        .child(
+                            Button::new(format!("perm-deny-{tool_name}-{request_id}"))
+                                .outline()
+                                .small()
+                                .label("拒绝")
+                                .on_click(move |_, _, cx| {
+                                    if let Some(sid) = deny_sid.clone() {
+                                        if let Some(view) = weak_deny.upgrade() {
+                                            view.update(cx, |this, cx| {
+                                                this.store.update(cx, |store, cx| {
+                                                    store.respond_permission(
+                                                        &sid, &denied_id, false, cx,
+                                                    );
+                                                });
+                                            });
+                                        }
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(format!("perm-allow-{tool_name}-{request_id}"))
+                                .primary()
+                                .small()
+                                .label("允许")
+                                .on_click(move |_, _, cx| {
+                                    if let Some(sid) = allow_sid.clone() {
+                                        if let Some(view) = weak_allow.upgrade() {
+                                            view.update(cx, |this, cx| {
+                                                this.store.update(cx, |store, cx| {
+                                                    store.respond_permission(
+                                                        &sid,
+                                                        &approved_id,
+                                                        true,
+                                                        cx,
+                                                    );
+                                                });
+                                            });
+                                        }
+                                    }
+                                }),
+                        ),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+fn render_answer_text(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Text { content, .. } if !content.trim().is_empty() => Some(content.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn render_unit_static(
+    unit: &RenderUnit,
+    session_id: Option<&str>,
+    is_streaming: bool,
+    toggles: &HashMap<String, bool>,
+    weak: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    let c = palette(cx);
+    match unit.role {
+        Role::User => {
+            let mut children: Vec<AnyElement> = Vec::new();
+            let mut text = String::new();
+            for (idx, block) in unit.blocks.iter().enumerate() {
+                match block {
+                    Block::Text { content, .. } => text.push_str(content),
+                    other => children.push(render_basic_block(
+                        session_id,
+                        unit.turn_id,
+                        idx,
+                        other,
+                        weak,
+                        cx,
+                    )),
+                }
+            }
+            if !text.trim().is_empty() {
+                children.push(
+                    div()
+                        .text_sm()
+                        .line_height(px(24.))
+                        .child(text)
+                        .into_any_element(),
+                );
+            }
+            Bubble::new()
+                .alignment(MessageAlignment::End)
+                .with_variant(BubbleVariant::Muted)
+                .max_w(px(620.))
+                .children(children)
+                .into_any_element()
+        }
+        Role::Assistant => {
+            let mut nodes: Vec<AnyElement> = Vec::new();
+            let mut activity: Vec<ActivityEntry> = Vec::new();
+            let mut group_idx = 0usize;
+            for (idx, block) in unit.blocks.iter().enumerate() {
+                match block {
+                    Block::Thinking {
+                        id,
+                        content,
+                        streaming,
+                    } => {
+                        activity.push(ActivityEntry::Thinking {
+                            id: id.clone(),
+                            content: content.clone(),
+                            streaming: *streaming,
+                        });
+                    }
+                    Block::ToolCall(tc) => {
+                        activity.push(ActivityEntry::Tool { tc: tc.clone() });
+                    }
+                    Block::SystemNotice(notice) if notice.kind == "turn" => {}
+                    Block::Text { content, .. } if content.trim().is_empty() => {}
+                    other => {
+                        if !activity.is_empty() {
+                            let entries = std::mem::take(&mut activity);
+                            nodes.push(render_activity_group(
+                                &entries,
+                                session_id,
+                                unit.turn_id,
+                                group_idx,
+                                toggles,
+                                weak,
+                                cx,
+                            ));
+                            group_idx += 1;
+                        }
+                        nodes.push(render_basic_block(
+                            session_id,
+                            unit.turn_id,
+                            idx,
+                            other,
+                            weak,
+                            cx,
+                        ));
+                    }
+                }
+            }
+            if !activity.is_empty() {
+                let entries = std::mem::take(&mut activity);
+                nodes.push(render_activity_group(
+                    &entries,
+                    session_id,
+                    unit.turn_id,
+                    group_idx,
+                    toggles,
+                    weak,
+                    cx,
+                ));
+                group_idx += 1;
+            }
+
+            if unit.complete {
+                let answer = render_answer_text(&unit.blocks);
+                if !answer.trim().is_empty() {
+                    let copy_key = format!("copy-{}", unit.turn_id);
+                    let copied = toggles.get(&copy_key).copied().unwrap_or(false);
+                    let weak_copy = weak.clone();
+                    let key_copy = copy_key.clone();
+                    let text_copy = answer;
+                    nodes.push(
+                        h_flex()
+                            .w_full()
+                            .gap(px(4.))
+                            .items_center()
+                            .mt(px(2.))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "copy-answer-{}",
+                                    unit.turn_id
+                                )))
+                                .ghost()
+                                .xsmall()
+                                .icon(if copied {
+                                    IconName::Check
+                                } else {
+                                    IconName::Copy
+                                })
+                                .label(if copied { "已复制" } else { "复制" })
+                                .when(copied, |this| this.text_color(c.success))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        text_copy.clone(),
+                                    ));
+                                    if let Some(view) = weak_copy.upgrade() {
+                                        view.update(cx, |this, cx| {
+                                            if !this
+                                                .ui_toggles
+                                                .get(&key_copy)
+                                                .copied()
+                                                .unwrap_or(false)
+                                            {
+                                                this.toggle_ui(key_copy.clone(), false, cx);
+                                            }
+                                        });
+                                    }
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(10.))
+                .text_color(c.fg)
+                .children(nodes)
+                .into_any_element()
+        }
+    }
+}
+
 impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = crate::theme::palette(cx);
@@ -852,16 +2033,19 @@ impl Render for ChatView {
             )
         };
 
-        let signature: usize = turns
+        let units = build_render_units(&turns);
+        let signature: usize = units
             .iter()
-            .map(|t| {
-                t.blocks
+            .map(|unit| {
+                unit.blocks
                     .iter()
                     .map(|b| match b {
                         Block::Text { content, .. } => content.len(),
                         Block::Thinking { content, .. } => content.len(),
                         Block::ToolCall(tc) => {
-                            tc.input.len() + tc.result.as_ref().map(String::len).unwrap_or(0)
+                            tc.input.len()
+                                + tc.result.as_ref().map(String::len).unwrap_or(0)
+                                + tc.partial_result.as_ref().map(String::len).unwrap_or(0)
                         }
                         Block::SystemNotice(n) => n.detail.len(),
                         _ => 1,
@@ -870,32 +2054,32 @@ impl Render for ChatView {
             })
             .sum();
 
-        let turn_count = turns.len();
+        let unit_count = units.len();
         if self.rendered_session != active_id {
             self.rendered_session = active_id.clone();
-            self.last_turn_count = turn_count;
+            self.last_turn_count = unit_count;
             self.last_signature = signature;
             self.scroller
-                .update(cx, |state, cx| state.reset(turn_count, cx));
+                .update(cx, |state, cx| state.reset(unit_count, cx));
         } else {
-            if turn_count != self.last_turn_count {
-                if turn_count > self.last_turn_count {
-                    let added = turn_count - self.last_turn_count;
+            if unit_count != self.last_turn_count {
+                if unit_count > self.last_turn_count {
+                    let added = unit_count - self.last_turn_count;
                     self.scroller.update(cx, |state, cx| {
                         let _ = state.append(added, cx);
                     });
                 } else {
                     self.scroller
-                        .update(cx, |state, cx| state.reset(turn_count, cx));
+                        .update(cx, |state, cx| state.reset(unit_count, cx));
                 }
-                self.last_turn_count = turn_count;
+                self.last_turn_count = unit_count;
             }
             if signature != self.last_signature {
                 self.last_signature = signature;
-                if turn_count > 0 {
-                    let last = turn_count - 1;
+                if unit_count > 0 {
+                    let last = unit_count - 1;
                     self.scroller.update(cx, |state, cx| {
-                        let _ = state.remeasure_items(last..turn_count, cx);
+                        let _ = state.remeasure_items(last..unit_count, cx);
                     });
                 }
             }
@@ -976,16 +2160,26 @@ impl Render for ChatView {
         };
 
         let weak = cx.weak_entity();
-        let turns_snapshot = Rc::new(turns);
+        let units_snapshot = Rc::new(units);
+        let total_units = units_snapshot.len();
+        let toggles_snapshot = Rc::new(self.ui_toggles.clone());
         let active_snapshot = active_id.clone();
         let message_scroller = MessageScroller::new(
             "chat-messages",
             self.scroller.clone(),
             move |ix, _window, cx| {
-                let Some(turn) = turns_snapshot.get(ix) else {
+                let Some(unit) = units_snapshot.get(ix) else {
                     return div().into_any_element();
                 };
-                let row = ChatView::render_turn_static(turn, active_snapshot.as_deref(), &weak, cx);
+                let is_streaming = streaming && ix + 1 == total_units;
+                let row = render_unit_static(
+                    unit,
+                    active_snapshot.as_deref(),
+                    is_streaming,
+                    &toggles_snapshot,
+                    &weak,
+                    cx,
+                );
                 v_flex()
                     .w_full()
                     .max_w(px(840.))
