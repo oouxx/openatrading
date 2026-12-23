@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use crate::backend::{Backend, SubscriptionGuard};
 use crate::format;
 use crate::state::ActiveStockState;
-use crate::theme::palette;
+use crate::theme::{palette, Palette};
 use crate::ui::common;
 use crate::ui::streams::{normalize_symbol, pick_symbol_payload};
 
@@ -1284,12 +1284,7 @@ impl RolesView {
                 let side = js(t, "side");
                 let pnl = t.get("realized_pnl").and_then(Value::as_f64);
                 let cells = vec![
-                    common::cell_text(
-                        format::format_trade_time(js(t, "traded_at")),
-                        c.muted_fg,
-                        132.,
-                        false,
-                    ),
+                    trade_time_cell(js(t, "traded_at"), c),
                     common::cell_stacked(
                         js(t, "stock_name").to_string(),
                         js(t, "symbol").to_string(),
@@ -1355,7 +1350,7 @@ impl RolesView {
                         Table::new()
                             .id("trades-table")
                             .child(common::table_header(&[
-                                ("时间", 132.),
+                                ("时间", 112.),
                                 ("名称 / 代码", 0.0),
                                 ("方向", 54.),
                                 ("价格", 80.),
@@ -1375,12 +1370,7 @@ impl RolesView {
                 let pnl = h.get("realized_pnl").and_then(Value::as_f64);
                 let pct = h.get("realized_pct").and_then(Value::as_f64);
                 let cells = vec![
-                    common::cell_text(
-                        format::format_trade_time(js(h, "closed_at")),
-                        c.muted_fg,
-                        132.,
-                        false,
-                    ),
+                    trade_time_cell(js(h, "closed_at"), c),
                     common::cell_stacked(
                         js(h, "stock_name").to_string(),
                         js(h, "symbol").to_string(),
@@ -1452,7 +1442,7 @@ impl RolesView {
                         Table::new()
                             .id("closed-table")
                             .child(common::table_header(&[
-                                ("平仓时间", 132.),
+                                ("平仓时间", 112.),
                                 ("名称 / 代码", 0.0),
                                 ("成本 / 卖出", 108.),
                                 ("股数", 76.),
@@ -2542,6 +2532,23 @@ fn parse_search(value: &Value) -> Vec<SearchItem> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn trade_time_cell(value: &str, c: Palette) -> TableCell {
+    let formatted = format::format_trade_time(value);
+    let (date, time) = formatted
+        .split_once(' ')
+        .map(|(date, time)| (date.to_string(), time.to_string()))
+        .unwrap_or_else(|| (formatted, String::new()));
+    TableCell::new().w(px(112.)).flex_shrink_0().child(
+        v_flex()
+            .min_w_0()
+            .gap(px(1.))
+            .child(div().text_sm().text_color(c.muted_fg).child(date))
+            .when(!time.is_empty(), |this| {
+                this.child(div().text_xs().text_color(c.muted_fg).child(time))
+            }),
+    )
 }
 
 fn as_array(value: Value) -> Vec<Value> {
