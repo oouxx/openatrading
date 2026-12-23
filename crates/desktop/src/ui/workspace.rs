@@ -352,6 +352,8 @@ impl WorkspaceView {
                     };
                     let pane_stock = cx.new(|_| ActiveStockState { stock: initial });
                     let section = match kind {
+                        PaneKind::Detail => DetailSection::Overview,
+                        PaneKind::Kline => DetailSection::Kline,
                         PaneKind::Orderbook => DetailSection::Orderbook,
                         PaneKind::Metrics => DetailSection::Metrics,
                         PaneKind::Sectors => DetailSection::Sectors,

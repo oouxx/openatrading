@@ -896,6 +896,7 @@ impl KlineChartView {
         }
         h_flex()
             .w_full()
+            .flex_wrap()
             .gap(px(10.))
             .items_center()
             .px(px(6.))

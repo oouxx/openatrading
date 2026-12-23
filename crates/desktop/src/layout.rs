@@ -26,6 +26,7 @@ fn new_id(prefix: &str) -> String {
 pub enum PaneKind {
     Chat,
     Detail,
+    Kline,
     Watchlist,
     Roles,
     Orderbook,
@@ -62,9 +63,10 @@ impl PaneKind {
         PaneKind::Replay,
     ];
 
-    pub const SWITCHABLE: [PaneKind; 19] = [
+    pub const SWITCHABLE: [PaneKind; 20] = [
         PaneKind::Chat,
         PaneKind::Detail,
+        PaneKind::Kline,
         PaneKind::Watchlist,
         PaneKind::Roles,
         PaneKind::Orderbook,
@@ -88,6 +90,7 @@ impl PaneKind {
         match id {
             "chat" => Some(PaneKind::Chat),
             "detail" => Some(PaneKind::Detail),
+            "kline" => Some(PaneKind::Kline),
             "watchlist" => Some(PaneKind::Watchlist),
             "roles" => Some(PaneKind::Roles),
             "orderbook" => Some(PaneKind::Orderbook),
@@ -114,6 +117,7 @@ impl PaneKind {
         match self {
             PaneKind::Chat => "chat",
             PaneKind::Detail => "detail",
+            PaneKind::Kline => "kline",
             PaneKind::Watchlist => "watchlist",
             PaneKind::Roles => "roles",
             PaneKind::Orderbook => "orderbook",
@@ -139,6 +143,7 @@ impl PaneKind {
         match self {
             PaneKind::Chat => "对话",
             PaneKind::Detail => "个股详情",
+            PaneKind::Kline => "K线",
             PaneKind::Watchlist => "自选",
             PaneKind::Roles => "模拟盘",
             PaneKind::Orderbook => "五档行情",
@@ -163,7 +168,8 @@ impl PaneKind {
     pub fn icon(self) -> IconName {
         match self {
             PaneKind::Chat => IconName::MessageSquare,
-            PaneKind::Detail => IconName::ChartCandlestick,
+            PaneKind::Detail => IconName::FileText,
+            PaneKind::Kline => IconName::ChartCandlestick,
             PaneKind::Watchlist => IconName::Star,
             PaneKind::Roles => IconName::Wallet,
             PaneKind::Orderbook => IconName::Layers,
@@ -210,14 +216,18 @@ impl PaneKind {
     pub fn is_stock_pane(self) -> bool {
         matches!(
             self,
-            PaneKind::Detail | PaneKind::Orderbook | PaneKind::Metrics | PaneKind::Sectors
+            PaneKind::Detail
+                | PaneKind::Kline
+                | PaneKind::Orderbook
+                | PaneKind::Metrics
+                | PaneKind::Sectors
         )
     }
 
     pub fn default_weight(self) -> f32 {
         match self {
             PaneKind::Chat => 420.,
-            PaneKind::Detail => 480.,
+            PaneKind::Detail | PaneKind::Kline => 480.,
             PaneKind::Watchlist => 340.,
             PaneKind::Roles | PaneKind::Trade => 520.,
             PaneKind::Orderbook => 300.,
@@ -1296,12 +1306,7 @@ impl ShortcutModel {
         cx.notify();
     }
 
-    pub fn set_combo(
-        &mut self,
-        layout_id: &str,
-        combo: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_combo(&mut self, layout_id: &str, combo: Option<String>, cx: &mut Context<Self>) {
         self.combos.insert(layout_id.to_string(), combo);
         self.save();
         cx.notify();

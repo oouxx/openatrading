@@ -19,7 +19,7 @@ use gpui_kit::component::{
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{PopupMenu, PopupMenuItem},
+    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
     tab::{Tab, TabBar},
@@ -1657,10 +1657,10 @@ impl MarketView {
                                 }),
                         )
                         .child(
-                            div()
-                                .text_sm()
-                                .text_color(c.pct(pcp))
-                                .child(pcp.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                            div().text_sm().text_color(c.pct(pcp)).child(
+                                pcp.map(|v| format::fmt_pct(v * 100.0))
+                                    .unwrap_or_else(|| "—".into()),
+                            ),
                         )
                         .into_any_element(),
                 );

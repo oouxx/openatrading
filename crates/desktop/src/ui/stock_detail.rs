@@ -28,7 +28,12 @@ use crate::ui::streams::{normalize_symbol, pick_symbol_payload};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailSection {
+    /// 完整详情（全市场右侧面板使用）：概览 + K 线。
     All,
+    /// 个股详情面板：概览、指标、盘口、板块与资金流，不含 K 线。
+    Overview,
+    /// 独立 K 线面板：仅 K 线图与周期切换。
+    Kline,
     Metrics,
     Orderbook,
     Sectors,
@@ -481,6 +486,36 @@ impl StockDetailView {
         .detach();
     }
 
+    fn kline_period_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        ToggleGroup::new("kline-period")
+            .small()
+            .outline()
+            .segmented()
+            .single()
+            .accessibility_label("K 线周期")
+            .children(
+                [
+                    ("minute", "分时"),
+                    ("day", "日K"),
+                    ("week", "周K"),
+                    ("month", "月K"),
+                ]
+                .into_iter()
+                .map(|(key, label)| {
+                    Toggle::new(format!("period-{key}"))
+                        .label(label)
+                        .checked(self.period == key)
+                }),
+            )
+            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                if let Some(idx) = checked.iter().position(|v| *v) {
+                    let key = ["minute", "day", "week", "month"][idx];
+                    this.set_period(key, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let Some(symbol) = self.symbol.clone() else {
@@ -505,6 +540,129 @@ impl StockDetailView {
         } else {
             self.name.clone()
         };
+
+        let compact_header = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(8.))
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_semibold()
+                    .child(display_name.clone()),
+            )
+            .child(
+                Button::new("detail-watchlist-compact")
+                    .ghost()
+                    .xsmall()
+                    .icon(if self.in_watchlist {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    })
+                    .tooltip(if self.in_watchlist {
+                        "取消自选"
+                    } else {
+                        "添加自选"
+                    })
+                    .disabled(self.watchlist_busy)
+                    .when(self.in_watchlist, |button| button.text_color(c.primary))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_watchlist(cx);
+                    })),
+            )
+            .when_some(self.stream_error.clone(), |this, _err| {
+                this.child(common::chip("行情流异常", c.warning, c.muted))
+            })
+            .when_some(self.watchlist_error.clone(), |this, err| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(c.danger)
+                        .child(err),
+                )
+            });
+
+        if self.section == DetailSection::Kline {
+            let mut pane = v_flex()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .p(px(12.))
+                .gap(px(10.))
+                .child(compact_header);
+            let error = self.kline_error.clone();
+            let loading = self.kline_loading && self.candles.is_empty();
+            let has_chart = !self.candles.is_empty();
+            let mut chart_box = v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(c.border)
+                .bg(c.surface)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .border_b_1()
+                        .border_color(c.hairline)
+                        .child(div().text_sm().font_medium().text_color(c.fg).child("K 线"))
+                        .child(self.kline_period_control(cx)),
+                );
+            if let Some(err) = error {
+                chart_box = chart_box.child(
+                    h_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .child(div().text_xs().text_color(c.danger).child(err))
+                        .child(
+                            Button::new("retry-kline-panel")
+                                .outline()
+                                .xsmall()
+                                .label("重试")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reload_kline(cx);
+                                })),
+                        ),
+                );
+            } else if loading {
+                chart_box = chart_box.child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .child(div().text_xs().text_color(c.muted_fg).child("K 线加载中…")),
+                );
+            } else if has_chart {
+                chart_box =
+                    chart_box.child(div().flex_1().min_h_0().w_full().child(self.chart.clone()));
+            } else {
+                chart_box = chart_box.child(
+                    v_flex().flex_1().items_center().justify_center().child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("暂无 K 线数据"),
+                    ),
+                );
+            }
+            pane = pane.child(chart_box);
+            return pane.into_any_element();
+        }
 
         let quote = self.quote.clone().unwrap_or(Value::Null);
         let last_px = num_at(&quote, "last_px");
@@ -588,54 +746,6 @@ impl StockDetailView {
                         },
                     ),
             );
-
-        let compact_header = h_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(8.))
-            .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_semibold()
-                    .child(display_name.clone()),
-            )
-            .child(
-                Button::new("detail-watchlist-compact")
-                    .ghost()
-                    .xsmall()
-                    .icon(if self.in_watchlist {
-                        IconName::StarFill
-                    } else {
-                        IconName::Star
-                    })
-                    .tooltip(if self.in_watchlist {
-                        "取消自选"
-                    } else {
-                        "添加自选"
-                    })
-                    .disabled(self.watchlist_busy)
-                    .when(self.in_watchlist, |button| button.text_color(c.primary))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_watchlist(cx);
-                    })),
-            )
-            .when_some(self.stream_error.clone(), |this, _err| {
-                this.child(common::chip("行情流异常", c.warning, c.muted))
-            })
-            .when_some(self.watchlist_error.clone(), |this, err| {
-                this.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(c.danger)
-                        .child(err),
-                )
-            });
 
         let book = self.orderbook.as_ref();
         let prev_close = quote
@@ -731,34 +841,7 @@ impl StockDetailView {
             .items_center()
             .justify_between()
             .child(div().text_sm().font_medium().text_color(c.fg).child("K 线"))
-            .child(
-                ToggleGroup::new("kline-period")
-                    .small()
-                    .outline()
-                    .segmented()
-                    .single()
-                    .accessibility_label("K 线周期")
-                    .children(
-                        [
-                            ("minute", "分时"),
-                            ("day", "日K"),
-                            ("week", "周K"),
-                            ("month", "月K"),
-                        ]
-                        .into_iter()
-                        .map(|(key, label)| {
-                            Toggle::new(format!("period-{key}"))
-                                .label(label)
-                                .checked(self.period == key)
-                        }),
-                    )
-                    .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
-                        if let Some(idx) = checked.iter().position(|v| *v) {
-                            let key = ["minute", "day", "week", "month"][idx];
-                            this.set_period(key, cx);
-                        }
-                    })),
-            );
+            .child(self.kline_period_control(cx));
         let kline_section = GroupBox::new()
             .outline()
             .title(kline_title)
@@ -785,7 +868,12 @@ impl StockDetailView {
                 this.child(div().text_xs().text_color(c.muted_fg).child("K 线加载中…"))
             })
             .when(!self.candles.is_empty(), |this| {
-                this.child(div().w_full().h(px(380.)).child(self.chart.clone()))
+                let chart_height = if self.section == DetailSection::Kline {
+                    420.
+                } else {
+                    380.
+                };
+                this.child(div().w_full().h(px(chart_height)).child(self.chart.clone()))
             });
 
         let orderbook_section = render_orderbook(self.orderbook.as_ref(), prev_close, cx, c);
@@ -907,7 +995,7 @@ impl StockDetailView {
                 }))
         };
 
-        let is_all = self.section == DetailSection::All;
+        let is_overview = matches!(self.section, DetailSection::All | DetailSection::Overview);
         v_flex()
             .id("stock-detail-scroll")
             .size_full()
@@ -915,22 +1003,37 @@ impl StockDetailView {
             .overflow_y_scrollbar()
             .p(px(16.))
             .gap(px(12.))
-            .when(is_all, |this| this.child(header))
-            .when(!is_all, |this| this.child(compact_header))
+            .when(is_overview, |this| this.child(header))
+            .when(!is_overview, |this| this.child(compact_header))
             .when(
-                matches!(self.section, DetailSection::All | DetailSection::Metrics),
+                matches!(
+                    self.section,
+                    DetailSection::All | DetailSection::Overview | DetailSection::Metrics
+                ),
                 |this| this.child(metrics_grid),
             )
-            .when(is_all, |this| this.child(kline_section))
             .when(
-                matches!(self.section, DetailSection::All | DetailSection::Orderbook),
+                matches!(self.section, DetailSection::All | DetailSection::Kline),
+                |this| this.child(kline_section),
+            )
+            .when(
+                matches!(
+                    self.section,
+                    DetailSection::All | DetailSection::Overview | DetailSection::Orderbook
+                ),
                 |this| this.child(orderbook_section),
             )
             .when(
-                matches!(self.section, DetailSection::All | DetailSection::Sectors),
+                matches!(
+                    self.section,
+                    DetailSection::All | DetailSection::Overview | DetailSection::Sectors
+                ),
                 |this| this.child(sectors_section),
             )
-            .when(is_all, |this| this.child(fund_section))
+            .when(
+                matches!(self.section, DetailSection::All | DetailSection::Overview),
+                |this| this.child(fund_section),
+            )
             .into_any_element()
     }
 }
