@@ -869,6 +869,21 @@ impl Backend {
         })
     }
 
+    pub fn update_mcp_server(
+        &self,
+        name: String,
+        payload: Value,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.state.clone();
+        self.run_sync(move || {
+            let payload: McpServerPayload =
+                serde_json::from_value(payload).map_err(|e| format!("配置不合法：{e}"))?;
+            mcp::update_mcp_server_data(&state, &name, payload)
+                .map(|_| json!({"ok": true}))
+                .map_err(mcp_error)
+        })
+    }
+
     pub fn delete_mcp_server(
         &self,
         name: String,

@@ -17,7 +17,7 @@ use gpui_kit::component::{
     form::{field, v_form},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     scroll::ScrollableElement as _,
     sidebar::{
         Sidebar, SidebarCollapsible, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
@@ -33,6 +33,7 @@ use crate::format;
 use crate::layout::{format_combo, LayoutModel, ShortcutModel};
 use crate::prefs::UiPrefs;
 use crate::theme::{self, palette};
+use crate::ui::common;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsTab {
@@ -100,6 +101,9 @@ pub struct OpenWorkspace;
 
 struct SkillEditor {
     original_name: Option<String>,
+    scope: String,
+    file_path: String,
+    readonly: bool,
     name: Entity<InputState>,
     description: Entity<InputState>,
     content: Entity<TextareaState>,
@@ -133,6 +137,9 @@ pub struct SettingsView {
     skills_error: Option<String>,
     skills_message: Option<(bool, String)>,
     skill_editor: Option<SkillEditor>,
+    skills_search: Entity<InputState>,
+    skills_search_text: String,
+    skill_tab: &'static str,
     // Extensions
     extensions: Vec<Value>,
     ext_loaded: bool,
@@ -163,11 +170,15 @@ pub struct SettingsView {
     mcp_error: Option<String>,
     mcp_message: Option<(bool, String)>,
     mcp_transport: &'static str,
+    mcp_exposure: &'static str,
+    mcp_editing_original: Option<String>,
     mcp_show_add: bool,
     mcp_name: Entity<InputState>,
     mcp_command: Entity<InputState>,
     mcp_args: Entity<InputState>,
     mcp_url: Entity<InputState>,
+    mcp_search: Entity<InputState>,
+    mcp_search_text: String,
     mcp_test: Option<(String, bool, String)>,
     // Cache
     cache_stats: Option<Value>,
@@ -196,6 +207,17 @@ impl SettingsView {
         };
         let _ = mk;
         let key_input = cx.new(|cx| InputState::new(window, cx).placeholder("API Key"));
+        let skills_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索技能…"));
+        let skills_search_sub = cx.subscribe_in(
+            &skills_search,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.skills_search_text = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let ext_setting_input = cx.new(|cx| InputState::new(window, cx).placeholder("设置值"));
         let tg_token =
             cx.new(|cx| InputState::new(window, cx).placeholder("Bot Token（留空保持不变）"));
@@ -211,6 +233,17 @@ impl SettingsView {
         let mcp_args = cx.new(|cx| InputState::new(window, cx).placeholder("参数，空格分隔"));
         let mcp_url =
             cx.new(|cx| InputState::new(window, cx).placeholder("URL，如 https://example.com/mcp"));
+        let mcp_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索 MCP 服务器…"));
+        let mcp_search_sub = cx.subscribe_in(
+            &mcp_search,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.mcp_search_text = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let layout_rename = cx.new(|cx| InputState::new(window, cx).placeholder("布局名称"));
         let layout_import_text =
             cx.new(|cx| TextareaState::new(window, cx).placeholder("粘贴布局 JSON…"));
@@ -244,6 +277,9 @@ impl SettingsView {
             skills_error: None,
             skills_message: None,
             skill_editor: None,
+            skills_search,
+            skills_search_text: String::new(),
+            skill_tab: "manifest",
             extensions: Vec::new(),
             ext_loaded: false,
             ext_error: None,
@@ -271,11 +307,15 @@ impl SettingsView {
             mcp_error: None,
             mcp_message: None,
             mcp_transport: "stdio",
+            mcp_exposure: "direct",
+            mcp_editing_original: None,
             mcp_show_add: false,
             mcp_name,
             mcp_command,
             mcp_args,
             mcp_url,
+            mcp_search,
+            mcp_search_text: String::new(),
             mcp_test: None,
             cache_stats: None,
             cache_message: None,
@@ -284,7 +324,7 @@ impl SettingsView {
             update_check: None,
             update_checking: false,
             update_error: None,
-            _subs: vec![layout_sub, shortcut_sub],
+            _subs: vec![layout_sub, shortcut_sub, skills_search_sub, mcp_search_sub],
         };
         view.apply_config(config);
         view
@@ -546,13 +586,28 @@ impl SettingsView {
             .as_ref()
             .and_then(|v| v.get("name").and_then(Value::as_str))
             .map(str::to_string);
+        let scope = existing
+            .as_ref()
+            .and_then(|v| v.get("scope").and_then(Value::as_str))
+            .unwrap_or("user")
+            .to_string();
+        let file_path = existing
+            .as_ref()
+            .and_then(|v| v.get("file_path").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        let readonly = existing.is_some() && scope != "user";
         self.skill_editor = Some(SkillEditor {
             original_name,
+            scope,
+            file_path,
+            readonly,
             name: name_input,
             description: desc_input,
             content: content_input,
             disable_invocation: disable,
         });
+        self.skill_tab = "manifest";
         self.skills_message = None;
         cx.notify();
     }
@@ -561,13 +616,63 @@ impl SettingsView {
         let Some(editor) = &self.skill_editor else {
             return;
         };
+        if editor.readonly {
+            self.skills_message = Some((false, "只读技能不能在这里保存".into()));
+            cx.notify();
+            return;
+        }
         let name = editor.name.read(cx).value().trim().to_string();
-        let description = editor.description.read(cx).value().trim().to_string();
+        let description = editor
+            .description
+            .read(cx)
+            .value()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let content = editor.content.read(cx).value().to_string();
         let disable = editor.disable_invocation;
         let original_name = editor.original_name.clone();
         if name.is_empty() {
             self.skills_message = Some((false, "请填写技能名称".into()));
+            cx.notify();
+            return;
+        }
+        if original_name.is_none() {
+            if name.len() > 64 {
+                self.skills_message = Some((false, "技能名称不能超过 64 个字符".into()));
+                cx.notify();
+                return;
+            }
+            let valid = !name.starts_with('-')
+                && !name.ends_with('-')
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+            if !valid {
+                self.skills_message = Some((
+                    false,
+                    "名称只能使用小写字母、数字和连字符，且不能以连字符开头或结尾".into(),
+                ));
+                cx.notify();
+                return;
+            }
+            if self
+                .skills
+                .iter()
+                .any(|skill| skill.get("name").and_then(Value::as_str) == Some(name.as_str()))
+            {
+                self.skills_message = Some((false, "已存在同名技能，请换一个名称".into()));
+                cx.notify();
+                return;
+            }
+        }
+        if description.is_empty() {
+            self.skills_message = Some((false, "请填写技能描述".into()));
+            cx.notify();
+            return;
+        }
+        if description.chars().count() > 1024 {
+            self.skills_message = Some((false, "技能描述不能超过 1024 个字符".into()));
             cx.notify();
             return;
         }
@@ -585,7 +690,12 @@ impl SettingsView {
                 match res {
                     Ok(_) => {
                         view.skills_message = Some((true, format!("技能「{name}」已保存")));
-                        view.skill_editor = None;
+                        if let Some(editor) = &mut view.skill_editor {
+                            editor.original_name = Some(name.clone());
+                            editor.scope = "user".into();
+                            editor.readonly = false;
+                            editor.file_path.clear();
+                        }
                         view.load_skills(cx);
                     }
                     Err(e) => view.skills_message = Some((false, format!("保存失败：{e}"))),
@@ -596,6 +706,31 @@ impl SettingsView {
         .detach();
     }
 
+    fn confirm_delete_skill(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let del_name = name.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak_ok = weak.clone();
+            let del_name_ok = del_name.clone();
+            alert
+                .title("删除技能")
+                .description(SharedString::from(format!(
+                    "删除会连同技能目录一起移除技能「{del_name}」中的 SKILL.md 与附带文件，无法恢复。"
+                )))
+                .ok_text("确认删除")
+                .cancel_text("取消")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    if let Some(root) = weak_ok.clone().upgrade() {
+                        root.update(cx, |this, cx| {
+                            this.delete_skill(del_name_ok.clone(), cx);
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
     fn delete_skill(&mut self, name: String, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
@@ -604,6 +739,14 @@ impl SettingsView {
                 match res {
                     Ok(_) => {
                         view.skills_message = Some((true, format!("技能「{name}」已删除")));
+                        if view
+                            .skill_editor
+                            .as_ref()
+                            .and_then(|editor| editor.original_name.as_deref())
+                            == Some(name.as_str())
+                        {
+                            view.skill_editor = None;
+                        }
                         view.load_skills(cx);
                     }
                     Err(e) => view.skills_message = Some((false, format!("删除失败：{e}"))),
@@ -915,6 +1058,113 @@ impl SettingsView {
         .detach();
     }
 
+    fn open_mcp_editor(
+        &mut self,
+        server: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mcp_message = None;
+        self.mcp_test = None;
+        match server {
+            Some(server) => {
+                let name = server
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let transport = server.get("transport").cloned().unwrap_or(Value::Null);
+                let ttype = transport
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stdio");
+                self.mcp_transport = match ttype {
+                    "http" => "http",
+                    "sse" => "sse",
+                    _ => "stdio",
+                };
+                let exposure = server
+                    .get("exposure")
+                    .and_then(Value::as_str)
+                    .unwrap_or("direct");
+                self.mcp_exposure = match exposure {
+                    "hidden" => "hidden",
+                    "deferred" | "codemode" => "deferred",
+                    _ => "direct",
+                };
+                let command = transport
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let args = transport
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                let url = transport
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.mcp_editing_original = Some(name.clone());
+                self.mcp_name
+                    .update(cx, |state, cx| state.set_value(name, window, cx));
+                self.mcp_command
+                    .update(cx, |state, cx| state.set_value(command, window, cx));
+                self.mcp_args
+                    .update(cx, |state, cx| state.set_value(args, window, cx));
+                self.mcp_url
+                    .update(cx, |state, cx| state.set_value(url, window, cx));
+            }
+            None => {
+                self.mcp_editing_original = None;
+                self.mcp_transport = "stdio";
+                self.mcp_exposure = "direct";
+                self.mcp_name
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.mcp_command
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.mcp_args
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.mcp_url
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+        self.mcp_show_add = true;
+        cx.notify();
+    }
+
+    fn confirm_delete_mcp(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let del_name = name.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak_ok = weak.clone();
+            let del_name_ok = del_name.clone();
+            alert
+                .title("删除 MCP 服务器")
+                .description(SharedString::from(format!(
+                    "删除「{del_name}」后，之后新建的会话将无法再使用该服务器。"
+                )))
+                .ok_text("确认删除")
+                .cancel_text("取消")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    if let Some(root) = weak_ok.clone().upgrade() {
+                        root.update(cx, |this, cx| {
+                            this.delete_mcp(del_name_ok.clone(), cx);
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
     fn delete_mcp(&mut self, name: String, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
@@ -923,6 +1173,10 @@ impl SettingsView {
                 match res {
                     Ok(_) => {
                         view.mcp_message = Some((true, format!("已删除 {name}")));
+                        if view.mcp_editing_original.as_deref() == Some(name.as_str()) {
+                            view.mcp_editing_original = None;
+                            view.mcp_show_add = false;
+                        }
                         view.load_mcp(cx);
                     }
                     Err(e) => view.mcp_message = Some((false, format!("删除失败：{e}"))),
@@ -975,6 +1229,21 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        let existing_transport = self
+            .mcp_editing_original
+            .as_ref()
+            .and_then(|original| {
+                self.mcp_servers.iter().find(|server| {
+                    server.get("name").and_then(Value::as_str) == Some(original.as_str())
+                })
+            })
+            .and_then(|server| server.get("transport"))
+            .cloned();
+        let existing_type = existing_transport
+            .as_ref()
+            .and_then(|t| t.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let transport_json = match transport {
             "stdio" => {
                 if command.is_empty() {
@@ -987,7 +1256,19 @@ impl SettingsView {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .collect();
-                json!({"type": "stdio", "command": command, "args": arg_list, "env": {}})
+                let mut obj =
+                    json!({"type": "stdio", "command": command, "args": arg_list, "env": {}});
+                if existing_type == "stdio" {
+                    if let Some(existing) = &existing_transport {
+                        if let Some(env) = existing.get("env") {
+                            obj["env"] = env.clone();
+                        }
+                        if let Some(cwd) = existing.get("cwd") {
+                            obj["cwd"] = cwd.clone();
+                        }
+                    }
+                }
+                obj
             }
             "http" => {
                 if url.is_empty() {
@@ -995,7 +1276,16 @@ impl SettingsView {
                     cx.notify();
                     return;
                 }
-                json!({"type": "http", "url": url, "headers": {}})
+                let mut obj = json!({"type": "http", "url": url, "headers": {}});
+                if existing_type == "http" {
+                    if let Some(headers) = existing_transport
+                        .as_ref()
+                        .and_then(|existing| existing.get("headers"))
+                    {
+                        obj["headers"] = headers.clone();
+                    }
+                }
+                obj
             }
             _ => {
                 if url.is_empty() {
@@ -1003,17 +1293,41 @@ impl SettingsView {
                     cx.notify();
                     return;
                 }
-                json!({"type": "sse", "url": url, "headers": {}})
+                let mut obj = json!({"type": "sse", "url": url, "headers": {}});
+                if existing_type == "sse" {
+                    if let Some(headers) = existing_transport
+                        .as_ref()
+                        .and_then(|existing| existing.get("headers"))
+                    {
+                        obj["headers"] = headers.clone();
+                    }
+                }
+                obj
             }
         };
-        let payload = json!({"name": name, "enabled": true, "transport": transport_json});
+        let exposure = self.mcp_exposure;
+        let payload = json!({
+            "name": name,
+            "enabled": true,
+            "transport": transport_json,
+            "exposure": exposure,
+        });
+        let editing_original = self.mcp_editing_original.clone();
         let backend = self.backend.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let res = backend.add_mcp_server(payload).await;
+            let res = match editing_original.clone() {
+                Some(original) => backend.update_mcp_server(original, payload).await,
+                None => backend.add_mcp_server(payload).await,
+            };
             let _ = this.update_in(cx, |view, window, cx| {
                 match res {
                     Ok(_) => {
-                        view.mcp_message = Some((true, format!("已添加 {name}")));
+                        let verb = if editing_original.is_some() {
+                            "已更新"
+                        } else {
+                            "已添加"
+                        };
+                        view.mcp_message = Some((true, format!("{verb} {name}")));
                         view.mcp_name
                             .update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_command
@@ -1022,9 +1336,10 @@ impl SettingsView {
                             .update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_url.update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_show_add = false;
+                        view.mcp_editing_original = None;
                         view.load_mcp(cx);
                     }
-                    Err(e) => view.mcp_message = Some((false, format!("添加失败：{e}"))),
+                    Err(e) => view.mcp_message = Some((false, format!("保存失败：{e}"))),
                 }
                 cx.notify();
             });
@@ -1671,38 +1986,42 @@ impl SettingsView {
                                     });
                                     cx.spawn_in(window, async move |this, cx| {
                                         let result = rx.await;
-                                        let _ = this.update_in(cx, |view, window, cx| match result {
-                                            Ok(Ok(Some(paths))) => {
-                                                if let Some(path) = paths.first() {
-                                                    match std::fs::read_to_string(path) {
-                                                        Ok(text) => {
-                                                            view.layout_import_text.update(
-                                                                cx,
-                                                                |state, cx| {
-                                                                    state.set_value(text, window, cx)
-                                                                },
-                                                            );
-                                                            view.layout_transfer_message = None;
-                                                        }
-                                                        Err(e) => {
-                                                            view.layout_transfer_message = Some((
-                                                                false,
-                                                                format!("读取文件失败：{e}"),
-                                                            ))
+                                        let _ =
+                                            this.update_in(cx, |view, window, cx| match result {
+                                                Ok(Ok(Some(paths))) => {
+                                                    if let Some(path) = paths.first() {
+                                                        match std::fs::read_to_string(path) {
+                                                            Ok(text) => {
+                                                                view.layout_import_text.update(
+                                                                    cx,
+                                                                    |state, cx| {
+                                                                        state.set_value(
+                                                                            text, window, cx,
+                                                                        )
+                                                                    },
+                                                                );
+                                                                view.layout_transfer_message = None;
+                                                            }
+                                                            Err(e) => {
+                                                                view.layout_transfer_message =
+                                                                    Some((
+                                                                        false,
+                                                                        format!(
+                                                                            "读取文件失败：{e}"
+                                                                        ),
+                                                                    ))
+                                                            }
                                                         }
                                                     }
+                                                    cx.notify();
                                                 }
-                                                cx.notify();
-                                            }
-                                            Ok(Err(e)) => {
-                                                view.layout_transfer_message = Some((
-                                                    false,
-                                                    format!("选择文件失败：{e}"),
-                                                ));
-                                                cx.notify();
-                                            }
-                                            _ => {}
-                                        });
+                                                Ok(Err(e)) => {
+                                                    view.layout_transfer_message =
+                                                        Some((false, format!("选择文件失败：{e}")));
+                                                    cx.notify();
+                                                }
+                                                _ => {}
+                                            });
                                     })
                                     .detach();
                                 })),
@@ -1824,12 +2143,8 @@ impl SettingsView {
                                     let suggested = if this.layout_export_all {
                                         "openatrading-layouts.json".to_string()
                                     } else {
-                                        let name = this
-                                            .layout
-                                            .read(cx)
-                                            .active_layout()
-                                            .name
-                                            .clone();
+                                        let name =
+                                            this.layout.read(cx).active_layout().name.clone();
                                         let safe: String = name
                                             .chars()
                                             .map(|ch| {
@@ -1845,40 +2160,38 @@ impl SettingsView {
                                             .collect();
                                         format!("openatrading-layout-{safe}.json")
                                     };
-                                    let rx =
-                                        cx.prompt_for_new_path(&dir, Some(suggested.as_str()));
+                                    let rx = cx.prompt_for_new_path(&dir, Some(suggested.as_str()));
                                     cx.spawn_in(window, async move |this, cx| {
                                         let result = rx.await;
-                                        let _ = this.update_in(cx, |view, _window, cx| match result {
-                                            Ok(Ok(Some(path))) => {
-                                                match std::fs::write(&path, json) {
-                                                    Ok(()) => {
-                                                        view.layout_transfer_message = Some((
-                                                            true,
-                                                            format!(
-                                                                "已保存到 {}",
-                                                                path.display()
-                                                            ),
-                                                        ));
+                                        let _ =
+                                            this.update_in(cx, |view, _window, cx| match result {
+                                                Ok(Ok(Some(path))) => {
+                                                    match std::fs::write(&path, json) {
+                                                        Ok(()) => {
+                                                            view.layout_transfer_message = Some((
+                                                                true,
+                                                                format!(
+                                                                    "已保存到 {}",
+                                                                    path.display()
+                                                                ),
+                                                            ));
+                                                        }
+                                                        Err(e) => {
+                                                            view.layout_transfer_message = Some((
+                                                                false,
+                                                                format!("保存失败：{e}"),
+                                                            ));
+                                                        }
                                                     }
-                                                    Err(e) => {
-                                                        view.layout_transfer_message = Some((
-                                                            false,
-                                                            format!("保存失败：{e}"),
-                                                        ));
-                                                    }
+                                                    cx.notify();
                                                 }
-                                                cx.notify();
-                                            }
-                                            Ok(Err(e)) => {
-                                                view.layout_transfer_message = Some((
-                                                    false,
-                                                    format!("保存失败：{e}"),
-                                                ));
-                                                cx.notify();
-                                            }
-                                            _ => {}
-                                        });
+                                                Ok(Err(e)) => {
+                                                    view.layout_transfer_message =
+                                                        Some((false, format!("保存失败：{e}")));
+                                                    cx.notify();
+                                                }
+                                                _ => {}
+                                            });
                                     })
                                     .detach();
                                 })),
@@ -2327,153 +2640,89 @@ impl SettingsView {
 
     fn render_skills(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
-        let mut children: Vec<AnyElement> = Vec::new();
-        children.push(
-            h_flex()
-                .w_full()
-                .gap(px(8.))
-                .items_center()
-                .child(
-                    v_flex()
-                        .gap(px(2.))
-                        .child(div().text_sm().font_medium().child("技能"))
-                        .child(div().text_xs().text_color(c.muted_fg).child(
-                            "SKILL.md 通过 /skill:<name> 按需加载；目录：~/.pi-rs/agent/skills",
-                        )),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("new-skill")
-                        .primary()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("新建技能")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_skill_editor(None, window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("refresh-skills")
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .label("刷新")
-                        .on_click(cx.listener(|this, _, _, cx| this.load_skills(cx))),
-                )
-                .into_any_element(),
-        );
-        if let Some((ok, msg)) = &self.skills_message {
-            children.push(
-                div()
-                    .text_xs()
-                    .text_color(if *ok { c.success } else { c.danger })
-                    .child(msg.clone())
-                    .into_any_element(),
+        let header = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .items_center()
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(div().text_sm().font_medium().child("技能"))
+                    .child(div().text_xs().text_color(c.muted_fg).child(
+                        "SKILL.md 通过 /skill:<name> 按需加载；目录：~/.pi-rs/agent/skills",
+                    )),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("new-skill")
+                    .primary()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label("新建技能")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_skill_editor(None, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("refresh-skills")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label("刷新")
+                    .on_click(cx.listener(|this, _, _, cx| this.load_skills(cx))),
             );
-        }
-        if let Some(editor) = &self.skill_editor {
-            let original_name = editor.original_name.clone();
-            children.push(
-                GroupBox::new()
-                    .outline()
-                    .title(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .child(if original_name.is_some() {
-                                "编辑技能"
-                            } else {
-                                "新建技能"
-                            }),
-                    )
-                    .content_style(StyleRefinement::default().p_3())
-                    .child(
-                        v_form()
-                            .gap(px(8.))
-                            .child(
-                                field()
-                                    .label("名称")
-                                    .child(Input::new(&editor.name).small()),
-                            )
-                            .child(
-                                field()
-                                    .label("描述")
-                                    .child(Input::new(&editor.description).small()),
-                            )
-                            .child(
-                                field()
-                                    .label("SKILL.md")
-                                    .items_start()
-                                    .child(Textarea::new(&editor.content).h(px(220.)).w_full()),
-                            )
-                            .child(
-                                field().label_indent(false).child(
-                                    Checkbox::new("skill-disable-invocation")
-                                        .label("禁止模型主动调用（仅手动 /skill 使用）")
-                                        .checked(editor.disable_invocation)
-                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                            if let Some(editor) = &mut this.skill_editor {
-                                                editor.disable_invocation = *checked;
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                            )
-                            .footer(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .child(
-                                        Button::new("save-skill")
-                                            .primary()
-                                            .small()
-                                            .label("保存技能")
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.save_skill(cx)),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("cancel-skill")
-                                            .ghost()
-                                            .small()
-                                            .label("取消")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.skill_editor = None;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if self.skills_loading {
-            children.push(
-                div()
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .child("加载中…")
-                    .into_any_element(),
-            );
-        }
-        if let Some(err) = &self.skills_error {
-            children.push(
-                div()
-                    .text_xs()
-                    .text_color(c.danger)
-                    .child(format!("加载失败：{err}"))
-                    .into_any_element(),
-            );
-        }
-        if self.skills.is_empty() && !self.skills_loading && self.skills_error.is_none() {
-            children.push(
-                div()
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .child("还没有技能，点击「新建技能」创建第一个 SKILL.md")
-                    .into_any_element(),
-            );
-        }
-        for skill in &self.skills {
+
+        let needle = self.skills_search_text.trim().to_lowercase();
+        let scope_rank = |skill: &Value| -> u8 {
+            match skill.get("scope").and_then(Value::as_str).unwrap_or("user") {
+                "user" => 0,
+                "project" => 1,
+                "temporary" => 2,
+                _ => 9,
+            }
+        };
+        let mut filtered: Vec<Value> = self
+            .skills
+            .iter()
+            .filter(|skill| {
+                if needle.is_empty() {
+                    return true;
+                }
+                let name = skill.get("name").and_then(Value::as_str).unwrap_or("");
+                let description = skill
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let path = skill.get("file_path").and_then(Value::as_str).unwrap_or("");
+                name.to_lowercase().contains(&needle)
+                    || description.to_lowercase().contains(&needle)
+                    || path.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect();
+        filtered.sort_by(|a, b| {
+            scope_rank(a).cmp(&scope_rank(b)).then_with(|| {
+                let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+                let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+                na.cmp(nb)
+            })
+        });
+
+        let selected_name = self
+            .skill_editor
+            .as_ref()
+            .and_then(|editor| editor.original_name.clone());
+        let scope_chip = |scope: &str| -> AnyElement {
+            let (label, color) = match scope {
+                "project" => ("项目", c.primary),
+                "temporary" => ("临时", c.warning),
+                _ => ("用户", c.muted_fg),
+            };
+            chip(label, color, c.muted)
+        };
+
+        let mut list_rows: Vec<AnyElement> = Vec::new();
+        for skill in &filtered {
             let name = skill
                 .get("name")
                 .and_then(Value::as_str)
@@ -2493,60 +2742,410 @@ impl SettingsView {
                 .get("disable_model_invocation")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let selected = selected_name.as_deref() == Some(name.as_str());
             let existing = skill.clone();
-            let del_name = name.clone();
-            children.push(
-                h_flex()
-                    .w_full()
-                    .gap(px(10.))
-                    .items_center()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.elevated)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                h_flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .child(div().text_sm().font_medium().child(name.clone()))
-                                    .child(chip(scope.clone(), c.muted_fg, c.muted))
-                                    .when(disable, |this| {
-                                        this.child(chip("禁止主动调用", c.warning, c.muted))
-                                    }),
-                            )
-                            .child(div().text_xs().text_color(c.muted_fg).child(description)),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("edit-skill-{name}")))
-                            .outline()
-                            .xsmall()
-                            .label("编辑")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_skill_editor(Some(existing.clone()), window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("del-skill-{name}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Trash)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_skill(del_name.clone(), cx);
-                            })),
-                    )
-                    .into_any_element(),
+            let mut row = v_flex()
+                .id(SharedString::from(format!("skill-row-{name}")))
+                .role(gpui::Role::Button)
+                .aria_label(format!("选择技能 {name}"))
+                .w_full()
+                .min_w_0()
+                .gap(px(2.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if selected { c.primary } else { c.hairline })
+                .bg(if selected { c.hover } else { c.surface })
+                .cursor_pointer()
+                .hover(|style| style.bg(c.hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_skill_editor(Some(existing.clone()), window, cx);
+                }))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_medium()
+                                .child(name.clone()),
+                        )
+                        .child(scope_chip(&scope))
+                        .when(disable, |this| this.child(chip("手动", c.warning, c.muted))),
+                );
+            if !description.is_empty() {
+                row = row.child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(description),
+                );
+            }
+            list_rows.push(row.into_any_element());
+        }
+
+        let mut left = v_flex()
+            .w(px(250.))
+            .flex_shrink_0()
+            .gap(px(8.))
+            .pr(px(12.))
+            .border_r_1()
+            .border_color(c.hairline)
+            .child(Input::new(&self.skills_search).small().cleanable(true))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(if needle.is_empty() {
+                        format!("{} 个已安装", self.skills.len())
+                    } else {
+                        format!("{} / {} 个技能", filtered.len(), self.skills.len())
+                    }),
+            );
+        if self.skills_loading {
+            left = left.child(div().text_xs().text_color(c.muted_fg).child("加载中…"));
+        }
+        if let Some(err) = &self.skills_error {
+            left = left.child(
+                div()
+                    .text_xs()
+                    .text_color(c.danger)
+                    .child(format!("加载失败：{err}")),
             );
         }
+        if filtered.is_empty() && !self.skills_loading && self.skills_error.is_none() {
+            left = left.child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(if needle.is_empty() {
+                        "还没有技能，点击「新建技能」创建第一个 SKILL.md"
+                    } else {
+                        "没有匹配的技能"
+                    }),
+            );
+        }
+        left = left.children(list_rows);
+
+        let right: AnyElement = if let Some(editor) = &self.skill_editor {
+            let is_new = editor.original_name.is_none();
+            let title = if is_new {
+                "新建技能".to_string()
+            } else {
+                editor
+                    .original_name
+                    .clone()
+                    .unwrap_or_else(|| "技能".into())
+            };
+            let path_label = if is_new {
+                "保存后写入用户技能目录".to_string()
+            } else if editor.file_path.is_empty() {
+                "已保存到用户技能目录".to_string()
+            } else {
+                editor.file_path.clone()
+            };
+            let tab = self.skill_tab;
+            let mut head = h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            h_flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_medium()
+                                        .child(title),
+                                )
+                                .when(!is_new, |this| this.child(scope_chip(&editor.scope)))
+                                .when(editor.readonly, |this| {
+                                    this.child(div().text_xs().text_color(c.muted_fg).child("只读"))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child(path_label),
+                        ),
+                )
+                .child(div().flex_1());
+            if !is_new && !editor.readonly && editor.scope == "user" {
+                let del_name = editor.original_name.clone().unwrap_or_default();
+                head = head.child(
+                    Button::new("skill-delete")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .tooltip("删除技能")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_delete_skill(del_name.clone(), window, cx);
+                        })),
+                );
+            }
+            if !editor.readonly {
+                head = head.child(
+                    Button::new("save-skill")
+                        .primary()
+                        .small()
+                        .icon(IconName::Check)
+                        .label("保存")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_skill(cx))),
+                );
+            }
+            head = head.child(
+                Button::new("close-skill")
+                    .ghost()
+                    .small()
+                    .label("关闭")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.skill_editor = None;
+                        cx.notify();
+                    })),
+            );
+
+            let mut panel = v_flex().flex_1().min_w_0().gap(px(10.)).child(head);
+            if editor.readonly {
+                let file_path = if editor.file_path.is_empty() {
+                    "该技能文件".to_string()
+                } else {
+                    editor.file_path.clone()
+                };
+                panel = panel.child(
+                    Alert::info(
+                        "skill-readonly",
+                        format!("只读技能。请直接编辑 {file_path} 后点击刷新。"),
+                    )
+                    .small(),
+                );
+            }
+            panel = panel.child(
+                ToggleGroup::new("skill-tabs")
+                    .small()
+                    .outline()
+                    .segmented()
+                    .single()
+                    .accessibility_label("技能编辑页签")
+                    .child(
+                        Toggle::new("skill-tab-manifest")
+                            .label("配置")
+                            .checked(tab == "manifest"),
+                    )
+                    .child(
+                        Toggle::new("skill-tab-content")
+                            .label("内容")
+                            .checked(tab == "content"),
+                    )
+                    .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                        if let Some(idx) = checked.iter().position(|v| *v) {
+                            this.skill_tab = if idx == 0 { "manifest" } else { "content" };
+                            cx.notify();
+                        }
+                    })),
+            );
+
+            if tab == "content" {
+                let content_value = editor.content.read(cx).value().to_string();
+                let lines = if content_value.is_empty() {
+                    0
+                } else {
+                    content_value.lines().count()
+                };
+                panel = panel.child(
+                    GroupBox::new()
+                        .outline()
+                        .title(div().text_sm().font_medium().child("指令内容"))
+                        .content_style(StyleRefinement::default().p_3())
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.muted_fg)
+                                        .child("Markdown 正文；保存时会自动生成 frontmatter。"),
+                                )
+                                .child(
+                                    Textarea::new(&editor.content)
+                                        .disabled(editor.readonly)
+                                        .h(px(360.))
+                                        .w_full(),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_end()
+                                        .text_xs()
+                                        .text_color(c.muted_fg)
+                                        .child(format!(
+                                            "{lines} 行 · {} 字符",
+                                            content_value.chars().count()
+                                        )),
+                                ),
+                        ),
+                );
+            } else {
+                let desc_value = editor.description.read(cx).value().to_string();
+                let name_value = editor.name.read(cx).value().to_string();
+                panel = panel
+                    .child(
+                        GroupBox::new()
+                            .outline()
+                            .title(div().text_sm().font_medium().child("基本信息"))
+                            .content_style(StyleRefinement::default().p_3())
+                            .child(
+                                v_form()
+                                    .gap(px(10.))
+                                    .child(
+                                        field().label("名称").child(
+                                            v_flex()
+                                                .w_full()
+                                                .gap(px(4.))
+                                                .child(
+                                                    Input::new(&editor.name)
+                                                        .small()
+                                                        .disabled(!is_new),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(c.muted_fg)
+                                                        .child(if is_new {
+                                                            "小写字母、数字和连字符，例如 market-review"
+                                                        } else {
+                                                            "名称创建后不可修改"
+                                                        }),
+                                                ),
+                                        ),
+                                    )
+                                    .child(
+                                        field().label("描述").child(
+                                            v_flex()
+                                                .w_full()
+                                                .gap(px(4.))
+                                                .child(
+                                                    Input::new(&editor.description)
+                                                        .small()
+                                                        .disabled(editor.readonly),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .w_full()
+                                                        .justify_between()
+                                                        .text_xs()
+                                                        .text_color(c.muted_fg)
+                                                        .child("单行描述，保存时会自动合并换行")
+                                                        .child(format!(
+                                                            "{} / 1024",
+                                                            desc_value.chars().count()
+                                                        )),
+                                                ),
+                                        ),
+                                    )
+                                    .when(name_value.trim().is_empty() && !is_new, |this| {
+                                        this
+                                    }),
+                            ),
+                    )
+                    .child(
+                        GroupBox::new()
+                            .outline()
+                            .title(div().text_sm().font_medium().child("调用行为"))
+                            .content_style(StyleRefinement::default().p_3())
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap(px(8.))
+                                    .child(
+                                        Checkbox::new("skill-auto-invoke")
+                                            .label("允许模型自动调用")
+                                            .checked(!editor.disable_invocation)
+                                            .disabled(editor.readonly)
+                                            .on_click(cx.listener(
+                                                |this, checked: &bool, _, cx| {
+                                                    if let Some(editor) = &mut this.skill_editor {
+                                                        editor.disable_invocation = !*checked;
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .when(editor.disable_invocation, |this| {
+                                        let skill_name = if name_value.trim().is_empty() {
+                                            "skill-name".to_string()
+                                        } else {
+                                            name_value.trim().to_string()
+                                        };
+                                        this.child(
+                                            div()
+                                                .w_full()
+                                                .rounded(px(6.))
+                                                .bg(c.bg)
+                                                .px(px(8.))
+                                                .py(px(6.))
+                                                .text_xs()
+                                                .text_color(c.secondary_fg)
+                                                .child(format!(
+                                                    "已关闭自动调用，只能用 /skill:{skill_name} 手动触发。"
+                                                )),
+                                        )
+                                    }),
+                            ),
+                    );
+            }
+            panel.into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .min_h(px(240.))
+                .items_center()
+                .justify_center()
+                .child(common::empty_block(
+                    "选择一个技能或新建技能",
+                    Some("左侧选择技能，或点击右上角新建".into()),
+                    Some(IconName::Puzzle),
+                ))
+                .into_any_element()
+        };
+
+        let body = h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(12.))
+            .child(left)
+            .child(right);
+
         v_flex()
             .w_full()
             .gap(px(10.))
-            .children(children)
+            .child(header)
+            .when_some(self.skills_message.clone(), |this, (ok, msg)| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(if ok { c.success } else { c.danger })
+                        .child(msg),
+                )
+            })
+            .child(body)
             .into_any_element()
     }
 
@@ -3148,14 +3747,24 @@ impl SettingsView {
                 )
                 .child(div().flex_1())
                 .child(
+                    div()
+                        .w(px(170.))
+                        .child(Input::new(&self.mcp_search).small().cleanable(true)),
+                )
+                .child(
                     Button::new("mcp-toggle-add")
                         .primary()
                         .small()
                         .icon(IconName::Plus)
                         .label("添加服务器")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.mcp_show_add = !this.mcp_show_add;
-                            cx.notify();
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.mcp_show_add {
+                                this.mcp_show_add = false;
+                                this.mcp_editing_original = None;
+                                cx.notify();
+                            } else {
+                                this.open_mcp_editor(None, window, cx);
+                            }
                         })),
                 )
                 .child(
@@ -3171,10 +3780,16 @@ impl SettingsView {
         if self.mcp_show_add {
             let transport = self.mcp_transport;
             let transport_keys = ["stdio", "http", "sse"];
+            let form_title = if self.mcp_editing_original.is_some() {
+                "编辑 MCP 服务器"
+            } else {
+                "添加 MCP 服务器"
+            };
+            let exposure = self.mcp_exposure;
             children.push(
                 GroupBox::new()
                     .outline()
-                    .title(div().text_sm().font_medium().child("添加 MCP 服务器"))
+                    .title(div().text_sm().font_medium().child(form_title))
                     .content_style(StyleRefinement::default().p_3())
                     .child(
                         v_form()
@@ -3232,6 +3847,40 @@ impl SettingsView {
                                         .child(Input::new(&self.mcp_url).small()),
                                 )
                             })
+                            .child(
+                                field().label("工具暴露").child(
+                                    ToggleGroup::new("mcp-exposure")
+                                        .small()
+                                        .outline()
+                                        .segmented()
+                                        .single()
+                                        .accessibility_label("工具暴露方式")
+                                        .children(
+                                            [
+                                                ("direct", "直接可用"),
+                                                ("deferred", "按需搜索"),
+                                                ("hidden", "隐藏"),
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                |(key, label)| {
+                                                    Toggle::new(format!("mcp-exposure-{key}"))
+                                                        .label(label)
+                                                        .checked(exposure == key)
+                                                },
+                                            ),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, checked: &Vec<bool>, _, cx| {
+                                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                                    this.mcp_exposure =
+                                                        ["direct", "deferred", "hidden"][idx];
+                                                    cx.notify();
+                                                }
+                                            },
+                                        )),
+                                ),
+                            )
                             .footer(
                                 h_flex()
                                     .gap(px(8.))
@@ -3251,6 +3900,7 @@ impl SettingsView {
                                             .label("取消")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.mcp_show_add = false;
+                                                this.mcp_editing_original = None;
                                                 cx.notify();
                                             })),
                                     ),
@@ -3286,7 +3936,48 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        for server in &self.mcp_servers {
+        let needle = self.mcp_search_text.trim().to_lowercase();
+        let filtered_servers: Vec<&Value> = self
+            .mcp_servers
+            .iter()
+            .filter(|server| {
+                if needle.is_empty() {
+                    return true;
+                }
+                let name = server.get("name").and_then(Value::as_str).unwrap_or("");
+                let source = server.get("source").and_then(Value::as_str).unwrap_or("");
+                let transport = server.get("transport").cloned().unwrap_or(Value::Null);
+                let ttype = transport.get("type").and_then(Value::as_str).unwrap_or("");
+                let target = if ttype == "stdio" {
+                    let cmd = transport
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let args = transport
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    format!("{cmd} {args}")
+                } else {
+                    transport
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                };
+                name.to_lowercase().contains(&needle)
+                    || source.to_lowercase().contains(&needle)
+                    || ttype.to_lowercase().contains(&needle)
+                    || target.to_lowercase().contains(&needle)
+            })
+            .collect();
+        for server in filtered_servers {
             let name = server
                 .get("name")
                 .and_then(Value::as_str)
@@ -3360,7 +4051,15 @@ impl SettingsView {
                             c.muted_fg,
                             c.muted,
                         ))
-                        .child(chip(exposure.clone(), c.muted_fg, c.muted)),
+                        .child(chip(
+                            match exposure.as_str() {
+                                "hidden" => "隐藏",
+                                "direct" => "直接可用",
+                                _ => "按需搜索",
+                            },
+                            c.muted_fg,
+                            c.muted,
+                        )),
                 )
                 .content_style(StyleRefinement::default().p_3())
                 .child(
@@ -3391,13 +4090,31 @@ impl SettingsView {
                                         })),
                                 )
                                 .when(!readonly_project, |this| {
+                                    let server_edit = server.clone();
                                     this.child(
+                                        Button::new(SharedString::from(format!("mcp-edit-{name}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("编辑")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_mcp_editor(
+                                                    Some(server_edit.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
                                         Button::new(SharedString::from(format!("mcp-del-{name}")))
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::Trash)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.delete_mcp(name_del.clone(), cx);
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.confirm_delete_mcp(
+                                                    name_del.clone(),
+                                                    window,
+                                                    cx,
+                                                );
                                             })),
                                     )
                                 })
@@ -3433,7 +4150,111 @@ impl SettingsView {
                     .child("还没有配置 MCP 服务器")
                     .into_any_element(),
             );
+        } else if !needle.is_empty()
+            && self.mcp_servers.iter().all(|server| {
+                let name = server
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_lowercase();
+                !name.contains(&needle)
+            })
+        {
+            children.push(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child("没有匹配的 MCP 服务器")
+                    .into_any_element(),
+            );
         }
+        if self.mcp_servers.is_empty() && !self.mcp_show_add {
+            let mut cards: Vec<AnyElement> = Vec::new();
+            for (key, title, desc) in [
+                (
+                    "stdio",
+                    "本地进程",
+                    "通过命令启动本地 MCP server，适合文件、数据库等本机工具。",
+                ),
+                (
+                    "http",
+                    "远程服务",
+                    "连接支持 Streamable HTTP 的远端 server，适合托管服务。",
+                ),
+                (
+                    "sse",
+                    "旧版远程",
+                    "兼容 2024-11-05 的 HTTP+SSE 协议，仅在服务端不支持 HTTP 时使用。",
+                ),
+            ] {
+                cards.push(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .gap(px(6.))
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(c.hairline)
+                        .bg(c.surface)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .child(div().text_sm().font_medium().child(title))
+                                .child(chip(key.to_uppercase(), c.muted_fg, c.muted)),
+                        )
+                        .child(div().text_xs().text_color(c.muted_fg).child(desc))
+                        .child(
+                            Button::new(SharedString::from(format!("mcp-template-{key}")))
+                                .outline()
+                                .xsmall()
+                                .label("使用模板")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_mcp_editor(None, window, cx);
+                                    this.mcp_transport = key;
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
+            children.push(
+                v_flex()
+                    .w_full()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child("快速开始"),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .items_stretch()
+                            .children(cards),
+                    )
+                    .into_any_element(),
+            );
+        }
+        children.push(
+            div()
+                .w_full()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(c.hairline)
+                .bg(c.surface)
+                .px(px(10.))
+                .py(px(8.))
+                .text_xs()
+                .text_color(c.muted_fg)
+                .child("新增与修改写入 pi-rs 的全局 $PI_RS_HOME/agent/mcp.json，对之后新建的会话生效；项目级条目只读，需直接编辑项目内 mcp.json。")
+                .into_any_element(),
+        );
         v_flex()
             .w_full()
             .gap(px(10.))
