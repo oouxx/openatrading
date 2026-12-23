@@ -479,6 +479,17 @@ impl Backend {
         )
     }
 
+    pub fn telegraph_page(
+        &self,
+        last_time: i64,
+        count: u32,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.state.clone();
+        self.run_future(async move {
+            handlers::get_telegraph_all_data(&state, Some(last_time), Some(count)).await
+        })
+    }
+
     pub fn replay_days(
         &self,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {

@@ -139,6 +139,8 @@ pub struct MarketView {
     stock_flow_detail_loading: bool,
     stock_flow_detail_error: Option<String>,
     stock_flow_detail_gen: u64,
+    news_loading_more: bool,
+    news_exhausted: bool,
     plate_detail_code: Option<String>,
     plate_detail_name: String,
     plate_detail: Option<Value>,
@@ -242,6 +244,8 @@ impl MarketView {
             stock_flow_detail_loading: false,
             stock_flow_detail_error: None,
             stock_flow_detail_gen: 0,
+            news_loading_more: false,
+            news_exhausted: false,
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -349,6 +353,8 @@ impl MarketView {
             stock_flow_detail_loading: false,
             stock_flow_detail_error: None,
             stock_flow_detail_gen: 0,
+            news_loading_more: false,
+            news_exhausted: false,
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -411,6 +417,10 @@ impl MarketView {
         self.gen = self.gen.wrapping_add(1);
         let gen = self.gen;
         self.stock_rank_loading_more = false;
+        if tab == TabKey::News {
+            self.news_loading_more = false;
+            self.news_exhausted = false;
+        }
         let backend = self.backend.clone();
         self.loading = Some(tab);
         self.errors.remove(&tab);
@@ -3692,6 +3702,68 @@ impl MarketView {
             .into_any_element()
     }
 
+    fn load_more_news(&mut self, cx: &mut Context<Self>) {
+        if self.news_loading_more || self.news_exhausted {
+            return;
+        }
+        let Some(items) = self
+            .data
+            .get(&TabKey::News)
+            .and_then(Value::as_array)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(cursor) = items.last().and_then(|item| {
+            item.get("ctime")
+                .and_then(Value::as_i64)
+                .or_else(|| item.get("modified_time").and_then(Value::as_i64))
+        }) else {
+            self.news_exhausted = true;
+            cx.notify();
+            return;
+        };
+        self.news_loading_more = true;
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.telegraph_page(cursor, 20).await;
+            let _ = this.update(cx, |view, cx| {
+                view.news_loading_more = false;
+                match res {
+                    Ok(value) => {
+                        let new_items = value.as_array().cloned().unwrap_or_default();
+                        if new_items.is_empty() {
+                            view.news_exhausted = true;
+                        } else if let Some(existing) = view.data.get_mut(&TabKey::News) {
+                            if let Some(list) = existing.as_array_mut() {
+                                let existing_ids: HashSet<i64> = list
+                                    .iter()
+                                    .filter_map(|item| item.get("id").and_then(Value::as_i64))
+                                    .collect();
+                                for item in &new_items {
+                                    let id = item.get("id").and_then(Value::as_i64);
+                                    if id.is_some_and(|id| existing_ids.contains(&id)) {
+                                        continue;
+                                    }
+                                    list.push(item.clone());
+                                }
+                            }
+                        }
+                        if new_items.len() < 20 {
+                            view.news_exhausted = true;
+                        }
+                    }
+                    Err(_) => {
+                        view.news_loading_more = false;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn render_news(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let items: Vec<Value> = self
@@ -3799,6 +3871,24 @@ impl MarketView {
                     )
                     .into_any_element()
             }))
+            .when(!self.news_exhausted, |this| {
+                this.child(
+                    h_flex().w_full().justify_center().child(
+                        Button::new("news-load-more")
+                            .outline()
+                            .small()
+                            .label(if self.news_loading_more {
+                                "加载中…"
+                            } else {
+                                "加载更多"
+                            })
+                            .disabled(self.news_loading_more)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_more_news(cx);
+                            })),
+                    ),
+                )
+            })
             .into_any_element();
         div()
             .id("news-scroll")
