@@ -7229,6 +7229,7 @@ version = "0.29.12"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "dotenvy",
  "futures",

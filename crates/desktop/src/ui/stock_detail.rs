@@ -4,16 +4,17 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled, Subscription, Window,
+    div, px, AnyElement, Context, Entity, IntoElement, ParentElement as _, Render, Styled,
+    Subscription, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Toggle, ToggleGroup, ToggleVariants as _},
     chart::CandlestickChart,
     group_box::{GroupBox, GroupBoxVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
 use serde_json::Value;
@@ -35,9 +36,18 @@ struct Candle {
     close: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailSection {
+    All,
+    Metrics,
+    Orderbook,
+    Sectors,
+}
+
 pub struct StockDetailView {
     backend: Arc<Backend>,
     active_stock: Entity<ActiveStockState>,
+    section: DetailSection,
     symbol: Option<String>,
     name: String,
     quote: Option<Value>,
@@ -61,9 +71,20 @@ impl StockDetailView {
         backend: Arc<Backend>,
         active_stock: Entity<ActiveStockState>,
     ) -> Self {
+        Self::new_with_section(_window, cx, backend, active_stock, DetailSection::All)
+    }
+
+    pub fn new_with_section(
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+        backend: Arc<Backend>,
+        active_stock: Entity<ActiveStockState>,
+        section: DetailSection,
+    ) -> Self {
         let mut view = Self {
             backend,
             active_stock: active_stock.clone(),
+            section,
             symbol: None,
             name: String::new(),
             quote: None,
@@ -219,7 +240,9 @@ impl StockDetailView {
             return;
         }
         self.period = period.to_string();
-        let Some(symbol) = self.symbol.clone() else { return };
+        let Some(symbol) = self.symbol.clone() else {
+            return;
+        };
         let gen = self.gen;
         self.candles.clear();
         self.load_kline(symbol, period.to_string(), gen, cx);
@@ -325,7 +348,7 @@ impl StockDetailView {
                     .items_center()
                     .child(div().text_xl().font_semibold().child(display_name))
                     .child(div().text_xs().text_color(c.muted_fg).child(symbol.clone()))
-                    .when_some(self.stream_error.clone(), |this, err| {
+                    .when_some(self.stream_error.clone(), |this, _err| {
                         this.child(common::chip("行情流异常", c.warning, c.muted))
                     }),
             )
@@ -338,29 +361,35 @@ impl StockDetailView {
                             .text_2xl()
                             .font_semibold()
                             .text_color(price_color)
-                            .child(last_px.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into())),
+                            .child(
+                                last_px
+                                    .map(|v| format!("{v:.2}"))
+                                    .unwrap_or_else(|| "—".into()),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(price_color)
-                            .child(match (px_change, change_pct) {
-                                (Some(chg), Some(pct)) => format!(
+                    .child(div().text_sm().text_color(price_color).child(
+                        match (px_change, change_pct) {
+                            (Some(chg), Some(pct)) => {
+                                format!(
                                     "{} {}",
                                     if chg >= 0. { "+" } else { "" },
                                     format!("{chg:.2}")
-                                ) + &format!("  {}", format::fmt_pct(pct)),
-                                (None, Some(pct)) => format::fmt_pct(pct),
-                                _ => "—".into(),
-                            }),
-                    )
-                    .when_some(quote.get("trade_status").and_then(Value::as_str), |this, status| {
-                        if status != "TRADE" {
-                            this.child(common::chip("非交易状态", c.warning, c.muted))
-                        } else {
-                            this
-                        }
-                    }),
+                                ) + &format!("  {}", format::fmt_pct(pct))
+                            }
+                            (None, Some(pct)) => format::fmt_pct(pct),
+                            _ => "—".into(),
+                        },
+                    ))
+                    .when_some(
+                        quote.get("trade_status").and_then(Value::as_str),
+                        |this, status| {
+                            if status != "TRADE" {
+                                this.child(common::chip("非交易状态", c.warning, c.muted))
+                            } else {
+                                this
+                            }
+                        },
+                    ),
             );
 
         let book = self.orderbook.as_ref();
@@ -380,32 +409,70 @@ impl StockDetailView {
         let up_limit = limit_up.filter(|v| *v > 0.);
         let down_limit = limit_down.filter(|v| *v > 0.);
         let metrics: Vec<(&str, String, Option<f64>)> = vec![
-            ("今开", fmt_opt(num_at(&quote, "open_px"), 2), rel(num_at(&quote, "open_px"))),
+            (
+                "今开",
+                fmt_opt(num_at(&quote, "open_px"), 2),
+                rel(num_at(&quote, "open_px")),
+            ),
             ("昨收", fmt_opt(num_at(&quote, "preclose_px"), 2), None),
-            ("最高", fmt_opt(num_at(&quote, "high_px"), 2), rel(num_at(&quote, "high_px"))),
-            ("最低", fmt_opt(num_at(&quote, "low_px"), 2), rel(num_at(&quote, "low_px"))),
+            (
+                "最高",
+                fmt_opt(num_at(&quote, "high_px"), 2),
+                rel(num_at(&quote, "high_px")),
+            ),
+            (
+                "最低",
+                fmt_opt(num_at(&quote, "low_px"), 2),
+                rel(num_at(&quote, "low_px")),
+            ),
             ("涨停", fmt_opt(up_limit, 2), up_limit.map(|_| 1.0)),
             ("跌停", fmt_opt(down_limit, 2), down_limit.map(|_| -1.0)),
             ("振幅", fmt_opt(num_at(&quote, "amplitude"), 2), None),
-            ("换手率", fmt_pct_opt(num_at(&quote, "turnover_ratio")), None),
+            (
+                "换手率",
+                fmt_pct_opt(num_at(&quote, "turnover_ratio")),
+                None,
+            ),
             ("量比", fmt_opt(num_at(&quote, "volume_ratio"), 2), None),
-            ("市盈率", fmt_opt(num_at(&quote, "dyn_pe").or_else(|| num_at(&quote, "pe_rate")), 2), None),
+            (
+                "市盈率",
+                fmt_opt(
+                    num_at(&quote, "dyn_pe").or_else(|| num_at(&quote, "pe_rate")),
+                    2,
+                ),
+                None,
+            ),
             ("市净率", fmt_opt(num_at(&quote, "dyn_pb_rate"), 2), None),
-            ("总市值", format::fmt_compact(num_at(&quote, "market_value")), None),
-            ("流通市值", format::fmt_compact(num_at(&quote, "circulation_value")), None),
-            ("成交额", format::fmt_compact(num_at(&quote, "turnover_value")), None),
+            (
+                "总市值",
+                format::fmt_compact(num_at(&quote, "market_value")),
+                None,
+            ),
+            (
+                "流通市值",
+                format::fmt_compact(num_at(&quote, "circulation_value")),
+                None,
+            ),
+            (
+                "成交额",
+                format::fmt_compact(num_at(&quote, "turnover_value")),
+                None,
+            ),
         ];
-        let metrics_grid = h_flex().w_full().flex_wrap().gap(px(0.)).children(
-            metrics.into_iter().map(|(label, value, trend)| {
-                v_flex()
-                    .w(px(130.))
-                    .gap(px(2.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .child(div().text_xs().text_color(c.muted_fg).child(label))
-                    .child(div().text_sm().text_color(c.pct(trend)).child(value))
-            }),
-        );
+        let metrics_grid =
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(0.))
+                .children(metrics.into_iter().map(|(label, value, trend)| {
+                    v_flex()
+                        .w(px(130.))
+                        .gap(px(2.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .child(div().text_xs().text_color(c.muted_fg).child(label))
+                        .child(div().text_sm().text_color(c.pct(trend)).child(value))
+                }));
 
         let kline_title = h_flex()
             .w_full()
@@ -413,21 +480,27 @@ impl StockDetailView {
             .justify_between()
             .child(div().text_sm().font_medium().text_color(c.fg).child("K 线"))
             .child(
-                h_flex()
-                    .gap(px(4.))
-                    .children([("day", "日K"), ("week", "周K"), ("month", "月K")].into_iter().map(
-                        |(key, label)| {
-                            let current = self.period == key;
-                            Button::new(format!("period-{key}"))
-                                .small()
-                                .when(current, |b| b.primary())
-                                .when(!current, |b| b.ghost())
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_period(key, cx);
-                                }))
-                        },
-                    )),
+                ToggleGroup::new("kline-period")
+                    .small()
+                    .outline()
+                    .segmented()
+                    .single()
+                    .accessibility_label("K 线周期")
+                    .children(
+                        [("day", "日K"), ("week", "周K"), ("month", "月K")]
+                            .into_iter()
+                            .map(|(key, label)| {
+                                Toggle::new(format!("period-{key}"))
+                                    .label(label)
+                                    .checked(self.period == key)
+                            }),
+                    )
+                    .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                        if let Some(idx) = checked.iter().position(|v| *v) {
+                            let key = ["day", "week", "month"][idx];
+                            this.set_period(key, cx);
+                        }
+                    })),
             );
         let kline_section = GroupBox::new()
             .outline()
@@ -472,7 +545,13 @@ impl StockDetailView {
             let items = self.sectors.clone();
             GroupBox::new()
                 .outline()
-                .title(div().text_sm().font_medium().text_color(c.fg).child("所属板块"))
+                .title(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(c.fg)
+                        .child("所属板块"),
+                )
                 .when(items.is_empty(), |this| {
                     this.child(div().text_xs().text_color(c.muted_fg).child("暂无板块数据"))
                 })
@@ -524,7 +603,12 @@ impl StockDetailView {
                         .child("主力资金（近 8 日）"),
                 )
                 .when(latest.is_empty(), |this| {
-                    this.child(div().text_xs().text_color(c.muted_fg).child("暂无资金流数据"))
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("暂无资金流数据"),
+                    )
                 })
                 .child(
                     h_flex()
@@ -538,7 +622,11 @@ impl StockDetailView {
                         .child(div().w(px(60.)).child("占比")),
                 )
                 .children(latest.into_iter().map(|row| {
-                    let date = row.get("date").and_then(Value::as_str).unwrap_or("—").to_string();
+                    let date = row
+                        .get("date")
+                        .and_then(Value::as_str)
+                        .unwrap_or("—")
+                        .to_string();
                     let close = num_at(row, "close");
                     let pct = num_at(row, "change_percent");
                     let main_net = num_at(row, "main_net");
@@ -573,15 +661,28 @@ impl StockDetailView {
         v_flex()
             .id("stock-detail-scroll")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p(px(16.))
             .gap(px(12.))
             .child(header)
-            .child(metrics_grid)
-            .child(kline_section)
-            .child(orderbook_section)
-            .child(sectors_section)
-            .child(fund_section)
+            .when(
+                matches!(self.section, DetailSection::All | DetailSection::Metrics),
+                |this| this.child(metrics_grid),
+            )
+            .when(self.section == DetailSection::All, |this| {
+                this.child(kline_section)
+            })
+            .when(
+                matches!(self.section, DetailSection::All | DetailSection::Orderbook),
+                |this| this.child(orderbook_section),
+            )
+            .when(
+                matches!(self.section, DetailSection::All | DetailSection::Sectors),
+                |this| this.child(sectors_section),
+            )
+            .when(self.section == DetailSection::All, |this| {
+                this.child(fund_section)
+            })
             .into_any_element()
     }
 }
@@ -637,14 +738,17 @@ fn render_orderbook(
                 div()
                     .flex_1()
                     .text_color(color_for(price))
-                    .child(if price > 0. { format!("{price:.2}") } else { "—".into() }),
+                    .child(if price > 0. {
+                        format!("{price:.2}")
+                    } else {
+                        "—".into()
+                    }),
             )
-            .child(
-                div()
-                    .w(px(84.))
-                    .text_right()
-                    .child(if price > 0. { format!("{volume:.0}") } else { "—".into() }),
-            )
+            .child(div().w(px(84.)).text_right().child(if price > 0. {
+                format!("{volume:.0}")
+            } else {
+                "—".into()
+            }))
     };
     let mut rows: Vec<AnyElement> = Vec::new();
     for i in (0..asks.len().min(5)).rev() {
@@ -662,7 +766,13 @@ fn render_orderbook(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .child(div().text_sm().font_medium().text_color(c.fg).child("五档盘口"))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(c.fg)
+                        .child("五档盘口"),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -706,8 +816,14 @@ fn parse_candles(value: &Value, period: &str) -> Vec<Candle> {
             let time = item.get("time").and_then(Value::as_i64).unwrap_or(0);
             let close = item.get("close").and_then(Value::as_f64)?;
             let open = item.get("open").and_then(Value::as_f64).unwrap_or(close);
-            let high = item.get("high").and_then(Value::as_f64).unwrap_or(close.max(open));
-            let low = item.get("low").and_then(Value::as_f64).unwrap_or(close.min(open));
+            let high = item
+                .get("high")
+                .and_then(Value::as_f64)
+                .unwrap_or(close.max(open));
+            let low = item
+                .get("low")
+                .and_then(Value::as_f64)
+                .unwrap_or(close.min(open));
             let dt = chrono::DateTime::from_timestamp(time, 0)?.with_timezone(&chrono::Local);
             let (label, date) = if period == "minute" {
                 (
@@ -749,4 +865,3 @@ fn fmt_pct_opt(value: Option<f64>) -> String {
         _ => "—".into(),
     }
 }
-

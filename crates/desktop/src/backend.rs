@@ -160,10 +160,7 @@ impl Backend {
             let result = fut.await;
             let _ = tx.send(result);
         });
-        async move {
-            rx.await
-                .unwrap_or_else(|_| Err("请求已取消".to_string()))
-        }
+        async move { rx.await.unwrap_or_else(|_| Err("请求已取消".to_string())) }
     }
 
     fn run_sync<F>(
@@ -196,7 +193,9 @@ impl Backend {
         session_id: String,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
-        self.run_future(async move { handlers::get_session_messages_data(&state, &session_id).await })
+        self.run_future(
+            async move { handlers::get_session_messages_data(&state, &session_id).await },
+        )
     }
 
     pub fn delete_session(
@@ -301,9 +300,9 @@ impl Backend {
         symbol: String,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_plates_by_any_stock_data(&state, &symbol).await
-        })
+        self.run_future(
+            async move { handlers::get_plates_by_any_stock_data(&state, &symbol).await },
+        )
     }
 
     pub fn stock_fund_flow_detail(
@@ -311,9 +310,9 @@ impl Backend {
         symbol: String,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_stock_fund_flow_detail_data(&state, &symbol).await
-        })
+        self.run_future(
+            async move { handlers::get_stock_fund_flow_detail_data(&state, &symbol).await },
+        )
     }
 
     pub fn kline(
@@ -323,9 +322,9 @@ impl Backend {
         count: u32,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_kline_data(&state, &symbol, &period, count).await
-        })
+        self.run_future(
+            async move { handlers::get_kline_data(&state, &symbol, &period, count).await },
+        )
     }
 
     // ── 行情视图 ──────────────────────────────────────────────────────────
@@ -446,7 +445,9 @@ impl Backend {
         &self,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
-        self.run_future(async move { handlers::get_telegraph_all_data(&state, None, Some(20)).await })
+        self.run_future(
+            async move { handlers::get_telegraph_all_data(&state, None, Some(20)).await },
+        )
     }
 
     pub fn replay_days(
@@ -461,9 +462,9 @@ impl Backend {
         date: Option<String>,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_replay_day_data(&state, date.as_deref(), 0.0).await
-        })
+        self.run_future(
+            async move { handlers::get_replay_day_data(&state, date.as_deref(), 0.0).await },
+        )
     }
 
     // ── 行情流（直接订阅 MarketStreamHub）────────────────────────────────
@@ -472,18 +473,24 @@ impl Backend {
         &self,
         symbols: Vec<String>,
     ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
-        self.subscribe_hub_stream(move |state, symbols| async move {
-            openatrading_web::web::subscribe_realtime_stream(&state, symbols).await
-        }, symbols)
+        self.subscribe_hub_stream(
+            move |state, symbols| async move {
+                openatrading_web::web::subscribe_realtime_stream(&state, symbols).await
+            },
+            symbols,
+        )
     }
 
     pub fn subscribe_order_book(
         &self,
         symbols: Vec<String>,
     ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
-        self.subscribe_hub_stream(move |state, symbols| async move {
-            openatrading_web::web::subscribe_order_book_stream(&state, symbols).await
-        }, symbols)
+        self.subscribe_hub_stream(
+            move |state, symbols| async move {
+                openatrading_web::web::subscribe_order_book_stream(&state, symbols).await
+            },
+            symbols,
+        )
     }
 
     fn subscribe_hub_stream<F, Fut>(
@@ -493,9 +500,8 @@ impl Backend {
     ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard)
     where
         F: FnOnce(Arc<AppState>, Vec<String>) -> Fut + Send + 'static,
-        Fut: std::future::Future<
-                Output = openatrading_web::market_stream::StreamSubscription,
-            > + Send
+        Fut: std::future::Future<Output = openatrading_web::market_stream::StreamSubscription>
+            + Send
             + 'static,
     {
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
@@ -697,9 +703,8 @@ impl Backend {
                 content,
                 disable_model_invocation,
             };
-            handlers::save_skill_data(req).and_then(|entry| {
-                serde_json::to_value(entry).map_err(|e| e.to_string())
-            })
+            handlers::save_skill_data(req)
+                .and_then(|entry| serde_json::to_value(entry).map_err(|e| e.to_string()))
         })
     }
 
@@ -782,8 +787,8 @@ impl Backend {
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
         self.run_sync(move || {
-            let payload: McpServerPayload = serde_json::from_value(payload)
-                .map_err(|e| format!("配置不合法：{e}"))?;
+            let payload: McpServerPayload =
+                serde_json::from_value(payload).map_err(|e| format!("配置不合法：{e}"))?;
             mcp::add_mcp_server_data(&state, payload)
                 .map(|_| json!({"ok": true}))
                 .map_err(mcp_error)
@@ -873,7 +878,10 @@ impl Backend {
                 if let Some(tg) = &s.telegram {
                     m.insert(
                         "telegram_bot_token".into(),
-                        tg.bot_token.clone().map(Value::String).unwrap_or(Value::Null),
+                        tg.bot_token
+                            .clone()
+                            .map(Value::String)
+                            .unwrap_or(Value::Null),
                     );
                     m.insert(
                         "telegram_chat_id".into(),
@@ -885,11 +893,17 @@ impl Backend {
                 if let Some(dc) = &s.discord {
                     m.insert(
                         "discord_bot_token".into(),
-                        dc.bot_token.clone().map(Value::String).unwrap_or(Value::Null),
+                        dc.bot_token
+                            .clone()
+                            .map(Value::String)
+                            .unwrap_or(Value::Null),
                     );
                     m.insert(
                         "discord_channel_id".into(),
-                        dc.channel_id.clone().map(Value::String).unwrap_or(Value::Null),
+                        dc.channel_id
+                            .clone()
+                            .map(Value::String)
+                            .unwrap_or(Value::Null),
                     );
                 }
                 Value::Object(m)
@@ -1002,8 +1016,7 @@ impl Backend {
             .bind
             .parse()
             .map_err(|e| format!("MCP 监听地址无效: {e}"))?;
-        std::net::TcpListener::bind(bind)
-            .map_err(|e| format!("MCP 端口 {bind} 无法监听: {e}"))?;
+        std::net::TcpListener::bind(bind).map_err(|e| format!("MCP 端口 {bind} 无法监听: {e}"))?;
         let (tx, rx) = watch::channel(false);
         let registry = Arc::new(openatrading_core::llm::create_registry());
         self.rt.spawn(async move {
@@ -1102,16 +1115,28 @@ enum DirectChatCmd {
         files: Vec<FileAttachment>,
     },
     Interrupt,
-    Permission { id: String, approved: bool },
+    Permission {
+        id: String,
+        approved: bool,
+    },
 }
 
 impl ChatCommands {
     pub fn send_prompt(&self, text: &str) -> Result<(), String> {
+        self.send_prompt_with_attachments(text, Vec::new(), Vec::new())
+    }
+
+    pub fn send_prompt_with_attachments(
+        &self,
+        text: &str,
+        images: Vec<ImageAttachment>,
+        files: Vec<FileAttachment>,
+    ) -> Result<(), String> {
         self.cmd_tx
             .send(DirectChatCmd::Prompt {
                 text: text.to_string(),
-                images: Vec::new(),
-                files: Vec::new(),
+                images,
+                files,
             })
             .map_err(|_| "与本地 agent 服务的连接已断开".to_string())
     }
@@ -1195,13 +1220,9 @@ fn spawn_prompt_task(
     let worker = tokio::spawn(async move {
         let session_id = worker_sid;
         if let Some((cmd_name, cmd_args)) = chat::parse_session_slash_command(&text) {
-            let notice = chat::run_session_slash_command(
-                &state.ctx.pool,
-                &session_id,
-                &cmd_name,
-                &cmd_args,
-            )
-            .await;
+            let notice =
+                chat::run_session_slash_command(&state.ctx.pool, &session_id, &cmd_name, &cmd_args)
+                    .await;
             emit_chat_notice(&state, &notice_tx, &session_id, notice).await;
             return;
         }

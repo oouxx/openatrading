@@ -124,7 +124,9 @@ pub fn format_relative_time(iso: &str) -> String {
     if at.date_naive() == now.date_naive() {
         return at.format("%H:%M").to_string();
     }
-    let yesterday = (now.date_naive() - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+    let yesterday = (now.date_naive() - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
     if at.format("%Y-%m-%d").to_string() == yesterday {
         return format!("昨天 {}", at.format("%H:%M"));
     }
@@ -152,6 +154,10 @@ pub fn fmt_yuan_compact(v: f64) -> String {
 
 pub fn fmt_i64_ts(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_else(|| "—".into())
 }

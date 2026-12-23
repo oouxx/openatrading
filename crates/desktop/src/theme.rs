@@ -1,6 +1,6 @@
 //! OpenATrading 暖灰极简主题（Claude 风）：低饱和中性底 + 单一暖杏强调 + 细描边分层。
 
-use gpui::{App, Hsla, rgb, px};
+use gpui::{px, rgb, App, Hsla};
 use gpui_kit::component::{Theme, ThemeMode};
 
 pub fn color(hex: u32) -> Hsla {
@@ -36,12 +36,36 @@ pub fn down_color(dark: bool) -> Hsla {
 pub fn apply_palette(cx: &mut App) {
     Theme::update(cx, |theme| {
         let dark = theme.mode.is_dark();
-        let bg = if dark { color(0x26_26_24) } else { color(0xFA_F9_F5) };
-        let surface = if dark { color(0x30_30_2E) } else { color(0xFF_FF_FF) };
-        let elevated = if dark { color(0x3A_3A_37) } else { color(0xF7_F6_F2) };
-        let fg = if dark { color(0xE8_E6_E1) } else { color(0x1F_1E_1D) };
-        let muted_text = if dark { color(0xA5_A2_9A) } else { color(0x6E_6C_66) };
-        let secondary_text = if dark { color(0xD1_CF_C8) } else { color(0x4A_48_43) };
+        let bg = if dark {
+            color(0x26_26_24)
+        } else {
+            color(0xFA_F9_F5)
+        };
+        let surface = if dark {
+            color(0x30_30_2E)
+        } else {
+            color(0xFF_FF_FF)
+        };
+        let elevated = if dark {
+            color(0x3A_3A_37)
+        } else {
+            color(0xF7_F6_F2)
+        };
+        let fg = if dark {
+            color(0xE8_E6_E1)
+        } else {
+            color(0x1F_1E_1D)
+        };
+        let muted_text = if dark {
+            color(0xA5_A2_9A)
+        } else {
+            color(0x6E_6C_66)
+        };
+        let secondary_text = if dark {
+            color(0xD1_CF_C8)
+        } else {
+            color(0x4A_48_43)
+        };
         let border = if dark {
             alpha(color(0xE6_E4_DF), 0.12)
         } else {
@@ -52,10 +76,26 @@ pub fn apply_palette(cx: &mut App) {
         } else {
             alpha(color(0x59_56_50), 0.08)
         };
-        let hover = if dark { color(0x3A_3A_37) } else { color(0xEF_ED_E8) };
-        let brand = if dark { color(BRAND_DARK) } else { color(BRAND) };
-        let brand_hover = if dark { color(0xEA_9B_82) } else { color(0xB3_55_36) };
-        let brand_fg = if dark { color(0x1F_1E_1D) } else { color(0xFA_F9_F5) };
+        let hover = if dark {
+            color(0x3A_3A_37)
+        } else {
+            color(0xEF_ED_E8)
+        };
+        let brand = if dark {
+            color(BRAND_DARK)
+        } else {
+            color(BRAND)
+        };
+        let brand_hover = if dark {
+            color(0xEA_9B_82)
+        } else {
+            color(0xB3_55_36)
+        };
+        let brand_fg = if dark {
+            color(0x1F_1E_1D)
+        } else {
+            color(0xFA_F9_F5)
+        };
         let up = up_color(dark);
         let down = down_color(dark);
 
@@ -129,8 +169,16 @@ pub fn apply_palette(cx: &mut App) {
         theme.chart_bearish = down;
         theme.chart_grid = hairline;
 
-        theme.danger = if dark { color(0xE0_6A_5A) } else { color(0xC0_39_2B) };
-        theme.danger_hover = if dark { color(0xEA_82_72) } else { color(0xA8_30_24) };
+        theme.danger = if dark {
+            color(0xE0_6A_5A)
+        } else {
+            color(0xC0_39_2B)
+        };
+        theme.danger_hover = if dark {
+            color(0xEA_82_72)
+        } else {
+            color(0xA8_30_24)
+        };
         theme.danger_active = theme.danger_hover;
         theme.danger_foreground = color(0xFF_FF_FF);
         theme.button_danger = theme.danger;
@@ -139,8 +187,16 @@ pub fn apply_palette(cx: &mut App) {
         theme.button_danger_foreground = color(0xFF_FF_FF);
 
         theme.success = down;
-        theme.warning = if dark { color(0xE0_B0_4A) } else { color(0xB5_7A_1F) };
-        theme.info = if dark { color(0x7F_9C_D8) } else { color(0x3D_62_A8) };
+        theme.warning = if dark {
+            color(0xE0_B0_4A)
+        } else {
+            color(0xB5_7A_1F)
+        };
+        theme.info = if dark {
+            color(0x7F_9C_D8)
+        } else {
+            color(0x3D_62_A8)
+        };
 
         theme.skeleton = hover;
         theme.selection = alpha(brand, 0.22);

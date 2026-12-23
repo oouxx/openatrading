@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use openatrading_core::utils::attachments::{FileAttachment, ImageAttachment};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,7 +33,13 @@ impl ChatSession {
             return self.name.clone();
         }
         if let Some(first) = self.first_message.as_ref().filter(|s| !s.trim().is_empty()) {
-            return first.lines().next().unwrap_or(first).chars().take(36).collect();
+            return first
+                .lines()
+                .next()
+                .unwrap_or(first)
+                .chars()
+                .take(36)
+                .collect();
         }
         self.id.clone()
     }
@@ -183,11 +190,15 @@ fn append_delta(turns: &mut Vec<Turn>, is_thinking: bool, delta: &str) {
     });
     if let Some(idx) = found {
         let streaming = match &mut turn.blocks[idx] {
-            Block::Text { content, streaming, .. } if !is_thinking => {
+            Block::Text {
+                content, streaming, ..
+            } if !is_thinking => {
                 content.push_str(delta);
                 Some(*streaming)
             }
-            Block::Thinking { content, streaming, .. } if is_thinking => {
+            Block::Thinking {
+                content, streaming, ..
+            } if is_thinking => {
                 content.push_str(delta);
                 Some(*streaming)
             }
@@ -231,13 +242,21 @@ fn finalize_block(turns: &mut Vec<Turn>, is_thinking: bool, content: &str) {
     });
     if let Some(idx) = found {
         match &mut turn.blocks[idx] {
-            Block::Text { content: c, streaming, .. } if !is_thinking => {
+            Block::Text {
+                content: c,
+                streaming,
+                ..
+            } if !is_thinking => {
                 if !content.is_empty() {
                     *c = content.to_string();
                 }
                 *streaming = false;
             }
-            Block::Thinking { content: c, streaming, .. } if is_thinking => {
+            Block::Thinking {
+                content: c,
+                streaming,
+                ..
+            } if is_thinking => {
                 if !content.is_empty() {
                     *c = content.to_string();
                 }
@@ -248,7 +267,8 @@ fn finalize_block(turns: &mut Vec<Turn>, is_thinking: bool, content: &str) {
         return;
     }
     if !content.is_empty() {
-        turn.blocks.push(new_text_block(is_thinking, content, false));
+        turn.blocks
+            .push(new_text_block(is_thinking, content, false));
     }
 }
 
@@ -299,9 +319,11 @@ fn finalize_toolcall(turns: &mut Vec<Turn>, id: &str, name: &str, args: &str) {
         tc.status = ToolStatus::Running;
         return;
     }
-    if let Some(Block::ToolCall(tc)) = turn.blocks.iter_mut().find(
-        |b| matches!(b, Block::ToolCall(t) if t.name.is_empty() && t.id.starts_with("blk-")),
-    ) {
+    if let Some(Block::ToolCall(tc)) = turn
+        .blocks
+        .iter_mut()
+        .find(|b| matches!(b, Block::ToolCall(t) if t.name.is_empty() && t.id.starts_with("blk-")))
+    {
         tc.id = id.to_string();
         tc.name = name.to_string();
         if !args.is_empty() {
@@ -336,9 +358,11 @@ fn add_tool_call(turns: &mut Vec<Turn>, id: &str, name: &str, input: &str) {
         tc.status = ToolStatus::Running;
         return;
     }
-    if let Some(Block::ToolCall(tc)) = turn.blocks.iter_mut().find(
-        |b| matches!(b, Block::ToolCall(t) if t.name.is_empty() && t.id.starts_with("blk-")),
-    ) {
+    if let Some(Block::ToolCall(tc)) = turn
+        .blocks
+        .iter_mut()
+        .find(|b| matches!(b, Block::ToolCall(t) if t.name.is_empty() && t.id.starts_with("blk-")))
+    {
         tc.id = id.to_string();
         tc.name = name.to_string();
         if !input.is_empty() {
@@ -380,9 +404,7 @@ fn mark_all_complete(turns: &mut Vec<Turn>) {
     turn.status = TurnStatus::Complete;
     for block in turn.blocks.iter_mut() {
         match block {
-            Block::Text { streaming, .. } | Block::Thinking { streaming, .. } => {
-                *streaming = false
-            }
+            Block::Text { streaming, .. } | Block::Thinking { streaming, .. } => *streaming = false,
             Block::ToolCall(tc)
                 if tc.status == ToolStatus::Streaming || tc.status == ToolStatus::Running =>
             {
@@ -414,11 +436,7 @@ fn append_system_notice(
     }));
 }
 
-fn update_notice<F: FnOnce(&mut NoticeBlock)>(
-    turns: &mut Vec<Turn>,
-    kind: &str,
-    f: F,
-) {
+fn update_notice<F: FnOnce(&mut NoticeBlock)>(turns: &mut Vec<Turn>, kind: &str, f: F) {
     let Some(turn) = turns.last_mut() else { return };
     for block in turn.blocks.iter_mut().rev() {
         if let Block::SystemNotice(n) = block {
@@ -461,9 +479,11 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
             };
             let sub_type = sub.get("type").and_then(Value::as_str).unwrap_or("");
             match sub_type {
-                "text_delta" => {
-                    append_delta(turns, false, sub.get("delta").and_then(Value::as_str).unwrap_or(""))
-                }
+                "text_delta" => append_delta(
+                    turns,
+                    false,
+                    sub.get("delta").and_then(Value::as_str).unwrap_or(""),
+                ),
                 "text_end" => finalize_block(
                     turns,
                     false,
@@ -505,8 +525,10 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
                         .filter(|s| !s.is_empty())
                     {
                         append_system_notice(turns, "notice", err, true, "error", None, None);
-                    } else if let Some(content) =
-                        sub.get("content").and_then(Value::as_str).filter(|s| !s.is_empty())
+                    } else if let Some(content) = sub
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
                     {
                         finalize_block(turns, false, content);
                     }
@@ -516,14 +538,20 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
             false
         }
         "tool_execution_start" => {
-            let id = event.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+            let id = event
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let name = event.get("tool_name").and_then(Value::as_str).unwrap_or("");
             let input = value_to_string(event.get("args"));
             add_tool_call(turns, id, name, &input);
             false
         }
         "tool_execution_update" => {
-            let id = event.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+            let id = event
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let partial = value_to_string(event.get("partial_result"));
             update_tool_call(turns, id, |tc| {
                 tc.partial_result = Some(partial);
@@ -532,9 +560,15 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
             false
         }
         "tool_execution_end" => {
-            let id = event.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+            let id = event
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let result = value_to_string(event.get("result"));
-            let is_error = event.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            let is_error = event
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             update_tool_call(turns, id, |tc| {
                 tc.result = Some(result);
                 tc.status = if is_error {
@@ -564,7 +598,10 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
         }
         "compaction_end" => {
             let reason = event.get("reason").and_then(Value::as_str).unwrap_or("");
-            let err = event.get("error_message").and_then(Value::as_str).unwrap_or("");
+            let err = event
+                .get("error_message")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             update_notice(turns, "compaction", |n| {
                 n.status = if err.is_empty() { "done" } else { "error" }.into();
                 if !reason.is_empty() {
@@ -575,7 +612,10 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
             false
         }
         "auto_retry_start" => {
-            let msg = event.get("error_message").and_then(Value::as_str).unwrap_or("");
+            let msg = event
+                .get("error_message")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             append_system_notice(
                 turns,
                 "retry",
@@ -588,8 +628,14 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
             false
         }
         "auto_retry_end" => {
-            let success = event.get("success").and_then(Value::as_bool).unwrap_or(false);
-            let final_error = event.get("final_error").and_then(Value::as_str).unwrap_or("");
+            let success = event
+                .get("success")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let final_error = event
+                .get("final_error")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             update_notice(turns, "retry", |n| {
                 n.status = if success { "done" } else { "error" }.into();
                 if !final_error.is_empty() {
@@ -602,7 +648,11 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
         "permission_request" => {
             let turn = ensure_active_turn(turns);
             turn.blocks.push(Block::PermissionRequest {
-                id: event.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                id: event
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 tool_name: event
                     .get("tool_name")
                     .and_then(Value::as_str)
@@ -615,7 +665,10 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
         }
         "notice" => {
             let text = event.get("text").and_then(Value::as_str).unwrap_or("");
-            let is_error = event.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            let is_error = event
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if !text.is_empty() {
                 append_system_notice(
                     turns,
@@ -655,11 +708,69 @@ pub fn append_user_turn(turns: &mut Vec<Turn>, text: &str, files: &[String]) -> 
     id
 }
 
+/// 乐观追加一条带附件的用户回合，便于发送后立即在对话里看到附件。
+pub fn append_user_turn_with_attachments(
+    turns: &mut Vec<Turn>,
+    text: &str,
+    images: &[ImageAttachment],
+    files: &[FileAttachment],
+) -> u64 {
+    let mut turn = Turn::new(Role::User, TurnStatus::Complete);
+    for image in images {
+        turn.blocks.push(Block::Image {
+            id: format!("blk-{}", next_id()),
+            mime_type: image
+                .mime_type
+                .clone()
+                .unwrap_or_else(|| "image/*".to_string()),
+            data: image.data.clone(),
+            url: None,
+            path: image.path.clone(),
+        });
+    }
+    for file in files {
+        let name = file
+            .name
+            .clone()
+            .or_else(|| {
+                file.path
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| "文件".to_string());
+        let size = file
+            .path
+            .as_deref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        turn.blocks.push(Block::File {
+            id: format!("blk-{}", next_id()),
+            name,
+            size,
+        });
+    }
+    if !text.is_empty() {
+        turn.blocks.push(Block::Text {
+            id: format!("blk-{}", next_id()),
+            content: text.to_string(),
+            streaming: false,
+        });
+    }
+    let id = turn.id;
+    turns.push(turn);
+    id
+}
+
 /// 把 `GET /api/ai/sessions/:id/messages` 的历史消息转换成完整回合。
 pub fn history_to_turns(messages: &[Value]) -> Vec<Turn> {
     let mut turns = Vec::new();
     for msg in messages {
-        let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+        let role = msg
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("assistant");
         let mut turn = Turn::new(
             if role == "user" {
                 Role::User
@@ -682,8 +793,16 @@ pub fn history_to_turns(messages: &[Value]) -> Vec<Turn> {
                         turn.blocks.push(new_text_block(true, text, false));
                     }
                     "tool_use" => {
-                        let id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                        let name = b.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                        let id = b
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let name = b
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         let input = parse_arguments(b.get("input"));
                         let result = b.get("result").and_then(Value::as_str).map(str::to_string);
                         let is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
@@ -716,7 +835,11 @@ pub fn history_to_turns(messages: &[Value]) -> Vec<Turn> {
                     "file" => {
                         turn.blocks.push(Block::File {
                             id: format!("blk-{}", next_id()),
-                            name: b.get("name").and_then(Value::as_str).unwrap_or("文件").to_string(),
+                            name: b
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("文件")
+                                .to_string(),
                             size: b.get("size").and_then(Value::as_u64).unwrap_or(0),
                         });
                     }

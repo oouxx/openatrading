@@ -20,7 +20,8 @@ fn bare(code: &str) -> String {
         trimmed.to_string()
     };
     let base = without_prefix.split('.').next().unwrap_or("");
-    base.trim_end_matches(|c: char| c == '!' || c == '^').to_string()
+    base.trim_end_matches(|c: char| c == '!' || c == '^')
+        .to_string()
 }
 
 fn exchange_of(code: &str) -> Option<String> {
@@ -34,7 +35,11 @@ fn exchange_of(code: &str) -> Option<String> {
     }
     for p in ["SH", "SZ", "BJ"] {
         if upper.starts_with(p) {
-            return Some(if p == "SH" { "SS".to_string() } else { p.to_string() });
+            return Some(if p == "SH" {
+                "SS".to_string()
+            } else {
+                p.to_string()
+            });
         }
     }
     None
@@ -126,8 +131,25 @@ pub fn normalize_symbol(input: &str) -> String {
     } else if p3 == "399"
         || matches!(
             p3,
-            "000" | "001" | "002" | "003" | "004" | "005" | "006" | "007" | "008" | "009"
-                | "300" | "301" | "200" | "123" | "127" | "128" | "129" | "148" | "149"
+            "000"
+                | "001"
+                | "002"
+                | "003"
+                | "004"
+                | "005"
+                | "006"
+                | "007"
+                | "008"
+                | "009"
+                | "300"
+                | "301"
+                | "200"
+                | "123"
+                | "127"
+                | "128"
+                | "129"
+                | "148"
+                | "149"
         )
         || matches!(p2, "15" | "16" | "18")
     {

@@ -4,12 +4,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    div, px, AnyElement, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled, Subscription, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Icon, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -17,24 +16,84 @@ use gpui_kit::component::{
         Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu,
         SidebarMenuItem, SidebarToggleButton,
     },
-    v_flex,
+    status_bar::StatusBar,
+    v_flex, Icon, Sizable as _, StyledExt as _, TitleBar,
 };
 use gpui_kit::*;
 
 use crate::backend::Backend;
 use crate::chat_store::ChatStore;
+use crate::layout::LayoutModel;
 use crate::prefs::UiPrefs;
 use crate::state::ActiveStockState;
-use crate::theme::palette;
+use crate::theme::{self, palette};
 use crate::ui::chat::ChatView;
 use crate::ui::market::MarketView;
 use crate::ui::roles::RolesView;
-use crate::ui::settings::SettingsView;
+use crate::ui::settings::{OpenWorkspace, SettingsView};
 use crate::ui::stock_detail::StockDetailView;
 use crate::ui::watchlist::WatchlistView;
+use crate::ui::workspace::WorkspaceView;
+
+actions!(
+    openatrading,
+    [
+        SwitchLayout1,
+        SwitchLayout2,
+        SwitchLayout3,
+        SwitchLayout4,
+        SwitchLayout5,
+        SwitchLayout6,
+        SwitchLayout7,
+        SwitchLayout8,
+        SwitchLayout9,
+        OpenSettingsShortcut,
+        ToggleEditLayout,
+        StopEditingLayout,
+        ToggleMaximizePane,
+    ]
+);
+
+pub fn init_keybindings(cx: &mut App) {
+    let mac = cx.platform_info().is_mac();
+    if mac {
+        cx.bind_keys([
+            KeyBinding::new("cmd-1", SwitchLayout1, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-2", SwitchLayout2, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-3", SwitchLayout3, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-4", SwitchLayout4, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-5", SwitchLayout5, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-6", SwitchLayout6, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-7", SwitchLayout7, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-8", SwitchLayout8, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-9", SwitchLayout9, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-,", OpenSettingsShortcut, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-e", ToggleEditLayout, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-s", StopEditingLayout, Some("AppRoot && !Input")),
+            KeyBinding::new("cmd-enter", ToggleMaximizePane, Some("AppRoot && !Input")),
+        ]);
+    } else {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-1", SwitchLayout1, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-2", SwitchLayout2, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-3", SwitchLayout3, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-4", SwitchLayout4, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-5", SwitchLayout5, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-6", SwitchLayout6, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-7", SwitchLayout7, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-8", SwitchLayout8, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-9", SwitchLayout9, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-,", OpenSettingsShortcut, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-e", ToggleEditLayout, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-s", StopEditingLayout, Some("AppRoot && !Input")),
+            KeyBinding::new("ctrl-enter", ToggleMaximizePane, Some("AppRoot && !Input")),
+        ]);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppMode {
+    Workspace,
     Chat,
     Market,
     Watchlist,
@@ -45,6 +104,7 @@ pub enum AppMode {
 impl AppMode {
     pub fn key(self) -> &'static str {
         match self {
+            AppMode::Workspace => "workspace",
             AppMode::Chat => "chat",
             AppMode::Market => "market",
             AppMode::Watchlist => "watchlist",
@@ -55,6 +115,7 @@ impl AppMode {
 
     pub fn from_key(value: &str) -> Self {
         match value {
+            "workspace" => AppMode::Workspace,
             "market" => AppMode::Market,
             "watchlist" => AppMode::Watchlist,
             "roles" => AppMode::Roles,
@@ -68,7 +129,9 @@ pub struct AppRoot {
     backend: Arc<Backend>,
     chat_store: Entity<ChatStore>,
     active_stock: Entity<ActiveStockState>,
+    layout_model: Entity<LayoutModel>,
     stock_detail: Entity<StockDetailView>,
+    workspace_view: Option<Entity<WorkspaceView>>,
     chat_view: Option<Entity<ChatView>>,
     market_view: Option<Entity<MarketView>>,
     watchlist_view: Option<Entity<WatchlistView>>,
@@ -83,12 +146,17 @@ pub struct AppRoot {
 }
 
 impl AppRoot {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, backend: Arc<Backend>, prefs: UiPrefs) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        backend: Arc<Backend>,
+        prefs: UiPrefs,
+    ) -> Self {
         let chat_store = cx.new(|cx| ChatStore::new(cx, backend.clone()));
         let active_stock = cx.new(|_| ActiveStockState::default());
-        let stock_detail = cx.new(|cx| {
-            StockDetailView::new(window, cx, backend.clone(), active_stock.clone())
-        });
+        let layout_model = cx.new(|_| LayoutModel::load());
+        let stock_detail =
+            cx.new(|cx| StockDetailView::new(window, cx, backend.clone(), active_stock.clone()));
         let thread_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索会话…"));
         let search_sub = cx.subscribe_in(
             &thread_search,
@@ -106,7 +174,9 @@ impl AppRoot {
             backend,
             chat_store,
             active_stock,
+            layout_model,
             stock_detail,
+            workspace_view: None,
             chat_view: None,
             market_view: None,
             watchlist_view: None,
@@ -125,6 +195,18 @@ impl AppRoot {
 
     fn ensure_mode_view(&mut self, mode: AppMode, window: &mut Window, cx: &mut Context<Self>) {
         match mode {
+            AppMode::Workspace => {
+                if self.workspace_view.is_none() {
+                    let backend = self.backend.clone();
+                    let store = self.chat_store.clone();
+                    let active = self.active_stock.clone();
+                    let layout = self.layout_model.clone();
+                    self.workspace_view =
+                        Some(cx.new(|cx| {
+                            WorkspaceView::new(window, cx, backend, store, active, layout)
+                        }));
+                }
+            }
             AppMode::Chat => {
                 if self.chat_view.is_none() {
                     let store = self.chat_store.clone();
@@ -136,9 +218,8 @@ impl AppRoot {
                     let backend = self.backend.clone();
                     let active = self.active_stock.clone();
                     let detail = self.stock_detail.clone();
-                    self.market_view = Some(cx.new(|cx| {
-                        MarketView::new(window, cx, backend, active, detail)
-                    }));
+                    self.market_view =
+                        Some(cx.new(|cx| MarketView::new(window, cx, backend, active, detail)));
                 }
             }
             AppMode::Watchlist => {
@@ -146,9 +227,8 @@ impl AppRoot {
                     let backend = self.backend.clone();
                     let active = self.active_stock.clone();
                     let detail = self.stock_detail.clone();
-                    self.watchlist_view = Some(cx.new(|cx| {
-                        WatchlistView::new(window, cx, backend, active, detail)
-                    }));
+                    self.watchlist_view =
+                        Some(cx.new(|cx| WatchlistView::new(window, cx, backend, active, detail)));
                 }
             }
             AppMode::Roles => {
@@ -162,8 +242,14 @@ impl AppRoot {
             AppMode::Settings => {
                 if self.settings_view.is_none() {
                     let backend = self.backend.clone();
-                    self.settings_view =
-                        Some(cx.new(|cx| SettingsView::new(window, cx, backend)));
+                    let layout = self.layout_model.clone();
+                    let view = cx.new(|cx| SettingsView::new(window, cx, backend, layout));
+                    let sub =
+                        cx.subscribe_in(&view, window, |this, _, _: &OpenWorkspace, window, cx| {
+                            this.set_mode(AppMode::Workspace, window, cx);
+                        });
+                    self._subs.push(sub);
+                    self.settings_view = Some(view);
                 }
             }
         }
@@ -177,19 +263,17 @@ impl AppRoot {
         cx.notify();
     }
 
-    fn open_thread(
-        &mut self,
-        id: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.mode = AppMode::Chat;
-        self.prefs.mode = AppMode::Chat.key().to_string();
-        self.prefs.save();
-        self.ensure_mode_view(AppMode::Chat, window, cx);
+    fn open_thread(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != AppMode::Workspace {
+            self.mode = AppMode::Chat;
+            self.prefs.mode = AppMode::Chat.key().to_string();
+            self.prefs.save();
+            self.ensure_mode_view(AppMode::Chat, window, cx);
+        }
         match id {
             Some(id) => {
-                self.chat_store.update(cx, |store, cx| store.select_session(id, cx));
+                self.chat_store
+                    .update(cx, |store, cx| store.select_session(id, cx));
             }
             None => {
                 self.chat_store.update(cx, |store, cx| store.new_thread(cx));
@@ -197,6 +281,9 @@ impl AppRoot {
         }
         if let Some(view) = &self.chat_view {
             view.update(cx, |view, cx| view.focus_input(window, cx));
+        }
+        if let Some(view) = &self.workspace_view {
+            view.update(cx, |view, cx| view.focus_chat(window, cx));
         }
         cx.notify();
     }
@@ -227,7 +314,8 @@ impl AppRoot {
             })
             .collect();
 
-        let nav_defs: [(AppMode, &'static str, IconName); 5] = [
+        let nav_defs: [(AppMode, &'static str, IconName); 6] = [
+            (AppMode::Workspace, "工作台", IconName::LayoutGrid),
             (AppMode::Chat, "对话", IconName::MessageSquare),
             (AppMode::Market, "行情", IconName::ChartCandlestick),
             (AppMode::Watchlist, "自选", IconName::Star),
@@ -386,7 +474,12 @@ impl AppRoot {
                     .when(collapsed, |this| this.items_center())
                     .child(brand_row)
                     .when(!collapsed, |this| {
-                        this.child(Input::new(&self.thread_search).small().cleanable(true).w_full())
+                        this.child(
+                            Input::new(&self.thread_search)
+                                .small()
+                                .cleanable(true)
+                                .w_full(),
+                        )
                     }),
             );
 
@@ -414,9 +507,7 @@ impl AppRoot {
             .collapsed(collapsed)
             .w(px(252.))
             .header(header)
-            .child(
-                SidebarGroup::new("工作台").child(SidebarMenu::new().children(nav_items)),
-            )
+            .child(SidebarGroup::new("工作台").child(SidebarMenu::new().children(nav_items)))
             .child(
                 SidebarGroup::new("会话")
                     .suffix(new_thread_suffix)
@@ -429,11 +520,21 @@ impl AppRoot {
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let view: Option<AnyElement> = match self.mode {
+            AppMode::Workspace => self
+                .workspace_view
+                .clone()
+                .map(IntoElement::into_any_element),
             AppMode::Chat => self.chat_view.clone().map(IntoElement::into_any_element),
             AppMode::Market => self.market_view.clone().map(IntoElement::into_any_element),
-            AppMode::Watchlist => self.watchlist_view.clone().map(IntoElement::into_any_element),
+            AppMode::Watchlist => self
+                .watchlist_view
+                .clone()
+                .map(IntoElement::into_any_element),
             AppMode::Roles => self.roles_view.clone().map(IntoElement::into_any_element),
-            AppMode::Settings => self.settings_view.clone().map(IntoElement::into_any_element),
+            AppMode::Settings => self
+                .settings_view
+                .clone()
+                .map(IntoElement::into_any_element),
         };
         let view = view.unwrap_or_else(|| {
             let _ = c;
@@ -449,15 +550,236 @@ impl AppRoot {
     }
 }
 
+impl AppRoot {
+    fn switch_layout_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .layout_model
+            .read(cx)
+            .layouts
+            .get(index)
+            .map(|layout| layout.id.clone());
+        let Some(id) = target else { return };
+        self.layout_model
+            .update(cx, |model, cx| model.set_active(id, cx));
+        self.set_mode(AppMode::Workspace, window, cx);
+    }
+
+    fn on_open_settings(
+        &mut self,
+        _: &OpenSettingsShortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != AppMode::Settings {
+            self.set_mode(AppMode::Settings, window, cx);
+        }
+    }
+
+    fn on_toggle_edit_layout(
+        &mut self,
+        _: &ToggleEditLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout_model.read(cx).editing_id.is_some() {
+            return;
+        }
+        let active_id = self.layout_model.read(cx).active_id.clone();
+        self.layout_model
+            .update(cx, |model, cx| model.start_editing(&active_id, cx));
+        self.set_mode(AppMode::Workspace, window, cx);
+    }
+
+    fn on_stop_editing(
+        &mut self,
+        _: &StopEditingLayout,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout_model.read(cx).editing_id.is_some() {
+            self.layout_model
+                .update(cx, |model, cx| model.stop_editing(cx));
+        }
+    }
+
+    fn on_toggle_maximize(
+        &mut self,
+        _: &ToggleMaximizePane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != AppMode::Workspace {
+            return;
+        }
+        let model = self.layout_model.read(cx);
+        if let Some(current) = model.maximized_pane.clone() {
+            let target = Some(current);
+            drop(model);
+            self.layout_model
+                .update(cx, |model, cx| model.toggle_maximized(target, cx));
+            return;
+        }
+        let target = model
+            .active_pane
+            .clone()
+            .or_else(|| model.active_leaves().first().map(|leaf| leaf.id.clone()));
+        drop(model);
+        if let Some(target) = target {
+            self.layout_model
+                .update(cx, |model, cx| model.toggle_maximized(Some(target), cx));
+        }
+        self.set_mode(AppMode::Workspace, window, cx);
+    }
+
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        let dark = theme::is_dark(cx);
+        TitleBar::new()
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::ChartCandlestick)
+                            .size(px(15.))
+                            .text_color(c.primary),
+                    )
+                    .child(div().text_sm().font_medium().child("OpenATrading")),
+            )
+            .child(
+                h_flex().gap(px(6.)).items_center().child(
+                    Button::new("titlebar-theme")
+                        .ghost()
+                        .xsmall()
+                        .icon(if dark { IconName::Sun } else { IconName::Moon })
+                        .tooltip(if dark {
+                            "切换到浅色主题"
+                        } else {
+                            "切换到深色主题"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let dark = theme::is_dark(cx);
+                            let next = if dark {
+                                gpui_kit::component::ThemeMode::Light
+                            } else {
+                                gpui_kit::component::ThemeMode::Dark
+                            };
+                            theme::set_theme(next, cx);
+                            this.prefs.theme = if dark { "light" } else { "dark" }.into();
+                            this.prefs.save();
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        let (active_title, streaming, count) = {
+            let store = self.chat_store.read(cx);
+            let active_title = store.active.as_ref().map(|id| store.session_title(id));
+            (
+                active_title,
+                store.is_active_streaming(),
+                store.sessions.len(),
+            )
+        };
+        let center = match active_title {
+            Some(title) => {
+                if streaming {
+                    format!("{title} · 生成中…")
+                } else {
+                    title
+                }
+            }
+            None => "新会话".to_string(),
+        };
+        let layout_name = self.layout_model.read(cx).active_layout().name.clone();
+        StatusBar::new()
+            .left(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(Icon::new(IconName::Cpu).size(px(12.)))
+                    .child(format!("OpenATrading v{}", env!("CARGO_PKG_VERSION"))),
+            )
+            .left(format!("布局：{layout_name}"))
+            .left(format!("{count} 个会话"))
+            .child(center)
+            .right(
+                Button::new("status-settings")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Settings)
+                    .label("设置")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_mode(AppMode::Settings, window, cx);
+                    })),
+            )
+            .right(
+                Button::new("status-new-thread")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .label("新会话")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_thread(None, window, cx);
+                    })),
+            )
+            .text_color(c.muted_fg)
+            .into_any_element()
+    }
+}
+
 impl Render for AppRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
         let _ = &self.backend;
-        h_flex()
+        v_flex()
             .size_full()
             .bg(c.bg)
             .text_color(c.fg)
-            .child(self.render_sidebar(cx))
-            .child(self.render_content(cx))
+            .key_context("AppRoot")
+            .on_action(cx.listener(|this, _: &SwitchLayout1, window, cx| {
+                this.switch_layout_index(0, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout2, window, cx| {
+                this.switch_layout_index(1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout3, window, cx| {
+                this.switch_layout_index(2, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout4, window, cx| {
+                this.switch_layout_index(3, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout5, window, cx| {
+                this.switch_layout_index(4, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout6, window, cx| {
+                this.switch_layout_index(5, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout7, window, cx| {
+                this.switch_layout_index(6, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout8, window, cx| {
+                this.switch_layout_index(7, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchLayout9, window, cx| {
+                this.switch_layout_index(8, window, cx)
+            }))
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_toggle_edit_layout))
+            .on_action(cx.listener(Self::on_stop_editing))
+            .on_action(cx.listener(Self::on_toggle_maximize))
+            .child(self.render_title_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_content(cx)),
+            )
+            .child(self.render_status_bar(cx))
     }
 }

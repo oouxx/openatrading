@@ -15,7 +15,7 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             theme: "light".into(),
-            mode: "chat".into(),
+            mode: "workspace".into(),
         }
     }
 }

@@ -5,16 +5,18 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    div, px, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled, Subscription, WeakEntity, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    v_flex,
+    list::{List, ListDelegate, ListItem, ListState},
+    scroll::ScrollableElement as _,
+    table::{Table, TableCell, TableRow},
+    v_flex, IndexPath, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
 use serde_json::Value;
@@ -41,10 +43,77 @@ struct SearchItem {
     symbol: Option<String>,
 }
 
+struct SearchDelegate {
+    results: Vec<SearchItem>,
+    selected: Option<usize>,
+    weak: WeakEntity<WatchlistView>,
+}
+
+impl ListDelegate for SearchDelegate {
+    type Item = ListItem;
+
+    fn items_count(&self, _section: usize, _cx: &App) -> usize {
+        self.results.len()
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _window: &mut Window,
+        _cx: &mut Context<ListState<Self>>,
+    ) -> Option<Self::Item> {
+        let item = self.results.get(ix.row)?.clone();
+        let weak = self.weak.clone();
+        let add_item = item.clone();
+        Some(
+            ListItem::new(SharedString::from(format!(
+                "search-{}-{}",
+                item.code, ix.row
+            )))
+            .selected(self.selected == Some(ix.row))
+            .accessibility_label(format!("{} {}", item.name, item.code))
+            .child(div().text_sm().child(item.name.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(crate::theme::palette(_cx).muted_fg)
+                    .child(item.symbol.clone().unwrap_or_else(|| item.code.clone())),
+            )
+            .suffix(move |_, _| {
+                let weak = weak.clone();
+                let add_item = add_item.clone();
+                Button::new(SharedString::from(format!("add-search-{}", add_item.code)))
+                    .primary()
+                    .xsmall()
+                    .label("添加")
+                    .on_click(move |_, window, cx| {
+                        if let Some(view) = weak.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.add_item(add_item.clone(), window, cx);
+                            });
+                        }
+                    })
+                    .into_any_element()
+            }),
+        )
+    }
+
+    fn set_selected_index(
+        &mut self,
+        ix: Option<IndexPath>,
+        _window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = ix.map(|ix| ix.row);
+        cx.notify();
+    }
+}
+
 pub struct WatchlistView {
     backend: Arc<Backend>,
     active_stock: Entity<ActiveStockState>,
-    detail: Entity<StockDetailView>,
+    detail: Option<Entity<StockDetailView>>,
+    embedded: bool,
     items: Vec<WatchItem>,
     loading: bool,
     error: Option<String>,
@@ -53,6 +122,7 @@ pub struct WatchlistView {
     stream_error: Option<String>,
     guards: Vec<SubscriptionGuard>,
     add_query: Entity<InputState>,
+    search_list: Entity<ListState<SearchDelegate>>,
     results: Vec<SearchItem>,
     searching: bool,
     search_gen: u64,
@@ -67,7 +137,8 @@ impl WatchlistView {
         active_stock: Entity<ActiveStockState>,
         detail: Entity<StockDetailView>,
     ) -> Self {
-        let add_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码 / 名称添加自选"));
+        let add_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码 / 名称添加自选"));
         let input_sub = cx.subscribe_in(
             &add_query,
             window,
@@ -79,10 +150,23 @@ impl WatchlistView {
             },
         );
         let active_sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
+        let weak = cx.weak_entity();
+        let search_list = cx.new(|cx| {
+            ListState::new(
+                SearchDelegate {
+                    results: Vec::new(),
+                    selected: None,
+                    weak,
+                },
+                window,
+                cx,
+            )
+        });
         let mut view = Self {
             backend,
             active_stock,
-            detail,
+            detail: Some(detail),
+            embedded: false,
             items: Vec::new(),
             loading: true,
             error: None,
@@ -91,6 +175,61 @@ impl WatchlistView {
             stream_error: None,
             guards: Vec::new(),
             add_query,
+            search_list,
+            results: Vec::new(),
+            searching: false,
+            search_gen: 0,
+            _subs: vec![input_sub, active_sub],
+        };
+        view.load_watchlist(cx);
+        view
+    }
+
+    pub fn new_pane(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        backend: Arc<Backend>,
+        active_stock: Entity<ActiveStockState>,
+    ) -> Self {
+        let add_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码 / 名称添加自选"));
+        let input_sub = cx.subscribe_in(
+            &add_query,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = state.read(cx).value().to_string();
+                    this.search(text, cx);
+                }
+            },
+        );
+        let active_sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
+        let weak = cx.weak_entity();
+        let search_list = cx.new(|cx| {
+            ListState::new(
+                SearchDelegate {
+                    results: Vec::new(),
+                    selected: None,
+                    weak,
+                },
+                window,
+                cx,
+            )
+        });
+        let mut view = Self {
+            backend,
+            active_stock,
+            detail: None,
+            embedded: true,
+            items: Vec::new(),
+            loading: true,
+            error: None,
+            action_error: None,
+            quotes: HashMap::new(),
+            stream_error: None,
+            guards: Vec::new(),
+            add_query,
+            search_list,
             results: Vec::new(),
             searching: false,
             search_gen: 0,
@@ -177,6 +316,10 @@ impl WatchlistView {
         let q = query.trim().to_string();
         if q.is_empty() {
             self.results.clear();
+            self.search_list.update(cx, |state, cx| {
+                state.delegate_mut().results.clear();
+                cx.notify();
+            });
             self.searching = false;
             cx.notify();
             return;
@@ -191,7 +334,7 @@ impl WatchlistView {
                 }
                 view.searching = false;
                 if let Ok(value) = res {
-                    view.results = value
+                    let results = value
                         .as_array()
                         .map(|items| {
                             items
@@ -209,9 +352,15 @@ impl WatchlistView {
                                         .map(str::to_string);
                                     Some(SearchItem { code, name, symbol })
                                 })
-                                .collect()
+                                .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
+                    view.results = results.clone();
+                    view.search_list.update(cx, |state, cx| {
+                        state.delegate_mut().results = results;
+                        state.delegate_mut().selected = None;
+                        cx.notify();
+                    });
                 }
                 cx.notify();
             });
@@ -229,6 +378,10 @@ impl WatchlistView {
         let backend = self.backend.clone();
         self.action_error = None;
         self.results.clear();
+        self.search_list.update(cx, |state, cx| {
+            state.delegate_mut().results.clear();
+            cx.notify();
+        });
         self.add_query
             .update(cx, |state, cx| state.set_value("", window, cx));
         cx.spawn(async move |this, cx| {
@@ -300,45 +453,14 @@ impl WatchlistView {
             .when(!self.results.is_empty(), |this| {
                 this.child(
                     v_flex()
-                        .w_full()
-                        .max_w(px(520.))
-                        .gap(px(2.))
-                        .p(px(4.))
+                        .w(px(520.))
+                        .h(px(260.))
                         .rounded(px(8.))
                         .border_1()
                         .border_color(c.border)
                         .bg(c.elevated)
-                        .children(self.results.clone().into_iter().take(8).map(|item| {
-                            let add = item.clone();
-                            h_flex()
-                                .w_full()
-                                .gap(px(8.))
-                                .items_center()
-                                .px(px(8.))
-                                .py(px(6.))
-                                .rounded(px(6.))
-                                .hover(|s| s.bg(c.hover))
-                                .child(div().text_sm().child(item.name.clone()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.muted_fg)
-                                        .child(item.symbol.clone().unwrap_or_else(|| item.code.clone())),
-                                )
-                                .child(div().flex_1())
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "add-{}-{}",
-                                        item.code, item.name
-                                    )))
-                                    .primary()
-                                    .xsmall()
-                                    .label("添加")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.add_item(add.clone(), window, cx);
-                                    })),
-                                )
-                        })),
+                        .overflow_hidden()
+                        .child(List::new(&self.search_list).size_full()),
                 )
             })
             .into_any_element()
@@ -346,38 +468,24 @@ impl WatchlistView {
 
     fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
-        let active_code = self
-            .active_stock
-            .read(cx)
-            .stock
-            .as_ref()
-            .map(|s| s.code.clone());
-        let header = h_flex()
-            .w_full()
-            .px(px(20.))
-            .h(px(36.))
-            .gap(px(8.))
-            .items_center()
-            .border_b_1()
-            .border_color(c.border)
-            .text_xs()
-            .text_color(c.muted_fg)
-            .child(div().flex_1().min_w_0().child("名称 / 代码"))
-            .child(div().w(px(86.)).text_right().child("最新价"))
-            .child(div().w(px(86.)).text_right().child("涨跌幅"))
-            .child(div().w(px(100.)).text_right().child("总市值"))
-            .child(div().w(px(100.)).text_right().child("流通市值"))
-            .child(div().w(px(36.)));
-
-        let rows = if self.loading && self.items.is_empty() {
-            v_flex()
-                .p(px(20.))
-                .child(div().text_sm().text_color(c.muted_fg).child("加载中…"))
-        } else if let Some(err) = self.error.clone().filter(|_| self.items.is_empty()) {
-            v_flex()
+        if self.loading && self.items.is_empty() {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(common::loading_state("加载中…", cx))
+                .into_any_element();
+        }
+        if let Some(err) = self.error.clone().filter(|_| self.items.is_empty()) {
+            return v_flex()
                 .p(px(20.))
                 .gap(px(8.))
-                .child(div().text_sm().text_color(c.danger).child(format!("自选加载失败：{err}")))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(c.danger)
+                        .child(format!("自选加载失败：{err}")),
+                )
                 .child(
                     Button::new("retry-watchlist")
                         .outline()
@@ -385,119 +493,156 @@ impl WatchlistView {
                         .label("重试")
                         .on_click(cx.listener(|this, _, _, cx| this.load_watchlist(cx))),
                 )
-        } else if self.items.is_empty() {
-            v_flex()
-                .w_full()
-                .py(px(24.))
+                .into_any_element();
+        }
+        if self.items.is_empty() {
+            return v_flex()
+                .size_full()
                 .items_center()
+                .justify_center()
                 .child(common::empty_block(
                     "自选还没有股票",
                     Some("在上方搜索代码或名称，添加后在这里看实时行情".into()),
                     Some(IconName::Star),
                 ))
-        } else {
-            v_flex()
-                .w_full()
-                .gap(px(0.))
-                .children(self.items.clone().into_iter().map(|item| {
-                    let quote = self.quotes.get(&item.code).cloned();
-                    let price = quote.as_ref().and_then(|q| q.get("last_px").and_then(Value::as_f64));
-                    let pct = quote
-                        .as_ref()
-                        .and_then(|q| q.get("px_change_rate").and_then(Value::as_f64));
-                    let mv = quote.as_ref().and_then(|q| q.get("market_value").and_then(Value::as_f64));
-                    let cv = quote
-                        .as_ref()
-                        .and_then(|q| q.get("circulation_value").and_then(Value::as_f64));
-                    let selected = active_code.as_deref() == Some(item.code.as_str());
-                    let code_for_select = item.code.clone();
-                    let name_for_select = item.name.clone();
-                    let code_for_delete = item.code.clone();
-                    let row_id = SharedString::from(format!("watch-{}", item.code));
-                    h_flex()
-                        .id(row_id)
-                        .w_full()
-                        .px(px(20.))
-                        .py(px(10.))
-                        .gap(px(8.))
-                        .items_center()
-                        .border_b_1()
-                        .border_color(c.hairline)
-                        .when(selected, |this| this.bg(c.hover))
-                        .hover(|s| s.bg(c.hover))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                .into_any_element();
+        }
+        let active_code = self
+            .active_stock
+            .read(cx)
+            .stock
+            .as_ref()
+            .map(|s| s.code.clone());
+        let weak = cx.weak_entity();
+        let mut rows: Vec<TableRow> = Vec::new();
+        for item in self.items.clone() {
+            let quote = self.quotes.get(&item.code).cloned();
+            let price = quote
+                .as_ref()
+                .and_then(|q| q.get("last_px").and_then(Value::as_f64));
+            let pct = quote
+                .as_ref()
+                .and_then(|q| q.get("px_change_rate").and_then(Value::as_f64));
+            let mv = quote
+                .as_ref()
+                .and_then(|q| q.get("market_value").and_then(Value::as_f64));
+            let cv = quote
+                .as_ref()
+                .and_then(|q| q.get("circulation_value").and_then(Value::as_f64));
+            let selected = active_code.as_deref() == Some(item.code.as_str());
+            let make_handler = || {
+                let weak = weak.clone();
+                let code = item.code.clone();
+                let name = item.name.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    if let Some(view) = weak.upgrade() {
+                        let code = code.clone();
+                        let name = name.clone();
+                        view.update(cx, |this, cx| {
                             this.active_stock.update(cx, |state, cx| {
-                                state.set(code_for_select.clone(), name_for_select.clone(), cx);
+                                state.set(code, name, cx);
                             });
-                        }))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(1.))
-                                .child(div().text_sm().child(item.name.clone()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.muted_fg)
-                                        .child(item.code.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(86.))
-                                .text_right()
-                                .text_sm()
-                                .text_color(c.pct(pct))
-                                .child(format::fmt_price(price)),
-                        )
-                        .child(
-                            div()
-                                .w(px(86.))
-                                .text_right()
-                                .text_sm()
-                                .text_color(c.pct(pct))
-                                .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
-                        )
-                        .child(
-                            div()
-                                .w(px(100.))
-                                .text_right()
-                                .text_sm()
-                                .child(format::fmt_compact(mv)),
-                        )
-                        .child(
-                            div()
-                                .w(px(100.))
-                                .text_right()
-                                .text_sm()
-                                .child(format::fmt_compact(cv)),
-                        )
-                        .child(
-                            div().w(px(36.)).flex().justify_end().child(
-                                Button::new(SharedString::from(format!("del-watch-{}", item.code)))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Trash)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_item(code_for_delete.clone(), cx);
-                                    })),
-                            ),
-                        )
-                }))
-        };
-
+                        });
+                    }
+                }
+            };
+            let first_content = v_flex()
+                .min_w_0()
+                .gap(px(1.))
+                .child(div().text_sm().child(item.name.clone()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(item.code.clone()),
+                );
+            let cells = vec![
+                common::cell_clickable(
+                    SharedString::from(format!("watch-{}-name", item.code)),
+                    first_content,
+                    0.0,
+                    false,
+                    make_handler(),
+                ),
+                common::cell_clickable(
+                    SharedString::from(format!("watch-{}-price", item.code)),
+                    div()
+                        .text_sm()
+                        .text_color(c.pct(pct))
+                        .child(format::fmt_price(price)),
+                    86.,
+                    true,
+                    make_handler(),
+                ),
+                common::cell_clickable(
+                    SharedString::from(format!("watch-{}-pct", item.code)),
+                    div()
+                        .text_sm()
+                        .text_color(c.pct(pct))
+                        .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                    86.,
+                    true,
+                    make_handler(),
+                ),
+                common::cell_clickable(
+                    SharedString::from(format!("watch-{}-mv", item.code)),
+                    div().text_sm().child(format::fmt_compact(mv)),
+                    100.,
+                    true,
+                    make_handler(),
+                ),
+                common::cell_clickable(
+                    SharedString::from(format!("watch-{}-cv", item.code)),
+                    div().text_sm().child(format::fmt_compact(cv)),
+                    100.,
+                    true,
+                    make_handler(),
+                ),
+                TableCell::new().w(px(36.)).child(
+                    Button::new(SharedString::from(format!("del-watch-{}", item.code)))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Trash)
+                        .on_click(cx.listener({
+                            let code = item.code.clone();
+                            move |this, _, _, cx| {
+                                this.remove_item(code.clone(), cx);
+                            }
+                        })),
+                ),
+            ];
+            let mut row = common::table_row(
+                SharedString::from(format!("watch-{}", item.code)),
+                c.hover,
+                cells,
+            );
+            if selected {
+                row = row.bg(c.hover);
+            }
+            rows.push(row);
+        }
+        let table = Table::new()
+            .id("watchlist-table")
+            .child(common::table_header(&[
+                ("名称 / 代码", 0.0),
+                ("最新价", 86.),
+                ("涨跌幅", 86.),
+                ("总市值", 100.),
+                ("流通市值", 100.),
+                ("", 36.),
+            ]))
+            .child(common::table_body(rows));
         v_flex()
             .w_full()
-            .child(header)
+            .h_full()
             .child(
-                v_flex()
+                div()
                     .id("watchlist-rows")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(rows),
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(table),
             )
             .into_any_element()
     }
@@ -506,53 +651,64 @@ impl WatchlistView {
 impl Render for WatchlistView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
-        let has_active = self.active_stock.read(cx).stock.is_some();
+        let detail = self.detail.clone();
+        let has_active = detail.is_some() && self.active_stock.read(cx).stock.is_some();
         let count = self.items.len();
         v_flex()
             .size_full()
             .bg(c.bg)
             .text_color(c.fg)
-            .child(
-                h_flex()
-                    .w_full()
-                    .px(px(20.))
-                    .pt(px(20.))
-                    .pb(px(10.))
-                    .gap(px(8.))
-                    .items_center()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(div().text_xl().font_semibold().child("自选股"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c.muted_fg)
-                                    .child(if count > 0 {
+            .when(!self.embedded, |this| {
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .px(px(20.))
+                        .pt(px(20.))
+                        .pb(px(10.))
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap(px(2.))
+                                .child(div().text_xl().font_semibold().child("自选股"))
+                                .child(div().text_xs().text_color(c.muted_fg).child(
+                                    if count > 0 {
                                         format!("{count} 只 · 实时行情")
                                     } else {
                                         "实时行情与 K 线".into()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        Button::new("refresh-watchlist")
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .label("刷新")
-                            .on_click(cx.listener(|this, _, _, cx| this.load_watchlist(cx))),
-                    ),
-            )
+                                    },
+                                )),
+                        )
+                        .child(
+                            Button::new("refresh-watchlist")
+                                .ghost()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .label("刷新")
+                                .on_click(cx.listener(|this, _, _, cx| this.load_watchlist(cx))),
+                        ),
+                )
+            })
             .child(
                 h_flex()
                     .w_full()
                     .px(px(20.))
+                    .pt(if self.embedded { px(12.) } else { px(0.) })
                     .pb(px(10.))
                     .items_center()
                     .gap(px(10.))
                     .child(self.render_search_box(cx))
+                    .when(self.embedded, |this| {
+                        this.child(
+                            Button::new("refresh-watchlist-pane")
+                                .ghost()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .tooltip("刷新自选")
+                                .on_click(cx.listener(|this, _, _, cx| this.load_watchlist(cx))),
+                        )
+                    })
                     .when_some(self.stream_error.clone(), |this, err| {
                         this.child(
                             div()
@@ -576,7 +732,7 @@ impl Render for WatchlistView {
                             .h_full()
                             .child(self.render_table(cx)),
                     )
-                    .when(has_active, |this| {
+                    .when_some(detail.filter(|_| has_active), |this, detail| {
                         this.child(
                             v_flex()
                                 .w(px(540.))
@@ -584,7 +740,7 @@ impl Render for WatchlistView {
                                 .flex_shrink_0()
                                 .border_l_1()
                                 .border_color(c.border)
-                                .child(self.detail.clone()),
+                                .child(detail),
                         )
                     }),
             )
@@ -609,7 +765,11 @@ fn parse_watchlist(value: &Value) -> Vec<WatchItem> {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    Some(WatchItem { code, name, added_at })
+                    Some(WatchItem {
+                        code,
+                        name,
+                        added_at,
+                    })
                 })
                 .collect()
         })

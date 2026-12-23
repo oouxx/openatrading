@@ -7,3 +7,4 @@ pub mod shell;
 pub mod stock_detail;
 pub mod streams;
 pub mod watchlist;
+pub mod workspace;

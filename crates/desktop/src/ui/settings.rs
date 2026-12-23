@@ -4,30 +4,34 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window,
+    div, px, AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Icon, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    alert::Alert,
+    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     checkbox::Checkbox,
+    description_list::{DescriptionItem, DescriptionList},
+    form::{field, v_form},
+    group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
+    scroll::ScrollableElement as _,
     sidebar::{
         Sidebar, SidebarCollapsible, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
     },
     switch::Switch,
-    v_flex, Disableable as _,
+    v_flex, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use gpui_kit::*;
 use serde_json::{json, Value};
 
 use crate::backend::Backend;
 use crate::format;
+use crate::layout::LayoutModel;
 use crate::prefs::UiPrefs;
 use crate::theme::{self, palette};
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsTab {
@@ -84,6 +88,15 @@ impl SettingsTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayoutTransferMode {
+    Import,
+    Export,
+}
+
+/// 请求主窗口切到「工作台」页（设置里点使用/编辑/新建布局时发出）。
+pub struct OpenWorkspace;
+
 struct SkillEditor {
     original_name: Option<String>,
     name: Entity<InputState>,
@@ -95,6 +108,14 @@ struct SkillEditor {
 pub struct SettingsView {
     backend: Arc<Backend>,
     active_tab: SettingsTab,
+    layout: Entity<LayoutModel>,
+    layout_rename: Entity<InputState>,
+    layout_renaming: Option<String>,
+    layout_transfer: Option<LayoutTransferMode>,
+    layout_import_text: Entity<TextareaState>,
+    layout_export_text: Entity<TextareaState>,
+    layout_transfer_message: Option<(bool, String)>,
+    layout_export_all: bool,
     // Agent
     agent_loaded: bool,
     agent_settings: Value,
@@ -155,27 +176,53 @@ pub struct SettingsView {
     _subs: Vec<Subscription>,
 }
 
+impl EventEmitter<OpenWorkspace> for SettingsView {}
+
 impl SettingsView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, backend: Arc<Backend>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        backend: Arc<Backend>,
+        layout: Entity<LayoutModel>,
+    ) -> Self {
         let mk = |cx: &mut Context<InputState>, window: &mut Window, ph: &'static str| {
             InputState::new(window, cx).placeholder(ph)
         };
         let _ = mk;
         let key_input = cx.new(|cx| InputState::new(window, cx).placeholder("API Key"));
         let ext_setting_input = cx.new(|cx| InputState::new(window, cx).placeholder("设置值"));
-        let tg_token = cx.new(|cx| InputState::new(window, cx).placeholder("Bot Token（留空保持不变）"));
-        let tg_chat = cx.new(|cx| InputState::new(window, cx).placeholder("Chat ID（留空保持不变）"));
-        let dc_token = cx.new(|cx| InputState::new(window, cx).placeholder("Bot Token（留空保持不变）"));
+        let tg_token =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Bot Token（留空保持不变）"));
+        let tg_chat =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Chat ID（留空保持不变）"));
+        let dc_token =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Bot Token（留空保持不变）"));
         let dc_channel =
             cx.new(|cx| InputState::new(window, cx).placeholder("Channel ID（留空保持不变）"));
-        let mcp_name = cx.new(|cx| InputState::new(window, cx).placeholder("服务器名称（字母/数字/_-）"));
+        let mcp_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("服务器名称（字母/数字/_-）"));
         let mcp_command = cx.new(|cx| InputState::new(window, cx).placeholder("命令，如 npx"));
         let mcp_args = cx.new(|cx| InputState::new(window, cx).placeholder("参数，空格分隔"));
-        let mcp_url = cx.new(|cx| InputState::new(window, cx).placeholder("URL，如 https://example.com/mcp"));
+        let mcp_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("URL，如 https://example.com/mcp"));
+        let layout_rename = cx.new(|cx| InputState::new(window, cx).placeholder("布局名称"));
+        let layout_import_text =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("粘贴布局 JSON…"));
+        let layout_export_text =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("导出的布局 JSON"));
+        let layout_sub = cx.observe(&layout, |_, _, cx| cx.notify());
         let config = backend.app_config().unwrap_or(Value::Null);
         let mut view = Self {
             backend,
             active_tab: SettingsTab::Appearance,
+            layout,
+            layout_rename,
+            layout_renaming: None,
+            layout_transfer: None,
+            layout_import_text,
+            layout_export_text,
+            layout_transfer_message: None,
+            layout_export_all: false,
             agent_loaded: false,
             agent_settings: Value::Null,
             agent_models: Value::Null,
@@ -226,7 +273,7 @@ impl SettingsView {
             cache_message: None,
             about: None,
             about_error: None,
-            _subs: Vec::new(),
+            _subs: vec![layout_sub],
         };
         view.apply_config(config);
         view
@@ -326,7 +373,13 @@ impl SettingsView {
         .detach();
     }
 
-    fn save_agent_settings(&mut self, provider: Option<String>, model: Option<String>, level: Option<String>, cx: &mut Context<Self>) {
+    fn save_agent_settings(
+        &mut self,
+        provider: Option<String>,
+        model: Option<String>,
+        level: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let backend = self.backend.clone();
         let current = self.agent_settings.clone();
         let payload = json!({
@@ -337,9 +390,18 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let res = backend
                 .update_agent_settings(
-                    payload.get("defaultProvider").and_then(Value::as_str).map(str::to_string),
-                    payload.get("defaultModel").and_then(Value::as_str).map(str::to_string),
-                    payload.get("thinkingLevel").and_then(Value::as_str).map(str::to_string),
+                    payload
+                        .get("defaultProvider")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    payload
+                        .get("defaultModel")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    payload
+                        .get("thinkingLevel")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 )
                 .await;
             let _ = this.update(cx, |view, cx| {
@@ -430,15 +492,34 @@ impl SettingsView {
     ) {
         let (name, description, content, disable) = match &existing {
             Some(v) => (
-                v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
-                v.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
-                v.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
-                v.get("disable_model_invocation").and_then(Value::as_bool).unwrap_or(false),
+                v.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("disable_model_invocation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             ),
             None => (String::new(), String::new(), String::new(), false),
         };
-        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("技能名称（小写字母/数字/-）").default_value(name));
-        let desc_input = cx.new(|cx| InputState::new(window, cx).placeholder("一句话描述").default_value(description));
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("技能名称（小写字母/数字/-）")
+                .default_value(name)
+        });
+        let desc_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("一句话描述")
+                .default_value(description)
+        });
         let content_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("SKILL.md 正文（Markdown）")
@@ -461,7 +542,9 @@ impl SettingsView {
     }
 
     fn save_skill(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &self.skill_editor else { return };
+        let Some(editor) = &self.skill_editor else {
+            return;
+        };
         let name = editor.name.read(cx).value().trim().to_string();
         let description = editor.description.read(cx).value().trim().to_string();
         let content = editor.content.read(cx).value().to_string();
@@ -544,7 +627,10 @@ impl SettingsView {
                 match res {
                     Ok(value) => {
                         view.extensions = value.as_array().cloned().unwrap_or_default();
-                        view.ext_message = Some((true, format!("扩展「{id}」已{}", if enabled { "启用" } else { "停用" })));
+                        view.ext_message = Some((
+                            true,
+                            format!("扩展「{id}」已{}", if enabled { "启用" } else { "停用" }),
+                        ));
                     }
                     Err(e) => view.ext_message = Some((false, format!("保存失败：{e}"))),
                 }
@@ -555,7 +641,9 @@ impl SettingsView {
     }
 
     fn save_extension_setting(&mut self, cx: &mut Context<Self>) {
-        let Some((ext_id, key, _label, _old)) = self.ext_setting_edit.clone() else { return };
+        let Some((ext_id, key, _label, _old)) = self.ext_setting_edit.clone() else {
+            return;
+        };
         let value = self.ext_setting_input.read(cx).value().to_string();
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
@@ -588,7 +676,9 @@ impl SettingsView {
     ) {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
-            let res = backend.set_config_value(section.into(), key.into(), value).await;
+            let res = backend
+                .set_config_value(section.into(), key.into(), value)
+                .await;
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(_) => {
@@ -613,7 +703,9 @@ impl SettingsView {
     ) {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
-            let res = backend.set_config_bool(section.into(), key.into(), value).await;
+            let res = backend
+                .set_config_bool(section.into(), key.into(), value)
+                .await;
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(_) => {
@@ -638,13 +730,19 @@ impl SettingsView {
             let mut last_error = None;
             let mut saved_any = false;
             if !token.is_empty() {
-                match backend.set_config_value("social.telegram".into(), "bot_token".into(), token).await {
+                match backend
+                    .set_config_value("social.telegram".into(), "bot_token".into(), token)
+                    .await
+                {
                     Ok(_) => saved_any = true,
                     Err(e) => last_error = Some(e),
                 }
             }
             if !chat.is_empty() {
-                match backend.set_config_value("social.telegram".into(), "chat_id".into(), chat).await {
+                match backend
+                    .set_config_value("social.telegram".into(), "chat_id".into(), chat)
+                    .await
+                {
                     Ok(_) => saved_any = true,
                     Err(e) => last_error = Some(e),
                 }
@@ -661,9 +759,14 @@ impl SettingsView {
                     Ok(_) => {
                         view.social_message = Some((
                             true,
-                            if saved_any { "Telegram 配置已保存".into() } else { "已保存流式开关".into() },
+                            if saved_any {
+                                "Telegram 配置已保存".into()
+                            } else {
+                                "已保存流式开关".into()
+                            },
                         ));
-                        view.tg_token.update(cx, |s, cx| s.set_value("", window, cx));
+                        view.tg_token
+                            .update(cx, |s, cx| s.set_value("", window, cx));
                         view.tg_chat.update(cx, |s, cx| s.set_value("", window, cx));
                         let config = view.backend.app_config().unwrap_or(Value::Null);
                         view.apply_config(config);
@@ -683,12 +786,18 @@ impl SettingsView {
         cx.spawn_in(window, async move |this, cx| {
             let mut last_error = None;
             if !token.is_empty() {
-                if let Err(e) = backend.set_config_value("social.discord".into(), "bot_token".into(), token).await {
+                if let Err(e) = backend
+                    .set_config_value("social.discord".into(), "bot_token".into(), token)
+                    .await
+                {
                     last_error = Some(e);
                 }
             }
             if !channel.is_empty() {
-                if let Err(e) = backend.set_config_value("social.discord".into(), "channel_id".into(), channel).await {
+                if let Err(e) = backend
+                    .set_config_value("social.discord".into(), "channel_id".into(), channel)
+                    .await
+                {
                     last_error = Some(e);
                 }
             }
@@ -697,8 +806,10 @@ impl SettingsView {
                     Some(e) => view.social_message = Some((false, format!("保存失败：{e}"))),
                     None => {
                         view.social_message = Some((true, "Discord 配置已保存".into()));
-                        view.dc_token.update(cx, |s, cx| s.set_value("", window, cx));
-                        view.dc_channel.update(cx, |s, cx| s.set_value("", window, cx));
+                        view.dc_token
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        view.dc_channel
+                            .update(cx, |s, cx| s.set_value("", window, cx));
                         let config = view.backend.app_config().unwrap_or(Value::Null);
                         view.apply_config(config);
                     }
@@ -709,7 +820,12 @@ impl SettingsView {
         .detach();
     }
 
-    fn toggle_desktop_service(&mut self, kind: &'static str, enabled: bool, cx: &mut Context<Self>) {
+    fn toggle_desktop_service(
+        &mut self,
+        kind: &'static str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
         if kind == "close_to_tray" {
             self.close_to_tray = enabled;
             self.save_social_bool("desktop", "close_to_tray", enabled, cx);
@@ -809,14 +925,8 @@ impl SettingsView {
                 match res {
                     Ok(value) => {
                         let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                        let count = value
-                            .get("toolCount")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let duration = value
-                            .get("durationMs")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
+                        let count = value.get("toolCount").and_then(Value::as_u64).unwrap_or(0);
+                        let duration = value.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
                         let text = if ok {
                             format!("连接成功：{count} 个工具，耗时 {duration} ms")
                         } else {
@@ -888,9 +998,12 @@ impl SettingsView {
                 match res {
                     Ok(_) => {
                         view.mcp_message = Some((true, format!("已添加 {name}")));
-                        view.mcp_name.update(cx, |s, cx| s.set_value("", window, cx));
-                        view.mcp_command.update(cx, |s, cx| s.set_value("", window, cx));
-                        view.mcp_args.update(cx, |s, cx| s.set_value("", window, cx));
+                        view.mcp_name
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        view.mcp_command
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        view.mcp_args
+                            .update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_url.update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_show_add = false;
                         view.load_mcp(cx);
@@ -1011,10 +1124,8 @@ impl SettingsView {
             ],
             &weak,
         ));
-        let system_group = SidebarGroup::new("系统").child(menu(
-            &[SettingsTab::Cache, SettingsTab::About],
-            &weak,
-        ));
+        let system_group =
+            SidebarGroup::new("系统").child(menu(&[SettingsTab::Cache, SettingsTab::About], &weak));
 
         Sidebar::new("settings-sidebar")
             .collapsible(SidebarCollapsible::None)
@@ -1036,8 +1147,16 @@ impl SettingsView {
         let dark = theme::is_dark(cx);
         let card = |is_dark: bool, label: &'static str, cx: &mut Context<Self>| -> AnyElement {
             let selected = dark == is_dark;
-            let preview_bg: gpui::Hsla = if is_dark { theme::color(0x26_26_24) } else { theme::color(0xFA_F9_F5) };
-            let preview_fg: gpui::Hsla = if is_dark { theme::color(0xE8_E6_E1) } else { theme::color(0x1F_1E_1D) };
+            let preview_bg: gpui::Hsla = if is_dark {
+                theme::color(0x26_26_24)
+            } else {
+                theme::color(0xFA_F9_F5)
+            };
+            let preview_fg: gpui::Hsla = if is_dark {
+                theme::color(0xE8_E6_E1)
+            } else {
+                theme::color(0x1F_1E_1D)
+            };
             div()
                 .id(SharedString::from(format!("theme-card-{label}")))
                 .w(px(170.))
@@ -1070,13 +1189,42 @@ impl SettingsView {
                         .child(
                             h_flex()
                                 .gap(px(4.))
-                                .child(div().size(px(6.)).rounded_full().bg(theme::color(0xFF_5F_57)))
-                                .child(div().size(px(6.)).rounded_full().bg(theme::color(0xFE_BC_2E)))
-                                .child(div().size(px(6.)).rounded_full().bg(theme::color(0x28_C8_40))),
+                                .child(
+                                    div()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(theme::color(0xFF_5F_57)),
+                                )
+                                .child(
+                                    div()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(theme::color(0xFE_BC_2E)),
+                                )
+                                .child(
+                                    div()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(theme::color(0x28_C8_40)),
+                                ),
                         )
                         .child(div().w(px(90.)).h(px(6.)).rounded(px(3.)).bg(preview_fg))
-                        .child(div().w(px(120.)).h(px(6.)).rounded(px(3.)).bg(preview_fg).opacity(0.5))
-                        .child(div().w(px(70.)).h(px(6.)).rounded(px(3.)).bg(preview_fg).opacity(0.35)),
+                        .child(
+                            div()
+                                .w(px(120.))
+                                .h(px(6.))
+                                .rounded(px(3.))
+                                .bg(preview_fg)
+                                .opacity(0.5),
+                        )
+                        .child(
+                            div()
+                                .w(px(70.))
+                                .h(px(6.))
+                                .rounded(px(3.))
+                                .bg(preview_fg)
+                                .opacity(0.35),
+                        ),
                 )
                 .child(
                     div()
@@ -1105,37 +1253,469 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn refresh_export_text(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let json = self
+            .layout
+            .read(cx)
+            .export_layouts_json(self.layout_export_all);
+        self.layout_export_text
+            .update(cx, |state, cx| state.set_value(json, window, cx));
+    }
+
     fn render_layouts(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
+        let model = self.layout.read(cx);
+        let layouts = model.layouts.clone();
+        let active_id = model.active_id.clone();
+        let preset_kinds = model.preset_kinds.clone();
+        let preset_symbols = model.preset_symbols.clone();
+        let custom_count = layouts.iter().filter(|layout| !layout.builtin).count();
+
+        let header =
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(div().text_sm().font_medium().child("工作区布局"))
+                        .child(div().text_xs().text_color(c.muted_fg).child(
+                            "把工作台拆成任意分屏；面板宽度只保存在本机，布局结构随快照同步。",
+                        )),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("layout-new")
+                        .outline()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("新建布局")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.layout.update(cx, |model, cx| {
+                                model.create_blank_layout(cx);
+                            });
+                            this.layout_transfer = None;
+                            this.layout_transfer_message = None;
+                            cx.emit(OpenWorkspace);
+                        })),
+                )
+                .child(
+                    Button::new("layout-import-open")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Upload)
+                        .label("导入")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.layout_transfer = Some(LayoutTransferMode::Import);
+                            this.layout_transfer_message = None;
+                            this.layout_import_text
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("layout-export-open")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Download)
+                        .label("导出")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.layout_transfer = Some(LayoutTransferMode::Export);
+                            this.layout_transfer_message = None;
+                            this.layout_export_all = false;
+                            this.refresh_export_text(window, cx);
+                            cx.notify();
+                        })),
+                );
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for layout in layouts {
+            let id = layout.id.clone();
+            let name = layout.name.clone();
+            let builtin = layout.builtin;
+            let is_active = id == active_id;
+            let renaming = self.layout_renaming.as_deref() == Some(id.as_str());
+            let has_overrides = preset_kinds
+                .get(&id)
+                .map(|entries| !entries.is_empty())
+                .unwrap_or(false)
+                || preset_symbols
+                    .get(&id)
+                    .map(|entries| !entries.is_empty())
+                    .unwrap_or(false);
+            let icon = match id.as_str() {
+                "review" => IconName::LayoutPanelLeft,
+                "ledger" => IconName::Wallet,
+                _ => IconName::LayoutGrid,
+            };
+            let mut row = h_flex()
+                .w_full()
+                .gap(px(10.))
+                .items_center()
+                .px(px(12.))
+                .py(px(10.))
+                .border_b_1()
+                .border_color(c.hairline)
+                .child(Icon::new(icon).size(px(16.)).text_color(if is_active {
+                    c.primary
+                } else {
+                    c.muted_fg
+                }));
+
+            if renaming {
+                let save_id = id.clone();
+                let cancel_id = id.clone();
+                row = row
+                    .child(Input::new(&self.layout_rename).small().w(px(220.)))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("layout-rename-save")
+                            .primary()
+                            .xsmall()
+                            .label("保存")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let value = this.layout_rename.read(cx).value().to_string();
+                                this.layout.update(cx, |model, cx| {
+                                    model.rename_layout(&save_id, value, cx);
+                                });
+                                this.layout_renaming = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("layout-rename-cancel")
+                            .ghost()
+                            .xsmall()
+                            .label("取消")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = &cancel_id;
+                                this.layout_renaming = None;
+                                cx.notify();
+                            })),
+                    );
+                rows.push(row.into_any_element());
+                continue;
+            }
+
+            row = row.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(div().text_sm().font_medium().child(name.clone()))
+                            .when(is_active, |this| {
+                                this.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(13.))
+                                        .text_color(c.primary),
+                                )
+                            }),
+                    )
+                    .child(div().text_xs().text_color(c.muted_fg).child(if builtin {
+                        "内置布局"
+                    } else {
+                        "自定义布局"
+                    })),
+            );
+
+            if !is_active {
+                let use_id = id.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("layout-use-{id}")))
+                        .ghost()
+                        .xsmall()
+                        .label("使用")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.layout
+                                .update(cx, |model, cx| model.set_active(use_id.clone(), cx));
+                            cx.emit(OpenWorkspace);
+                        })),
+                );
+            }
+
+            let edit_id = id.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("layout-edit-{id}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Pencil)
+                    .label(if builtin {
+                        "克隆并编辑"
+                    } else {
+                        "编辑结构"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.layout.update(cx, |model, cx| {
+                            model.start_editing(&edit_id, cx);
+                        });
+                        cx.emit(OpenWorkspace);
+                    })),
+            );
+
+            if !builtin {
+                let rename_id = id.clone();
+                let rename_name = name.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("layout-rename-{id}")))
+                        .ghost()
+                        .xsmall()
+                        .label("重命名")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.layout_renaming = Some(rename_id.clone());
+                            this.layout_rename.update(cx, |state, cx| {
+                                state.set_value(rename_name.clone(), window, cx);
+                                state.focus(window, cx);
+                            });
+                            cx.notify();
+                        })),
+                );
+                let del_id = id.clone();
+                let del_name = name.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("layout-delete-{id}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Trash)
+                        .tooltip("删除布局")
+                        .on_click(cx.listener(move |_this, _, window, cx| {
+                            let weak = cx.weak_entity();
+                            let del_id = del_id.clone();
+                            let del_name = del_name.clone();
+                            window.open_alert_dialog(cx, move |alert, _, _| {
+                                let weak_ok = weak.clone();
+                                let del_id = del_id.clone();
+                                alert
+                                    .title("删除布局")
+                                    .description(SharedString::from(format!(
+                                        "将删除布局「{del_name}」及其自定义面板结构，操作不可恢复。"
+                                    )))
+                                    .ok_text("确认删除")
+                                    .cancel_text("取消")
+                                    .show_cancel(true)
+                                    .on_ok(move |_, _, cx| {
+                                        if let Some(root) = weak_ok.clone().upgrade() {
+                                            root.update(cx, |this, cx| {
+                                                this.layout.update(cx, |model, cx| {
+                                                    model.delete_layout(&del_id, cx);
+                                                });
+                                            });
+                                        }
+                                        true
+                                    })
+                            });
+                        })),
+                );
+            }
+
+            if builtin && has_overrides {
+                let reset_id = id.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("layout-reset-{id}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::RotateCcw)
+                        .tooltip("恢复默认内容")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.layout.update(cx, |model, cx| {
+                                model.reset_preset(&reset_id, cx);
+                            });
+                        })),
+                );
+            }
+            rows.push(row.into_any_element());
+        }
+
+        let list = GroupBox::new()
+            .outline()
+            .title(div().text_sm().font_medium().child("布局列表"))
+            .content_style(StyleRefinement::default().p_0())
+            .child(v_flex().w_full().children(rows));
+
+        let mut transfer_panel: Option<AnyElement> = None;
+        match self.layout_transfer {
+            Some(LayoutTransferMode::Import) => {
+                let import_value = self.layout_import_text.read(cx).value().to_string();
+                let mut content = v_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("粘贴布局 JSON，导入后自动切换到新布局。"),
+                    )
+                    .child(Textarea::new(&self.layout_import_text).h(px(220.)).w_full());
+                if let Some((ok, msg)) = &self.layout_transfer_message {
+                    let alert = if *ok {
+                        Alert::success("layout-transfer-msg", msg.clone())
+                    } else {
+                        Alert::error("layout-transfer-msg", msg.clone())
+                    };
+                    content = content.child(alert.small());
+                }
+                content = content.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("layout-import-confirm")
+                                .primary()
+                                .small()
+                                .label("导入")
+                                .disabled(import_value.trim().is_empty())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let text = this.layout_import_text.read(cx).value().to_string();
+                                    let result = this.layout.update(cx, |model, cx| {
+                                        model.import_layouts_json(&text, cx)
+                                    });
+                                    match result {
+                                        Ok(count) => {
+                                            this.layout_transfer_message =
+                                                Some((true, format!("已导入 {count} 个布局")));
+                                            this.layout_transfer = None;
+                                            this.layout_import_text.update(cx, |state, cx| {
+                                                state.set_value("", window, cx);
+                                            });
+                                            cx.emit(OpenWorkspace);
+                                        }
+                                        Err(e) => {
+                                            this.layout_transfer_message = Some((false, e));
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("layout-import-cancel")
+                                .ghost()
+                                .small()
+                                .label("取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.layout_transfer = None;
+                                    this.layout_transfer_message = None;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+                transfer_panel = Some(
+                    GroupBox::new()
+                        .outline()
+                        .title(div().text_sm().font_medium().child("导入布局"))
+                        .content_style(StyleRefinement::default().p_3())
+                        .child(content)
+                        .into_any_element(),
+                );
+            }
+            Some(LayoutTransferMode::Export) => {
+                let mut content = v_flex().w_full().gap(px(8.)).child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("复制 JSON 发给别人，在「导入布局」里粘贴即可。"),
+                );
+                if custom_count > 0 {
+                    let selected_idx = if self.layout_export_all { 1 } else { 0 };
+                    content = content.child(
+                        ToggleGroup::new("layout-export-scope")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("导出范围")
+                            .child(
+                                Toggle::new("layout-export-current")
+                                    .label("当前布局")
+                                    .checked(selected_idx == 0),
+                            )
+                            .child(
+                                Toggle::new("layout-export-all")
+                                    .label(format!("全部自定义（{custom_count}）"))
+                                    .checked(selected_idx == 1),
+                            )
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, window, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    this.layout_export_all = idx == 1;
+                                    this.refresh_export_text(window, cx);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                content = content.child(
+                    Textarea::new(&self.layout_export_text)
+                        .readonly(true)
+                        .h(px(220.))
+                        .w_full(),
+                );
+                if let Some((ok, msg)) = &self.layout_transfer_message {
+                    let alert = if *ok {
+                        Alert::success("layout-transfer-msg", msg.clone())
+                    } else {
+                        Alert::error("layout-transfer-msg", msg.clone())
+                    };
+                    content = content.child(alert.small());
+                }
+                content = content.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("layout-export-copy")
+                                .primary()
+                                .small()
+                                .icon(IconName::Copy)
+                                .label("复制 JSON")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let json = this
+                                        .layout
+                                        .read(cx)
+                                        .export_layouts_json(this.layout_export_all);
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+                                    this.layout_transfer_message =
+                                        Some((true, "已复制到剪贴板".into()));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("layout-export-close")
+                                .ghost()
+                                .small()
+                                .label("关闭")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.layout_transfer = None;
+                                    this.layout_transfer_message = None;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+                transfer_panel = Some(
+                    GroupBox::new()
+                        .outline()
+                        .title(div().text_sm().font_medium().child("导出布局"))
+                        .content_style(StyleRefinement::default().p_3())
+                        .child(content)
+                        .into_any_element(),
+                );
+            }
+            None => {}
+        }
+
         v_flex()
-            .gap(px(10.))
-            .child(div().text_sm().font_medium().child("工作区布局"))
+            .w_full()
+            .gap(px(12.))
+            .child(header)
+            .when_some(transfer_panel, |this, panel| this.child(panel))
+            .child(list)
             .child(
-                div()
+                v_flex()
+                    .gap(px(2.))
                     .text_xs()
                     .text_color(c.muted_fg)
-                    .child("当前桌面版包含以下工作区，可在左侧导航栏随时切换："),
-            )
-            .children(
-                [
-                    ("对话", "以对话为中心的复盘工作台，可收起/展开侧栏"),
-                    ("行情", "11 个行情视图 + 右侧个股详情（K 线 / 五档 / 板块 / 资金）"),
-                    ("自选", "自选股实时行情列表 + 右侧个股详情"),
-                    ("模拟盘", "角色账户、持仓、成交流水与手动下单"),
-                ]
-                .into_iter()
-                .map(|(name, desc)| {
-                    h_flex()
-                        .gap(px(10.))
-                        .items_start()
-                        .p(px(10.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(c.border)
-                        .bg(c.elevated)
-                        .child(div().w(px(64.)).text_sm().font_medium().child(name))
-                        .child(div().flex_1().text_xs().text_color(c.muted_fg).child(desc))
-                }),
+                    .child("· 面板宽度属于这台机器，不同步；结构、内容、固定标的与当前布局会写入布局快照。")
+                    .child("· 工作台里每格右上角可以放大到全屏、切换内容；编辑结构时可左右/上下拆分或删除面板。"),
             )
             .into_any_element()
     }
@@ -1179,17 +1759,24 @@ impl SettingsView {
                     v_flex()
                         .gap(px(2.))
                         .child(div().text_sm().font_medium().child("默认模型"))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child(format!(
-                                    "当前：{} / {} · 思考级别 {}",
-                                    if provider.is_empty() { "未设置" } else { &provider },
-                                    if model.is_empty() { "未设置" } else { &model },
-                                    if thinking.is_empty() { "默认" } else { &thinking },
-                                )),
-                        ),
+                        .child(div().text_xs().text_color(c.muted_fg).child(format!(
+                            "当前：{} / {} · 思考级别 {}",
+                            if provider.is_empty() {
+                                "未设置"
+                            } else {
+                                &provider
+                            },
+                            if model.is_empty() {
+                                "未设置"
+                            } else {
+                                &model
+                            },
+                            if thinking.is_empty() {
+                                "默认"
+                            } else {
+                                &thinking
+                            },
+                        ))),
                 )
                 .when_some(self.agent_error.clone(), |this, err| {
                     this.child(div().text_xs().text_color(c.danger).child(err))
@@ -1198,22 +1785,34 @@ impl SettingsView {
         );
 
         for p in providers.iter() {
-            let pname = p.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let pname = p
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let models = p
                 .get("models")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let any_available = models.iter().any(|m| {
-                m.get("available").and_then(Value::as_bool).unwrap_or(false)
-            });
+            let any_available = models
+                .iter()
+                .any(|m| m.get("available").and_then(Value::as_bool).unwrap_or(false));
             if !any_available && pname != provider {
                 continue;
             }
             let mut model_buttons: Vec<AnyElement> = Vec::new();
             for m in models {
-                let mid = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let mname = m.get("name").and_then(Value::as_str).unwrap_or(&mid).to_string();
+                let mid = m
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mname = m
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&mid)
+                    .to_string();
                 let available = m.get("available").and_then(Value::as_bool).unwrap_or(false);
                 let selected = provider == pname && model == mid;
                 let provider_for_click = pname.clone();
@@ -1244,12 +1843,7 @@ impl SettingsView {
                                 .text_sm()
                                 .child(mname),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child(mid.clone()),
-                        )
+                        .child(div().text_xs().text_color(c.muted_fg).child(mid.clone()))
                         .when(!available, |this| {
                             this.child(chip("未配置 Key", c.warning, c.muted))
                         })
@@ -1298,28 +1892,44 @@ impl SettingsView {
                     .collect()
             })
             .unwrap_or_else(|| {
-                vec!["off".into(), "minimal".into(), "low".into(), "medium".into(), "high".into()]
+                vec![
+                    "off".into(),
+                    "minimal".into(),
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                ]
             });
         if !levels.is_empty() {
+            let levels_for_click = levels.clone();
             children.push(
-                v_flex()
-                    .gap(px(6.))
-                    .child(div().text_sm().font_medium().child("思考级别"))
+                GroupBox::new()
+                    .outline()
+                    .title(div().text_sm().font_medium().child("思考级别"))
+                    .content_style(StyleRefinement::default().p_3())
                     .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .flex_wrap()
-                            .children(levels.into_iter().map(|level| {
-                                let selected = thinking == level;
-                                let lv = level.clone();
-                                Button::new(SharedString::from(format!("thinking-{level}")))
-                                    .small()
-                                    .when(selected, |b| b.primary())
-                                    .when(!selected, |b| b.outline())
+                        ToggleGroup::new("thinking-levels")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("思考级别")
+                            .children(levels.iter().map(|level| {
+                                Toggle::new(SharedString::from(format!("thinking-{level}")))
                                     .label(level.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.save_agent_settings(None, None, Some(lv.clone()), cx);
-                                    }))
+                                    .checked(thinking == *level)
+                            }))
+                            .on_click(cx.listener(move |this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    if let Some(level) = levels_for_click.get(idx) {
+                                        this.save_agent_settings(
+                                            None,
+                                            None,
+                                            Some(level.clone()),
+                                            cx,
+                                        );
+                                    }
+                                }
                             })),
                     )
                     .into_any_element(),
@@ -1335,13 +1945,20 @@ impl SettingsView {
             .unwrap_or_default();
         let mut key_rows: Vec<AnyElement> = Vec::new();
         for item in auth_providers {
-            let pname = item.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
+            let pname = item
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let display = item
                 .get("displayName")
                 .and_then(Value::as_str)
                 .unwrap_or(&pname)
                 .to_string();
-            let configured = item.get("configured").and_then(Value::as_bool).unwrap_or(false);
+            let configured = item
+                .get("configured")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let source = item
                 .get("source")
                 .and_then(Value::as_str)
@@ -1357,7 +1974,14 @@ impl SettingsView {
             let pname_for_delete = pname.clone();
             let status_text = if configured {
                 match source.as_deref() {
-                    Some("stored") => format!("已配置（auth.json）{}", if label.is_empty() { String::new() } else { format!(" {label}") }),
+                    Some("stored") => format!(
+                        "已配置（auth.json）{}",
+                        if label.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {label}")
+                        }
+                    ),
                     Some("environment") => format!("已配置（环境变量）{label}"),
                     _ => "已配置".to_string(),
                 }
@@ -1367,17 +1991,15 @@ impl SettingsView {
             let mut row = v_flex()
                 .w_full()
                 .gap(px(6.))
-                .p(px(10.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.elevated)
+                .p(px(8.))
+                .border_b_1()
+                .border_color(c.hairline)
                 .child(
                     h_flex()
                         .w_full()
                         .gap(px(8.))
                         .items_center()
-                        .child(div().text_sm().font_medium().child(display))
+                        .child(div().text_sm().font_medium().child(display.clone()))
                         .child(div().text_xs().text_color(c.muted_fg).child(pname.clone()))
                         .child(div().flex_1())
                         .child(if configured {
@@ -1402,10 +2024,15 @@ impl SettingsView {
                                 Button::new(SharedString::from(format!("edit-key-{pname}")))
                                     .outline()
                                     .xsmall()
-                                    .label(if configured { "更换 Key" } else { "设置 Key" })
+                                    .label(if configured {
+                                        "更换 Key"
+                                    } else {
+                                        "设置 Key"
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.key_edit = Some(pname_for_edit.clone());
-                                        this.key_input.update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.key_input
+                                            .update(cx, |s, cx| s.set_value("", window, cx));
                                         cx.notify();
                                     })),
                             )
@@ -1413,29 +2040,35 @@ impl SettingsView {
                 )
                 .when(editing, |this| {
                     this.child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(8.))
-                            .items_center()
-                            .child(div().flex_1().child(Input::new(&self.key_input).small()))
+                        v_form()
+                            .gap(px(6.))
                             .child(
-                                Button::new("save-key")
-                                    .primary()
-                                    .small()
-                                    .label("保存")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.save_api_key(&pname_for_save, cx);
-                                    })),
+                                field()
+                                    .label(format!("{display} API Key"))
+                                    .child(Input::new(&self.key_input).small()),
                             )
-                            .child(
-                                Button::new("cancel-key")
-                                    .ghost()
-                                    .small()
-                                    .label("取消")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.key_edit = None;
-                                        cx.notify();
-                                    })),
+                            .footer(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new("save-key")
+                                            .primary()
+                                            .small()
+                                            .label("保存")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.save_api_key(&pname_for_save, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("cancel-key")
+                                            .ghost()
+                                            .small()
+                                            .label("取消")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.key_edit = None;
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                 });
@@ -1444,16 +2077,12 @@ impl SettingsView {
         }
         if !key_rows.is_empty() {
             children.push(
-                v_flex()
-                    .gap(px(8.))
-                    .child(div().text_sm().font_medium().child("Provider API Key"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child("API Key 仅保存在本机 pi-rs 的 auth.json，不会明文回传。"),
-                    )
-                    .children(key_rows)
+                GroupBox::new()
+                    .outline()
+                    .title(div().text_sm().font_medium().child("Provider API Key"))
+                    .footer("API Key 仅保存在本机 pi-rs 的 auth.json，不会明文回传。")
+                    .content_style(StyleRefinement::default().p_2())
+                    .child(v_flex().w_full().gap(px(4.)).children(key_rows))
                     .into_any_element(),
             );
         }
@@ -1468,7 +2097,11 @@ impl SettingsView {
             );
         }
 
-        v_flex().w_full().gap(px(14.)).children(children).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(14.))
+            .children(children)
+            .into_any_element()
     }
 
     fn render_skills(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1483,12 +2116,9 @@ impl SettingsView {
                     v_flex()
                         .gap(px(2.))
                         .child(div().text_sm().font_medium().child("技能"))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child("SKILL.md 通过 /skill:<name> 按需加载；目录：~/.pi-rs/agent/skills"),
-                        ),
+                        .child(div().text_xs().text_color(c.muted_fg).child(
+                            "SKILL.md 通过 /skill:<name> 按需加载；目录：~/.pi-rs/agent/skills",
+                        )),
                 )
                 .child(div().flex_1())
                 .child(
@@ -1523,72 +2153,95 @@ impl SettingsView {
         if let Some(editor) = &self.skill_editor {
             let original_name = editor.original_name.clone();
             children.push(
-                v_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.elevated)
-                    .child(
+                GroupBox::new()
+                    .outline()
+                    .title(
                         div()
                             .text_sm()
                             .font_medium()
-                            .child(if original_name.is_some() { "编辑技能" } else { "新建技能" }),
+                            .child(if original_name.is_some() {
+                                "编辑技能"
+                            } else {
+                                "新建技能"
+                            }),
                     )
-                    .child(div().w(px(280.)).child(Input::new(&editor.name).small()))
-                    .child(div().w_full().child(Input::new(&editor.description).small()))
+                    .content_style(StyleRefinement::default().p_3())
                     .child(
-                        div()
-                            .w_full()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(c.border)
-                            .bg(c.bg)
-                            .p(px(8.))
-                            .child(Textarea::new(&editor.content).appearance(false).bordered(false).w_full()),
-                    )
-                    .child(
-                        Checkbox::new("skill-disable-invocation")
-                            .label("禁止模型主动调用（仅手动 /skill 使用）")
-                            .checked(editor.disable_invocation)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                if let Some(editor) = &mut this.skill_editor {
-                                    editor.disable_invocation = *checked;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        h_flex()
+                        v_form()
                             .gap(px(8.))
                             .child(
-                                Button::new("save-skill")
-                                    .primary()
-                                    .small()
-                                    .label("保存技能")
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_skill(cx))),
+                                field()
+                                    .label("名称")
+                                    .child(Input::new(&editor.name).small()),
                             )
                             .child(
-                                Button::new("cancel-skill")
-                                    .ghost()
-                                    .small()
-                                    .label("取消")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.skill_editor = None;
-                                        cx.notify();
-                                    })),
+                                field()
+                                    .label("描述")
+                                    .child(Input::new(&editor.description).small()),
+                            )
+                            .child(
+                                field()
+                                    .label("SKILL.md")
+                                    .items_start()
+                                    .child(Textarea::new(&editor.content).h(px(220.)).w_full()),
+                            )
+                            .child(
+                                field().label_indent(false).child(
+                                    Checkbox::new("skill-disable-invocation")
+                                        .label("禁止模型主动调用（仅手动 /skill 使用）")
+                                        .checked(editor.disable_invocation)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            if let Some(editor) = &mut this.skill_editor {
+                                                editor.disable_invocation = *checked;
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                            .footer(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new("save-skill")
+                                            .primary()
+                                            .small()
+                                            .label("保存技能")
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.save_skill(cx)),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("cancel-skill")
+                                            .ghost()
+                                            .small()
+                                            .label("取消")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.skill_editor = None;
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                     .into_any_element(),
             );
         }
         if self.skills_loading {
-            children.push(div().text_xs().text_color(c.muted_fg).child("加载中…").into_any_element());
+            children.push(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child("加载中…")
+                    .into_any_element(),
+            );
         }
         if let Some(err) = &self.skills_error {
-            children.push(div().text_xs().text_color(c.danger).child(format!("加载失败：{err}")).into_any_element());
+            children.push(
+                div()
+                    .text_xs()
+                    .text_color(c.danger)
+                    .child(format!("加载失败：{err}"))
+                    .into_any_element(),
+            );
         }
         if self.skills.is_empty() && !self.skills_loading && self.skills_error.is_none() {
             children.push(
@@ -1600,13 +2253,21 @@ impl SettingsView {
             );
         }
         for skill in &self.skills {
-            let name = skill.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let name = skill
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let description = skill
                 .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let scope = skill.get("scope").and_then(Value::as_str).unwrap_or("user").to_string();
+            let scope = skill
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_string();
             let disable = skill
                 .get("disable_model_invocation")
                 .and_then(Value::as_bool)
@@ -1638,12 +2299,7 @@ impl SettingsView {
                                         this.child(chip("禁止主动调用", c.warning, c.muted))
                                     }),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c.muted_fg)
-                                    .child(description),
-                            ),
+                            .child(div().text_xs().text_color(c.muted_fg).child(description)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("edit-skill-{name}")))
@@ -1666,7 +2322,11 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        v_flex().w_full().gap(px(10.)).children(children).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(10.))
+            .children(children)
+            .into_any_element()
     }
 
     fn render_extensions(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1676,7 +2336,13 @@ impl SettingsView {
         }
         let mut children: Vec<AnyElement> = Vec::new();
         if let Some(err) = &self.ext_error {
-            children.push(div().text_xs().text_color(c.danger).child(format!("加载失败：{err}")).into_any_element());
+            children.push(
+                div()
+                    .text_xs()
+                    .text_color(c.danger)
+                    .child(format!("加载失败：{err}"))
+                    .into_any_element(),
+            );
         }
         if let Some((ok, msg)) = &self.ext_message {
             children.push(
@@ -1691,60 +2357,74 @@ impl SettingsView {
             let ext_id_save = ext_id.clone();
             let key_save = key.clone();
             children.push(
-                v_flex()
-                    .w_full()
-                    .gap(px(6.))
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.primary)
-                    .bg(c.elevated)
-                    .child(
+                GroupBox::new()
+                    .outline()
+                    .title(
                         div()
                             .text_sm()
                             .font_medium()
                             .child(format!("编辑扩展设置：{label}")),
                     )
+                    .content_style(StyleRefinement::default().p_3())
                     .child(
-                        h_flex()
+                        v_form()
                             .gap(px(8.))
-                            .items_center()
-                            .child(div().flex_1().child(Input::new(&self.ext_setting_input).small()))
                             .child(
-                                Button::new("save-ext-setting")
-                                    .primary()
-                                    .small()
-                                    .label("保存")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some((id, k, l, _)) = &this.ext_setting_edit {
-                                            this.ext_setting_edit = Some((
-                                                id.clone(),
-                                                k.clone(),
-                                                l.clone(),
-                                                this.ext_setting_input.read(cx).value().to_string(),
-                                            ));
-                                        }
-                                        let _ = (&ext_id_save, &key_save);
-                                        this.save_extension_setting(cx);
-                                    })),
+                                field()
+                                    .label(label.clone())
+                                    .child(Input::new(&self.ext_setting_input).small()),
                             )
-                            .child(
-                                Button::new("cancel-ext-setting")
-                                    .ghost()
-                                    .small()
-                                    .label("取消")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ext_setting_edit = None;
-                                        cx.notify();
-                                    })),
+                            .footer(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new("save-ext-setting")
+                                            .primary()
+                                            .small()
+                                            .label("保存")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some((id, k, l, _)) = &this.ext_setting_edit
+                                                {
+                                                    this.ext_setting_edit = Some((
+                                                        id.clone(),
+                                                        k.clone(),
+                                                        l.clone(),
+                                                        this.ext_setting_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                    ));
+                                                }
+                                                let _ = (&ext_id_save, &key_save);
+                                                this.save_extension_setting(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("cancel-ext-setting")
+                                            .ghost()
+                                            .small()
+                                            .label("取消")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ext_setting_edit = None;
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                     .into_any_element(),
             );
         }
         for ext in &self.extensions {
-            let id = ext.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            let name = ext.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let id = ext
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let name = ext
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let description = ext
                 .get("description")
                 .and_then(Value::as_str)
@@ -1766,37 +2446,28 @@ impl SettingsView {
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let id_toggle = id.clone();
-            let mut card = v_flex()
-                .w_full()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.elevated)
+            let mut card = GroupBox::new()
+                .outline()
+                .title(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(div().text_sm().font_medium().child(name.clone()))
+                        .child(chip(format!("{tools} 个工具"), c.muted_fg, c.muted)),
+                )
+                .content_style(StyleRefinement::default().p_3())
                 .child(
                     h_flex()
                         .w_full()
                         .gap(px(8.))
                         .items_center()
                         .child(
-                            v_flex()
+                            div()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(2.))
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.))
-                                        .items_center()
-                                        .child(div().text_sm().font_medium().child(name.clone()))
-                                        .child(chip(format!("{tools} 个工具"), c.muted_fg, c.muted)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.muted_fg)
-                                        .child(description),
-                                ),
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child(description),
                         )
                         .child(
                             Switch::new(SharedString::from(format!("ext-toggle-{id}")))
@@ -1816,7 +2487,11 @@ impl SettingsView {
                     ),
                 );
                 for setting in settings {
-                    let key = setting.get("key").and_then(Value::as_str).unwrap_or("").to_string();
+                    let key = setting
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let label = setting
                         .get("label")
                         .and_then(Value::as_str)
@@ -1832,8 +2507,15 @@ impl SettingsView {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let value = setting.get("value").and_then(Value::as_str).unwrap_or("").to_string();
-                    let secret = setting.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                    let value = setting
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let secret = setting
+                        .get("secret")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let options: Vec<String> = setting
                         .get("options")
                         .and_then(Value::as_array)
@@ -1844,7 +2526,13 @@ impl SettingsView {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let shown = if secret && !value.is_empty() { "••••••••".into() } else if value.is_empty() { "未设置".into() } else { value.clone() };
+                    let shown = if secret && !value.is_empty() {
+                        "••••••••".into()
+                    } else if value.is_empty() {
+                        "未设置".into()
+                    } else {
+                        value.clone()
+                    };
                     let ext_id_edit = id.clone();
                     let key_edit = key.clone();
                     let label_edit = label.clone();
@@ -1861,11 +2549,20 @@ impl SettingsView {
                                         h_flex()
                                             .gap(px(6.))
                                             .items_center()
-                                            .child(div().text_xs().font_medium().child(label.clone()))
-                                            .child(div().text_xs().text_color(c.muted_fg).child(key.clone())),
+                                            .child(
+                                                div().text_xs().font_medium().child(label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(c.muted_fg)
+                                                    .child(key.clone()),
+                                            ),
                                     )
                                     .when(!hint.is_empty(), |this| {
-                                        this.child(div().text_xs().text_color(c.muted_fg).child(hint))
+                                        this.child(
+                                            div().text_xs().text_color(c.muted_fg).child(hint),
+                                        )
                                     })
                                     .when(!options.is_empty(), |this| {
                                         this.child(
@@ -1884,12 +2581,7 @@ impl SettingsView {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c.fg)
-                                    .child(shown),
-                            )
+                            .child(div().text_xs().text_color(c.fg).child(shown))
                             .child(
                                 Button::new(SharedString::from(format!("edit-ext-{id}-{key}")))
                                     .outline()
@@ -1917,72 +2609,109 @@ impl SettingsView {
             children.push(card.into_any_element());
         }
         if self.extensions.is_empty() && self.ext_error.is_none() {
-            children.push(div().text_xs().text_color(c.muted_fg).child("没有可用扩展").into_any_element());
+            children.push(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child("没有可用扩展")
+                    .into_any_element(),
+            );
         }
-        v_flex().w_full().gap(px(10.)).children(children).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(10.))
+            .children(children)
+            .into_any_element()
     }
 
     fn render_social(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
-        let channels = [("telegram", "Telegram"), ("discord", "Discord"), ("slack", "Slack"), ("lark", "Lark")];
+        let channels = [
+            ("telegram", "Telegram"),
+            ("discord", "Discord"),
+            ("slack", "Slack"),
+            ("lark", "Lark"),
+        ];
         let channel_now = self.notify_channel.clone();
+        let channel_keys: Vec<&'static str> = channels.iter().map(|(key, _)| *key).collect();
         let mut children: Vec<AnyElement> = Vec::new();
         children.push(
-            v_flex()
-                .gap(px(6.))
-                .child(div().text_sm().font_medium().child("通知渠道"))
+            GroupBox::new()
+                .outline()
+                .title(div().text_sm().font_medium().child("通知渠道"))
+                .content_style(StyleRefinement::default().p_3())
                 .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .children(channels.into_iter().map(|(key, label)| {
-                            let selected = channel_now == key;
-                            let value = key.to_string();
-                            Button::new(format!("notify-channel-{key}"))
-                                .small()
-                                .when(selected, |b| b.primary())
-                                .when(!selected, |b| b.outline())
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.notify_channel = value.clone();
-                                    this.save_social_value("social", "notify_channel", value.clone(), cx);
-                                }))
-                        })),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(16.))
-                        .items_center()
+                    v_flex()
+                        .w_full()
+                        .gap(px(10.))
                         .child(
-                            Checkbox::new("notify-collect")
-                                .label("采集完成通知")
-                                .checked(self.notify_on_collect)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.notify_on_collect = *checked;
-                                    this.save_social_bool("social", "notify_on_collect", *checked, cx);
+                            ToggleGroup::new("notify-channel")
+                                .small()
+                                .outline()
+                                .segmented()
+                                .single()
+                                .accessibility_label("通知渠道")
+                                .children(channels.iter().map(|(key, label)| {
+                                    Toggle::new(format!("notify-channel-{key}"))
+                                        .label(*label)
+                                        .checked(channel_now == *key)
+                                }))
+                                .on_click(cx.listener(move |this, checked: &Vec<bool>, _, cx| {
+                                    if let Some(idx) = checked.iter().position(|v| *v) {
+                                        if let Some(key) = channel_keys.get(idx) {
+                                            let value = key.to_string();
+                                            this.notify_channel = value.clone();
+                                            this.save_social_value(
+                                                "social",
+                                                "notify_channel",
+                                                value,
+                                                cx,
+                                            );
+                                        }
+                                    }
                                 })),
                         )
                         .child(
-                            Checkbox::new("notify-news")
-                                .label("新闻推送通知")
-                                .checked(self.notify_on_news)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.notify_on_news = *checked;
-                                    this.save_social_bool("social", "notify_on_news", *checked, cx);
-                                })),
+                            h_flex()
+                                .gap(px(16.))
+                                .items_center()
+                                .child(
+                                    Checkbox::new("notify-collect")
+                                        .label("采集完成通知")
+                                        .checked(self.notify_on_collect)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.notify_on_collect = *checked;
+                                            this.save_social_bool(
+                                                "social",
+                                                "notify_on_collect",
+                                                *checked,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Checkbox::new("notify-news")
+                                        .label("新闻推送通知")
+                                        .checked(self.notify_on_news)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.notify_on_news = *checked;
+                                            this.save_social_bool(
+                                                "social",
+                                                "notify_on_news",
+                                                *checked,
+                                                cx,
+                                            );
+                                        })),
+                                ),
                         ),
                 )
                 .into_any_element(),
         );
         // Telegram config
         children.push(
-            v_flex()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.elevated)
-                .child(
+            GroupBox::new()
+                .outline()
+                .title(
                     h_flex()
                         .gap(px(8.))
                         .items_center()
@@ -1993,84 +2722,110 @@ impl SettingsView {
                             chip("未启用", c.muted_fg, c.muted)
                         }),
                 )
+                .content_style(StyleRefinement::default().p_3())
                 .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(div().flex_1().child(Input::new(&self.tg_token).small()))
-                        .child(div().flex_1().child(Input::new(&self.tg_chat).small())),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(14.))
-                        .items_center()
+                    v_flex()
+                        .w_full()
+                        .gap(px(10.))
                         .child(
-                            Checkbox::new("tg-enabled")
-                                .label("启用 Telegram")
-                                .checked(self.tg_enabled)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.tg_enabled = *checked;
-                                    this.save_social_bool("social.telegram", "enabled", *checked, cx);
-                                })),
+                            v_form()
+                                .gap(px(8.))
+                                .columns(2)
+                                .child(
+                                    field()
+                                        .label("Bot Token")
+                                        .child(Input::new(&self.tg_token).small()),
+                                )
+                                .child(
+                                    field()
+                                        .label("Chat ID")
+                                        .child(Input::new(&self.tg_chat).small()),
+                                ),
                         )
                         .child(
-                            Checkbox::new("tg-streaming")
-                                .label("流式编辑消息")
-                                .checked(self.tg_streaming)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.tg_streaming = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("save-telegram")
-                                .primary()
-                                .small()
-                                .label("保存 Telegram")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_telegram(window, cx);
-                                })),
+                            h_flex()
+                                .gap(px(14.))
+                                .items_center()
+                                .child(
+                                    Checkbox::new("tg-enabled")
+                                        .label("启用 Telegram")
+                                        .checked(self.tg_enabled)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.tg_enabled = *checked;
+                                            this.save_social_bool(
+                                                "social.telegram",
+                                                "enabled",
+                                                *checked,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Checkbox::new("tg-streaming")
+                                        .label("流式编辑消息")
+                                        .checked(self.tg_streaming)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.tg_streaming = *checked;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("save-telegram")
+                                        .primary()
+                                        .small()
+                                        .label("保存 Telegram")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_telegram(window, cx);
+                                        })),
+                                ),
                         ),
                 )
                 .into_any_element(),
         );
         // Discord config
         children.push(
-            v_flex()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.elevated)
-                .child(div().text_sm().font_medium().child("Discord"))
+            GroupBox::new()
+                .outline()
+                .title(div().text_sm().font_medium().child("Discord"))
+                .content_style(StyleRefinement::default().p_3())
                 .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(div().flex_1().child(Input::new(&self.dc_token).small()))
-                        .child(div().flex_1().child(Input::new(&self.dc_channel).small())),
-                )
-                .child(
-                    Button::new("save-discord")
-                        .primary()
-                        .small()
-                        .label("保存 Discord")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_discord(window, cx);
-                        })),
+                    v_flex()
+                        .w_full()
+                        .gap(px(10.))
+                        .child(
+                            v_form()
+                                .gap(px(8.))
+                                .columns(2)
+                                .child(
+                                    field()
+                                        .label("Bot Token")
+                                        .child(Input::new(&self.dc_token).small()),
+                                )
+                                .child(
+                                    field()
+                                        .label("Channel ID")
+                                        .child(Input::new(&self.dc_channel).small()),
+                                ),
+                        )
+                        .child(
+                            Button::new("save-discord")
+                                .primary()
+                                .small()
+                                .label("保存 Discord")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_discord(window, cx);
+                                })),
+                        ),
                 )
                 .into_any_element(),
         );
         // Desktop settings
         let mcp_bind = self.mcp_bind.clone();
         children.push(
-            v_flex()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.elevated)
-                .child(div().text_sm().font_medium().child("桌面端行为"))
+            GroupBox::new()
+                .outline()
+                .title(div().text_sm().font_medium().child("桌面端行为"))
+                .content_style(StyleRefinement::default().p_3())
                 .child(
                     h_flex()
                         .justify_between()
@@ -2144,7 +2899,11 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        v_flex().w_full().gap(px(12.)).children(children).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(12.))
+            .children(children)
+            .into_any_element()
     }
 
     fn render_mcp(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2162,12 +2921,9 @@ impl SettingsView {
                     v_flex()
                         .gap(px(2.))
                         .child(div().text_sm().font_medium().child("MCP 服务器"))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child("外部 MCP server 配置（pi-rs 的 mcp.json）；新建/修改对后续会话生效"),
-                        ),
+                        .child(div().text_xs().text_color(c.muted_fg).child(
+                            "外部 MCP server 配置（pi-rs 的 mcp.json）；新建/修改对后续会话生效",
+                        )),
                 )
                 .child(div().flex_1())
                 .child(
@@ -2193,66 +2949,90 @@ impl SettingsView {
         );
         if self.mcp_show_add {
             let transport = self.mcp_transport;
+            let transport_keys = ["stdio", "http", "sse"];
             children.push(
-                v_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.elevated)
-                    .child(div().text_sm().font_medium().child("添加 MCP 服务器"))
+                GroupBox::new()
+                    .outline()
+                    .title(div().text_sm().font_medium().child("添加 MCP 服务器"))
+                    .content_style(StyleRefinement::default().p_3())
                     .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .children([("stdio", "STDIO"), ("http", "HTTP"), ("sse", "SSE")].into_iter().map(
-                                |(key, label)| {
-                                    Button::new(format!("mcp-transport-{key}"))
-                                        .small()
-                                        .when(transport == key, |b| b.primary())
-                                        .when(transport != key, |b| b.outline())
-                                        .label(label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.mcp_transport = key;
-                                            cx.notify();
-                                        }))
-                                },
-                            )),
-                    )
-                    .child(Input::new(&self.mcp_name).small())
-                    .when(transport == "stdio", |this| {
-                        this.child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(div().w(px(200.)).child(Input::new(&self.mcp_command).small()))
-                                .child(div().flex_1().child(Input::new(&self.mcp_args).small())),
-                        )
-                    })
-                    .when(transport != "stdio", |this| {
-                        this.child(Input::new(&self.mcp_url).small())
-                    })
-                    .child(
-                        h_flex()
+                        v_form()
                             .gap(px(8.))
                             .child(
-                                Button::new("save-mcp")
-                                    .primary()
-                                    .small()
-                                    .label("保存服务器")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_mcp(window, cx);
-                                    })),
+                                field().label_indent(false).child(
+                                    ToggleGroup::new("mcp-transport")
+                                        .small()
+                                        .outline()
+                                        .segmented()
+                                        .single()
+                                        .accessibility_label("传输方式")
+                                        .children(
+                                            [("stdio", "STDIO"), ("http", "HTTP"), ("sse", "SSE")]
+                                                .into_iter()
+                                                .map(|(key, label)| {
+                                                    Toggle::new(format!("mcp-transport-{key}"))
+                                                        .label(label)
+                                                        .checked(transport == key)
+                                                }),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, checked: &Vec<bool>, _, cx| {
+                                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                                    if let Some(key) = transport_keys.get(idx) {
+                                                        this.mcp_transport = key;
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            },
+                                        )),
+                                ),
                             )
                             .child(
-                                Button::new("cancel-mcp")
-                                    .ghost()
-                                    .small()
-                                    .label("取消")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.mcp_show_add = false;
-                                        cx.notify();
-                                    })),
+                                field()
+                                    .label("名称")
+                                    .child(Input::new(&self.mcp_name).small()),
+                            )
+                            .when(transport == "stdio", |this| {
+                                this.child(
+                                    field()
+                                        .label("命令")
+                                        .child(Input::new(&self.mcp_command).small()),
+                                )
+                                .child(
+                                    field()
+                                        .label("参数")
+                                        .child(Input::new(&self.mcp_args).small()),
+                                )
+                            })
+                            .when(transport != "stdio", |this| {
+                                this.child(
+                                    field()
+                                        .label("URL")
+                                        .child(Input::new(&self.mcp_url).small()),
+                                )
+                            })
+                            .footer(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new("save-mcp")
+                                            .primary()
+                                            .small()
+                                            .label("保存服务器")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_mcp(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("cancel-mcp")
+                                            .ghost()
+                                            .small()
+                                            .label("取消")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.mcp_show_add = false;
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                     .into_any_element(),
@@ -2268,7 +3048,13 @@ impl SettingsView {
             );
         }
         if let Some(err) = &self.mcp_error {
-            children.push(div().text_xs().text_color(c.danger).child(format!("加载失败：{err}")).into_any_element());
+            children.push(
+                div()
+                    .text_xs()
+                    .text_color(c.danger)
+                    .child(format!("加载失败：{err}"))
+                    .into_any_element(),
+            );
         }
         for err in &self.mcp_errors {
             children.push(
@@ -2280,14 +3066,35 @@ impl SettingsView {
             );
         }
         for server in &self.mcp_servers {
-            let name = server.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-            let enabled = server.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-            let scope = server.get("scope").and_then(Value::as_str).unwrap_or("global").to_string();
-            let source = server.get("source").and_then(Value::as_str).unwrap_or("").to_string();
+            let name = server
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let enabled = server
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let scope = server
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("global")
+                .to_string();
+            let source = server
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let transport = server.get("transport").cloned().unwrap_or(Value::Null);
-            let ttype = transport.get("type").and_then(Value::as_str).unwrap_or("stdio");
+            let ttype = transport
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("stdio");
             let target = if ttype == "stdio" {
-                let cmd = transport.get("command").and_then(Value::as_str).unwrap_or("");
+                let cmd = transport
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let args = transport
                     .get("args")
                     .and_then(Value::as_array)
@@ -2300,72 +3107,91 @@ impl SettingsView {
                     .unwrap_or_default();
                 format!("{cmd} {args}").trim().to_string()
             } else {
-                transport.get("url").and_then(Value::as_str).unwrap_or("").to_string()
+                transport
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
             };
-            let exposure = server.get("exposure").and_then(Value::as_str).unwrap_or("direct").to_string();
+            let exposure = server
+                .get("exposure")
+                .and_then(Value::as_str)
+                .unwrap_or("direct")
+                .to_string();
             let name_toggle = name.clone();
             let name_del = name.clone();
             let name_test = name.clone();
             let readonly_project = scope == "project";
-            let mut card = v_flex()
-                .w_full()
-                .gap(px(6.))
-                .p(px(12.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.elevated)
-                .child(
+            let mut card = GroupBox::new()
+                .outline()
+                .title(
                     h_flex()
-                        .w_full()
                         .gap(px(8.))
                         .items_center()
                         .child(div().text_sm().font_medium().child(name.clone()))
                         .child(chip(ttype.to_uppercase(), c.info, c.muted))
                         .child(chip(
-                            if scope == "project" { "项目级" } else { "全局" },
+                            if scope == "project" {
+                                "项目级"
+                            } else {
+                                "全局"
+                            },
                             c.muted_fg,
                             c.muted,
                         ))
-                        .child(chip(exposure.clone(), c.muted_fg, c.muted))
-                        .child(div().flex_1())
-                        .child(
-                            Button::new(SharedString::from(format!("mcp-test-{name}")))
-                                .outline()
-                                .xsmall()
-                                .label("测试")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.test_mcp(name_test.clone(), cx);
-                                })),
-                        )
-                        .when(!readonly_project, |this| {
+                        .child(chip(exposure.clone(), c.muted_fg, c.muted)),
+                )
+                .content_style(StyleRefinement::default().p_3())
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .child(div().text_xs().text_color(c.muted_fg).child(target))
+                        .when(!source.is_empty(), |this| {
                             this.child(
-                                Button::new(SharedString::from(format!("mcp-del-{name}")))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Trash)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.delete_mcp(name_del.clone(), cx);
-                                    })),
+                                div()
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child(format!("来源：{source}")),
                             )
                         })
                         .child(
-                            Switch::new(SharedString::from(format!("mcp-toggle-{name}")))
-                                .checked(enabled)
-                                .on_change(cx.listener(move |this, _checked: &bool, _, cx| {
-                                    this.toggle_mcp(name_toggle.clone(), cx);
-                                })),
+                            h_flex()
+                                .w_full()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(
+                                    Button::new(SharedString::from(format!("mcp-test-{name}")))
+                                        .outline()
+                                        .xsmall()
+                                        .label("测试")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.test_mcp(name_test.clone(), cx);
+                                        })),
+                                )
+                                .when(!readonly_project, |this| {
+                                    this.child(
+                                        Button::new(SharedString::from(format!("mcp-del-{name}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Trash)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.delete_mcp(name_del.clone(), cx);
+                                            })),
+                                    )
+                                })
+                                .child(div().flex_1())
+                                .child(
+                                    Switch::new(SharedString::from(format!("mcp-toggle-{name}")))
+                                        .checked(enabled)
+                                        .on_change(cx.listener(
+                                            move |this, _checked: &bool, _, cx| {
+                                                this.toggle_mcp(name_toggle.clone(), cx);
+                                            },
+                                        )),
+                                ),
                         ),
-                )
-                .child(div().text_xs().text_color(c.muted_fg).child(target))
-                .when(!source.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child(format!("来源：{source}")),
-                    )
-                });
+                );
             if let Some((test_name, ok, text)) = &self.mcp_test {
                 if test_name == &name {
                     card = card.child(
@@ -2387,7 +3213,11 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        v_flex().w_full().gap(px(10.)).children(children).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(10.))
+            .children(children)
+            .into_any_element()
     }
 
     fn render_cache(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2403,10 +3233,9 @@ impl SettingsView {
                         .gap(px(2.))
                         .child(div().text_sm().font_medium().child("缓存"))
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child("以下数据都可以重新生成；清理不会影响会话、角色与模拟盘数据"),
+                            div().text_xs().text_color(c.muted_fg).child(
+                                "以下数据都可以重新生成；清理不会影响会话、角色与模拟盘数据",
+                            ),
                         ),
                 )
                 .child(div().flex_1())
@@ -2429,119 +3258,115 @@ impl SettingsView {
                 .into_any_element(),
         );
         if let Some((ok, msg)) = &self.cache_message {
-            children.push(
-                div()
-                    .text_xs()
-                    .text_color(if *ok { c.success } else { c.danger })
-                    .child(msg.clone())
-                    .into_any_element(),
-            );
+            let alert = if *ok {
+                Alert::success("cache-message", msg.clone())
+            } else {
+                Alert::error("cache-message", msg.clone())
+            };
+            children.push(alert.small().into_any_element());
         }
         if let Some(stats) = &self.cache_stats {
-            let dir_row = |label: &'static str, key: &str| -> AnyElement {
+            let mut items: Vec<DescriptionItem> = Vec::new();
+            let http_cache = stats.get("httpCache").cloned().unwrap_or(Value::Null);
+            let entries = http_cache
+                .get("entries")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let bytes = http_cache.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+            items.push(DescriptionItem::new("接口内存缓存").value(format!(
+                "{entries} 条 · {}",
+                format::format_file_size(bytes)
+            )));
+            for (label, key) in [
+                ("附件", "attachments"),
+                ("工具临时文件", "temp"),
+                ("历史图片缓存", "images"),
+            ] {
                 let dir = stats.get(key).cloned().unwrap_or(Value::Null);
                 let files = dir.get("files").and_then(Value::as_u64).unwrap_or(0);
                 let bytes = dir.get("bytes").and_then(Value::as_u64).unwrap_or(0);
-                let path = dir.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.elevated)
-                    .child(
-                        v_flex()
-                            .gap(px(1.))
-                            .child(div().text_sm().font_medium().child(label))
-                            .when(!path.is_empty(), |this| {
-                                this.child(div().text_xs().text_color(c.muted_fg).child(path))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("{files} 个文件 · {}", format::format_file_size(bytes))),
-                    )
-                    .into_any_element()
-            };
-            let http_cache = stats.get("httpCache").cloned().unwrap_or(Value::Null);
-            let entries = http_cache.get("entries").and_then(Value::as_u64).unwrap_or(0);
-            let bytes = http_cache.get("bytes").and_then(Value::as_u64).unwrap_or(0);
-            children.push(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.elevated)
-                    .child(div().text_sm().font_medium().child("接口内存缓存"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("{entries} 条 · {}", format::format_file_size(bytes))),
-                    )
-                    .into_any_element(),
-            );
-            children.push(dir_row("附件", "attachments"));
-            children.push(dir_row("工具临时文件", "temp"));
-            children.push(dir_row("历史图片缓存", "images"));
+                let path = dir.get("path").and_then(Value::as_str).unwrap_or("");
+                let mut value = format!("{files} 个文件 · {}", format::format_file_size(bytes));
+                if !path.is_empty() {
+                    value.push_str(&format!(" · {path}"));
+                }
+                items.push(DescriptionItem::new(label).value(value));
+            }
             let total = stats.get("totalBytes").and_then(Value::as_u64).unwrap_or(0);
+            items.push(DescriptionItem::new("总占用").value(format::format_file_size(total)));
             children.push(
-                div()
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .child(format!("总占用：{}", format::format_file_size(total)))
+                GroupBox::new()
+                    .outline()
+                    .title(div().text_sm().font_medium().child("缓存占用"))
+                    .content_style(StyleRefinement::default().p_3())
+                    .child(
+                        DescriptionList::new()
+                            .columns(1)
+                            .small()
+                            .bordered(false)
+                            .children(items),
+                    )
                     .into_any_element(),
             );
         } else {
             children.push(loading_block("加载缓存统计…", c));
         }
-        v_flex().w_full().gap(px(10.)).children(children).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(10.))
+            .children(children)
+            .into_any_element()
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         if let Some(err) = &self.about_error {
-            return div().text_sm().text_color(c.danger).child(format!("加载失败：{err}")).into_any_element();
+            return Alert::error("about-error", format!("加载失败：{err}"))
+                .small()
+                .into_any_element();
         }
         let Some(about) = &self.about else {
             return loading_block("加载版本信息…", c);
         };
-        let name = about.get("app_name").and_then(Value::as_str).unwrap_or("OpenATrading");
+        let name = about
+            .get("app_name")
+            .and_then(Value::as_str)
+            .unwrap_or("OpenATrading");
         let version = about.get("version").and_then(Value::as_str).unwrap_or("—");
-        let git = about.get("git_version").and_then(Value::as_str).unwrap_or("—");
+        let git = about
+            .get("git_version")
+            .and_then(Value::as_str)
+            .unwrap_or("—");
         let engine = about.get("engine").and_then(Value::as_str).unwrap_or("—");
         v_flex()
             .gap(px(12.))
-            .child(div().text_sm().font_medium().child("关于"))
             .child(
-                v_flex()
-                    .gap(px(4.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.elevated)
-                    .child(div().text_sm().font_medium().child(name.to_string()))
+                GroupBox::new()
+                    .outline()
+                    .title(div().text_sm().font_medium().child("关于"))
+                    .content_style(StyleRefinement::default().p_3())
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child("A 股短线行情与舆情工作台"),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(18.))
-                            .mt(px(6.))
-                            .child(kv("版本", version.to_string(), c))
-                            .child(kv("构建", git.to_string(), c))
-                            .child(kv("引擎", engine.to_string(), c)),
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .child(div().text_sm().font_medium().child(name.to_string()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child("A 股短线行情与舆情工作台"),
+                            )
+                            .child(
+                                DescriptionList::new()
+                                    .columns(3)
+                                    .small()
+                                    .bordered(false)
+                                    .children([
+                                        DescriptionItem::new("版本").value(version.to_string()),
+                                        DescriptionItem::new("构建").value(git.to_string()),
+                                        DescriptionItem::new("引擎").value(engine.to_string()),
+                                    ]),
+                            ),
                     ),
             )
             .into_any_element()
@@ -2562,27 +3387,23 @@ impl Render for SettingsView {
             SettingsTab::Cache => self.render_cache(cx),
             SettingsTab::About => self.render_about(cx),
         };
-        v_flex()
-            .size_full()
-            .bg(c.bg)
-            .text_color(c.fg)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.render_sidebar(cx))
-                    .child(
-                        v_flex()
-                            .id("settings-content")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .p(px(24.))
-                            .child(div().w_full().max_w(px(900.)).child(content)),
-                    ),
-            )
+        v_flex().size_full().bg(c.bg).text_color(c.fg).child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_sidebar(cx))
+                .child(
+                    v_flex()
+                        .id("settings-content")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_y_scrollbar()
+                        .p(px(24.))
+                        .child(div().w_full().max_w(px(900.)).child(content)),
+                ),
+        )
     }
 }
 
@@ -2598,12 +3419,4 @@ fn loading_block(text: &'static str, c: crate::theme::Palette) -> AnyElement {
 
 fn chip(text: impl Into<SharedString>, color: gpui::Hsla, bg: gpui::Hsla) -> AnyElement {
     crate::ui::common::chip(text, color, bg).into_any_element()
-}
-
-fn kv(label: &'static str, value: String, c: crate::theme::Palette) -> AnyElement {
-    v_flex()
-        .gap(px(1.))
-        .child(div().text_xs().text_color(c.muted_fg).child(label))
-        .child(div().text_xs().child(value))
-        .into_any_element()
 }

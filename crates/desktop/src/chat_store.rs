@@ -5,10 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gpui::Context;
+use openatrading_core::utils::attachments::{FileAttachment, ImageAttachment};
 use serde_json::Value;
 
 use crate::backend::{Backend, ChatCommands};
-use crate::chat_model::{apply_event, append_user_turn, parse_history, ChatSession, Role, Turn, TurnStatus};
+use crate::chat_model::{
+    append_user_turn_with_attachments, apply_event, parse_history, ChatSession, Role, Turn,
+    TurnStatus,
+};
 
 static NEW_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -277,8 +281,19 @@ impl ChatStore {
 
     /// 发送一条消息（支持以 `/` 开头的会话级命令与技能斜杠命令）。
     pub fn send_prompt(&mut self, text: String, cx: &mut Context<Self>) -> Result<(), String> {
+        self.send_prompt_with_attachments(text, Vec::new(), Vec::new(), cx)
+    }
+
+    /// 发送一条带图片 / 文件附件的消息。
+    pub fn send_prompt_with_attachments(
+        &mut self,
+        text: String,
+        images: Vec<ImageAttachment>,
+        files: Vec<FileAttachment>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let text = text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && images.is_empty() && files.is_empty() {
             return Ok(());
         }
         let sid = match self.active.clone() {
@@ -297,7 +312,15 @@ impl ChatStore {
                         status: "streaming".into(),
                         path: String::new(),
                         cwd: String::new(),
-                        first_message: Some(text.clone()),
+                        first_message: Some(if text.is_empty() {
+                            images
+                                .first()
+                                .and_then(|image| image.name.clone())
+                                .or_else(|| files.first().and_then(|file| file.name.clone()))
+                                .unwrap_or_else(|| "附件".to_string())
+                        } else {
+                            text.clone()
+                        }),
                         parent_session_path: None,
                     },
                 );
@@ -307,12 +330,12 @@ impl ChatStore {
         };
         self.history_loaded.insert(sid.clone());
         let turns = self.turns.entry(sid.clone()).or_default();
-        append_user_turn(turns, &text, &[]);
+        append_user_turn_with_attachments(turns, &text, &images, &files);
         let commands = self
             .chats
             .get(&sid)
             .ok_or_else(|| "会话连接尚未就绪，请稍后重试".to_string())?;
-        if let Err(e) = commands.send_prompt(&text) {
+        if let Err(e) = commands.send_prompt_with_attachments(&text, images, files) {
             if let Some(turns) = self.turns.get_mut(&sid) {
                 if turns.last().map(|t| t.role == Role::User).unwrap_or(false) {
                     turns.pop();
@@ -348,7 +371,8 @@ impl ChatStore {
         if let Some(turns) = self.turns.get_mut(session_id) {
             for turn in turns.iter_mut() {
                 for block in turn.blocks.iter_mut() {
-                    if let crate::chat_model::Block::PermissionRequest { id, resolved, .. } = block {
+                    if let crate::chat_model::Block::PermissionRequest { id, resolved, .. } = block
+                    {
                         if id == request_id {
                             *resolved = true;
                         }

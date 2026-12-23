@@ -4,13 +4,14 @@ mod backend;
 mod chat_model;
 mod chat_store;
 mod format;
+mod layout;
 mod prefs;
 mod state;
 mod theme;
 mod ui;
 
 use gpui::*;
-use gpui_kit::component::ThemeMode;
+use gpui_kit::component::{ThemeMode, TitleBar};
 
 fn main() {
     backend::load_env();
@@ -33,6 +34,8 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            ui::shell::init_keybindings(cx);
+            cx.set_app_identity("com.openatrading.desktop", "OpenATrading");
             if initial_theme == "dark" {
                 theme::set_theme(ThemeMode::Dark, cx);
             } else {
@@ -40,11 +43,8 @@ fn main() {
             }
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(920.)), cx)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("OpenATrading".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                window_min_size: Some(size(px(1080.), px(720.))),
+                ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| ui::shell::AppRoot::new(window, cx, backend.clone(), prefs.clone()))
