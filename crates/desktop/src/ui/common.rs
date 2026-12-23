@@ -173,10 +173,31 @@ pub fn cell_stacked(
         v_flex()
             .min_w_0()
             .gap(px(1.))
-            .child(div().text_sm().text_color(color).child(title.into()))
-            .child(div().text_xs().text_color(muted).child(subtitle.into()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(color)
+                    .child(title.into()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(subtitle.into()),
+            )
             .when_some(extra, |this, text| {
-                this.child(div().text_xs().text_color(muted).truncate().child(text))
+                this.child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(text),
+                )
             }),
     )
 }

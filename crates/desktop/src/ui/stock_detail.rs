@@ -912,6 +912,8 @@ impl StockDetailView {
                         .when(!leader.is_empty(), |this| {
                             this.child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .text_color(c.muted_fg)
                                     .child(format!("领涨 {leader}")),

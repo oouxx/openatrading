@@ -1660,10 +1660,15 @@ impl MarketView {
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(1.))
-                                .child(div().text_sm().child(name))
+                                .child(div().min_w_0().truncate().text_sm().child(name))
                                 .when(!leaders.is_empty(), |this| {
                                     this.child(
-                                        div().text_xs().text_color(c.muted_fg).child(leaders),
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(c.muted_fg)
+                                            .child(leaders),
                                     )
                                 }),
                         )
@@ -1960,18 +1965,22 @@ impl MarketView {
                     true,
                 ),
                 common::cell_text(format!("{rise:.0}/{fall:.0}"), c.muted_fg, 84., true),
-                common::cell_text(
-                    if leader.is_empty() {
-                        "—".into()
-                    } else {
-                        format!(
-                            "{leader} {}",
-                            leader_pct.map(format::fmt_pct).unwrap_or_default()
-                        )
-                    },
-                    c.pct(leader_pct),
-                    120.,
-                    true,
+                TableCell::new().w(px(220.)).child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .text_sm()
+                        .text_color(c.pct(leader_pct))
+                        .child(if leader.is_empty() {
+                            "—".to_string()
+                        } else {
+                            format!(
+                                "{leader} {}",
+                                leader_pct.map(format::fmt_pct).unwrap_or_default()
+                            )
+                        }),
                 ),
             ];
             rows.push(common::table_row(
@@ -1995,7 +2004,7 @@ impl MarketView {
                         ("主力净额", 100.),
                         ("净占比", 78.),
                         ("涨/跌", 84.),
-                        ("领涨股", 120.),
+                        ("领涨股", 220.),
                     ],
                     rows,
                 )))
@@ -5803,9 +5812,18 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
     let first_content = v_flex()
         .min_w_0()
         .gap(px(1.))
-        .child(div().text_sm().font_medium().child(name))
         .child(
             div()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_medium()
+                .child(name),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
                 .text_xs()
                 .text_color(c.muted_fg)
                 .child(format!("{code} · {date_label}")),
@@ -5862,8 +5880,15 @@ fn stock_flow_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Pa
     let first_content = v_flex()
         .min_w_0()
         .gap(px(1.))
-        .child(div().text_sm().child(name))
-        .child(div().text_xs().text_color(c.muted_fg).child(display_code));
+        .child(div().min_w_0().truncate().text_sm().child(name))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(c.muted_fg)
+                .child(display_code),
+        );
     let data_cells = vec![
         (format::fmt_price(num(item, "price")), c.pct(pct), 72.),
         (
@@ -5939,15 +5964,24 @@ fn stock_row(
     let first_content = v_flex()
         .min_w_0()
         .gap(px(1.))
-        .child(div().text_sm().child(name.clone()))
+        .child(div().min_w_0().truncate().text_sm().child(name.clone()))
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_xs()
                 .text_color(c.muted_fg)
                 .child(code_display.to_string()),
         )
         .when_some(subtitle, |this, sub| {
-            this.child(div().text_xs().text_color(c.muted_fg).truncate().child(sub))
+            this.child(
+                div()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .truncate()
+                    .child(sub),
+            )
         });
     let mut table_cells = vec![common::cell_clickable(
         SharedString::from(format!("{prefix}-{idx}-name")),
