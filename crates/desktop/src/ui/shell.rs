@@ -565,11 +565,31 @@ impl AppRoot {
             });
             return true;
         }
-        if context_stack
-            .iter()
-            .any(|context| context.primary().is_some_and(|entry| entry.key.as_ref() == "Input"))
-        {
+        let has_context = |name: &str| {
+            context_stack
+                .iter()
+                .any(|context| context.primary().is_some_and(|entry| entry.key.as_ref() == name))
+        };
+        if has_context("Input") {
             return false;
+        }
+        if keystroke.key.eq_ignore_ascii_case("escape")
+            && !keystroke.modifiers.modified()
+            && has_context("AppRoot")
+            && !["Menu", "Popup", "Dialog", "Sheet"]
+                .iter()
+                .any(|name| has_context(name))
+        {
+            if self.layout_model.read(cx).maximized_pane.is_some() {
+                self.layout_model
+                    .update(cx, |model, cx| model.toggle_maximized(None, cx));
+                return true;
+            }
+            if self.layout_model.read(cx).editing_id.is_some() {
+                self.layout_model
+                    .update(cx, |model, cx| model.stop_editing(cx));
+                return true;
+            }
         }
         let Some(combo) = canonical_combo(keystroke) else {
             return false;
