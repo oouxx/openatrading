@@ -15,7 +15,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     list::{List, ListDelegate, ListItem, ListState},
     scroll::ScrollableElement as _,
-    table::{Table, TableCell, TableRow},
+    table::{Table, TableCell, TableHead, TableHeader, TableRow},
     v_flex, IndexPath, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
@@ -126,6 +126,10 @@ pub struct WatchlistView {
     results: Vec<SearchItem>,
     searching: bool,
     search_gen: u64,
+    watch_search: Entity<InputState>,
+    watch_search_text: String,
+    watch_sort_field: &'static str,
+    watch_sort_desc: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -139,6 +143,17 @@ impl WatchlistView {
     ) -> Self {
         let add_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码 / 名称添加自选"));
+        let watch_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索自选…"));
+        let watch_search_sub = cx.subscribe_in(
+            &watch_search,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.watch_search_text = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let input_sub = cx.subscribe_in(
             &add_query,
             window,
@@ -179,7 +194,11 @@ impl WatchlistView {
             results: Vec::new(),
             searching: false,
             search_gen: 0,
-            _subs: vec![input_sub, active_sub],
+            watch_search,
+            watch_search_text: String::new(),
+            watch_sort_field: "added_at",
+            watch_sort_desc: true,
+            _subs: vec![input_sub, watch_search_sub, active_sub],
         };
         view.load_watchlist(cx);
         view
@@ -193,6 +212,17 @@ impl WatchlistView {
     ) -> Self {
         let add_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码 / 名称添加自选"));
+        let watch_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索自选…"));
+        let watch_search_sub = cx.subscribe_in(
+            &watch_search,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.watch_search_text = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let input_sub = cx.subscribe_in(
             &add_query,
             window,
@@ -233,7 +263,11 @@ impl WatchlistView {
             results: Vec::new(),
             searching: false,
             search_gen: 0,
-            _subs: vec![input_sub, active_sub],
+            watch_search,
+            watch_search_text: String::new(),
+            watch_sort_field: "added_at",
+            watch_sort_desc: true,
+            _subs: vec![input_sub, watch_search_sub, active_sub],
         };
         view.load_watchlist(cx);
         view
@@ -513,9 +547,69 @@ impl WatchlistView {
             .stock
             .as_ref()
             .map(|s| s.code.clone());
+        let needle = self.watch_search_text.trim().to_lowercase();
+        let mut filtered: Vec<WatchItem> = self
+            .items
+            .iter()
+            .filter(|item| {
+                if needle.is_empty() {
+                    return true;
+                }
+                let name = item.name.to_lowercase();
+                let code = item.code.to_lowercase();
+                let short_code = code.split('.').next().unwrap_or(code.as_str()).to_string();
+                name.contains(&needle) || code.contains(&needle) || short_code.contains(&needle)
+            })
+            .cloned()
+            .collect();
+        if filtered.is_empty() && !self.items.is_empty() {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(common::empty_block(
+                    "没有匹配的自选股",
+                    Some("换个名称或代码试试".into()),
+                    Some(IconName::Search),
+                ))
+                .into_any_element();
+        }
+        let sort_field = self.watch_sort_field;
+        let desc = self.watch_sort_desc;
+        let quotes = &self.quotes;
+        filtered.sort_by(|a, b| {
+            let value = |item: &WatchItem| -> f64 {
+                let quote = quotes.get(&item.code);
+                match sort_field {
+                    "price" => quote
+                        .and_then(|q| q.get("last_px").and_then(Value::as_f64))
+                        .unwrap_or(f64::NEG_INFINITY),
+                    "change" => quote
+                        .and_then(|q| q.get("px_change_rate").and_then(Value::as_f64))
+                        .unwrap_or(f64::NEG_INFINITY),
+                    "market_value" => quote
+                        .and_then(|q| q.get("market_value").and_then(Value::as_f64))
+                        .unwrap_or(f64::NEG_INFINITY),
+                    "circulation_value" => quote
+                        .and_then(|q| q.get("circulation_value").and_then(Value::as_f64))
+                        .unwrap_or(f64::NEG_INFINITY),
+                    _ => chrono::DateTime::parse_from_rfc3339(&item.added_at)
+                        .map(|dt| dt.timestamp_millis() as f64)
+                        .unwrap_or(0.),
+                }
+            };
+            let ordering = value(a)
+                .partial_cmp(&value(b))
+                .unwrap_or(std::cmp::Ordering::Equal);
+            if desc {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        });
         let weak = cx.weak_entity();
         let mut rows: Vec<TableRow> = Vec::new();
-        for item in self.items.clone() {
+        for item in filtered {
             let quote = self.quotes.get(&item.code).cloned();
             let price = quote
                 .as_ref()
@@ -621,16 +715,45 @@ impl WatchlistView {
             }
             rows.push(row);
         }
+        let sort_head = |label: &'static str, field: &'static str, width: f32| {
+            let active = self.watch_sort_field == field;
+            let arrow = if active {
+                if self.watch_sort_desc {
+                    " ↓"
+                } else {
+                    " ↑"
+                }
+            } else {
+                " ↕"
+            };
+            TableHead::new().w(px(width)).text_right().child(
+                Button::new(SharedString::from(format!("watch-sort-{field}")))
+                    .ghost()
+                    .xsmall()
+                    .label(SharedString::from(format!("{label}{arrow}")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.watch_sort_field == field {
+                            this.watch_sort_desc = !this.watch_sort_desc;
+                        } else {
+                            this.watch_sort_field = field;
+                            this.watch_sort_desc = field != "added_at";
+                        }
+                        cx.notify();
+                    })),
+            )
+        };
+        let header = TableHeader::new().child(
+            TableRow::new()
+                .child(TableHead::new().child("名称 / 代码"))
+                .child(sort_head("最新价", "price", 86.))
+                .child(sort_head("涨跌幅", "change", 86.))
+                .child(sort_head("总市值", "market_value", 100.))
+                .child(sort_head("流通市值", "circulation_value", 100.))
+                .child(TableHead::new().w(px(36.))),
+        );
         let table = Table::new()
             .id("watchlist-table")
-            .child(common::table_header(&[
-                ("名称 / 代码", 0.0),
-                ("最新价", 86.),
-                ("涨跌幅", 86.),
-                ("总市值", 100.),
-                ("流通市值", 100.),
-                ("", 36.),
-            ]))
+            .child(header)
             .child(common::table_body(rows));
         v_flex()
             .w_full()
@@ -679,6 +802,11 @@ impl Render for WatchlistView {
                                         "实时行情与 K 线".into()
                                     },
                                 )),
+                        )
+                        .child(
+                            div()
+                                .w(px(190.))
+                                .child(Input::new(&self.watch_search).small().cleanable(true)),
                         )
                         .child(
                             Button::new("refresh-watchlist")

@@ -133,6 +133,11 @@ pub struct MarketView {
     dragon_search_input: Entity<InputState>,
     dragon_search_text: String,
     dragon_dept: Option<String>,
+    stock_flow_selected: Option<Value>,
+    stock_flow_detail: Option<Value>,
+    stock_flow_detail_loading: bool,
+    stock_flow_detail_error: Option<String>,
+    stock_flow_detail_gen: u64,
     plate_detail_code: Option<String>,
     plate_detail_name: String,
     plate_detail: Option<Value>,
@@ -230,6 +235,11 @@ impl MarketView {
             dragon_search_input,
             dragon_search_text: String::new(),
             dragon_dept: None,
+            stock_flow_selected: None,
+            stock_flow_detail: None,
+            stock_flow_detail_loading: false,
+            stock_flow_detail_error: None,
+            stock_flow_detail_gen: 0,
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -331,6 +341,11 @@ impl MarketView {
             dragon_search_input,
             dragon_search_text: String::new(),
             dragon_dept: None,
+            stock_flow_selected: None,
+            stock_flow_detail: None,
+            stock_flow_detail_loading: false,
+            stock_flow_detail_error: None,
+            stock_flow_detail_gen: 0,
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -2124,7 +2139,414 @@ impl MarketView {
             .into_any_element()
     }
 
+    fn open_stock_flow_detail(&mut self, item: Value, cx: &mut Context<Self>) {
+        self.stock_flow_selected = Some(item.clone());
+        self.stock_flow_detail = None;
+        self.stock_flow_detail_loading = true;
+        self.stock_flow_detail_error = None;
+        self.stock_flow_detail_gen = self.stock_flow_detail_gen.wrapping_add(1);
+        let gen = self.stock_flow_detail_gen;
+        let symbol = {
+            let sym = s(&item, "symbol");
+            if sym.is_empty() {
+                s(&item, "code").to_string()
+            } else {
+                sym.to_string()
+            }
+        };
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.stock_fund_flow_detail(symbol).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.stock_flow_detail_gen != gen {
+                    return;
+                }
+                view.stock_flow_detail_loading = false;
+                match res {
+                    Ok(value) => {
+                        view.stock_flow_detail = Some(value);
+                        view.stock_flow_detail_error = None;
+                    }
+                    Err(e) => {
+                        view.stock_flow_detail = None;
+                        view.stock_flow_detail_error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_stock_flow_detail(&mut self, cx: &mut Context<Self>) {
+        self.stock_flow_selected = None;
+        self.stock_flow_detail = None;
+        self.stock_flow_detail_loading = false;
+        self.stock_flow_detail_error = None;
+        self.stock_flow_detail_gen = self.stock_flow_detail_gen.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn render_stock_flow_detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        let Some(item) = self.stock_flow_selected.clone() else {
+            return empty_hint("暂无个股资金数据");
+        };
+        let name = s(&item, "name").to_string();
+        let code = s(&item, "code").to_string();
+        let symbol = {
+            let sym = s(&item, "symbol");
+            if sym.is_empty() {
+                code.clone()
+            } else {
+                sym.to_string()
+            }
+        };
+        let pct = num(&item, "change_percent");
+        let main_net = num(&item, "main_net");
+        let ratio = num(&item, "main_net_ratio");
+        let mut header = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .items_center()
+            .flex_wrap()
+            .child(
+                Button::new("flow-detail-back")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronLeft)
+                    .label("返回个股资金流")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_stock_flow_detail(cx))),
+            )
+            .child(
+                Button::new("flow-detail-stock")
+                    .ghost()
+                    .xsmall()
+                    .label(name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_stock(&symbol, &name, cx);
+                    })),
+            )
+            .child(div().text_xs().text_color(c.muted_fg).child(code.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(c.pct(pct))
+                    .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child("主力")
+                    .child(
+                        div()
+                            .text_color(c.pct(main_net))
+                            .child(format::fmt_yuan_compact(main_net.unwrap_or(0.))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child("净占比")
+                    .child(
+                        div().text_color(c.pct(ratio)).child(
+                            ratio
+                                .map(|v| format!("{v:+.2}%"))
+                                .unwrap_or_else(|| "—".into()),
+                        ),
+                    ),
+            );
+
+        if self.stock_flow_detail_loading {
+            return v_flex()
+                .size_full()
+                .p(px(16.))
+                .gap(px(12.))
+                .child(header)
+                .child(common::loading_state("加载资金流历史…", cx))
+                .into_any_element();
+        }
+        if let Some(err) = self.stock_flow_detail_error.clone() {
+            let item_retry = item.clone();
+            header = header.child(
+                Button::new("flow-detail-retry")
+                    .outline()
+                    .xsmall()
+                    .label("重试")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_stock_flow_detail(item_retry.clone(), cx);
+                    })),
+            );
+            return v_flex()
+                .size_full()
+                .p(px(16.))
+                .gap(px(12.))
+                .child(header)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(c.danger)
+                        .child(format!("资金流历史获取失败：{err}")),
+                )
+                .into_any_element();
+        }
+        let days: Vec<Value> = self
+            .stock_flow_detail
+            .as_ref()
+            .and_then(|v| v.get("daily"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        // 近 N 日主力净额柱状图
+        let values: Vec<f64> = days
+            .iter()
+            .map(|day| num(day, "main_net").unwrap_or(0.))
+            .collect();
+        let max_abs = values
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max)
+            .max(1.);
+        let latest = days.last();
+        let mut bars: Vec<AnyElement> = Vec::new();
+        for day in &days {
+            let value = num(day, "main_net").unwrap_or(0.);
+            let bar_height = (((value.abs() / max_abs) * 46.).max(1.)) as f32;
+            let color = if value >= 0. {
+                crate::theme::alpha(c.up, 0.7)
+            } else {
+                crate::theme::alpha(c.down, 0.7)
+            };
+            let mut bar = div().relative().flex_1().h(px(96.));
+            bar = if value >= 0. {
+                bar.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(48.))
+                        .h(px(bar_height))
+                        .rounded(px(2.))
+                        .bg(color),
+                )
+            } else {
+                bar.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(48.))
+                        .h(px(bar_height))
+                        .rounded(px(2.))
+                        .bg(color),
+                )
+            };
+            bars.push(bar.into_any_element());
+        }
+        let chart_card = v_flex()
+            .w_full()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(c.hairline)
+            .bg(c.surface)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child(format!("近 {} 日主力净额", days.len())),
+                    )
+                    .when_some(latest, |this, day| {
+                        let date = s(day, "date").to_string();
+                        let net = num(day, "main_net");
+                        this.child(div().text_xs().text_color(c.pct(net)).child(format!(
+                            "{} {}",
+                            date.chars().skip(5).collect::<String>(),
+                            format::fmt_yuan_compact(net.unwrap_or(0.))
+                        )))
+                    }),
+            )
+            .when(days.is_empty(), |this| {
+                this.child(
+                    div()
+                        .py(px(20.))
+                        .text_center()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("暂无资金流数据"),
+                )
+            })
+            .when(!days.is_empty(), |this| {
+                let first_date = days
+                    .first()
+                    .map(|d| s(d, "date").chars().skip(5).collect::<String>())
+                    .unwrap_or_default();
+                let last_date = days
+                    .last()
+                    .map(|d| s(d, "date").chars().skip(5).collect::<String>())
+                    .unwrap_or_default();
+                this.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(96.))
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(47.))
+                                .h(px(1.))
+                                .bg(c.hairline),
+                        )
+                        .child(
+                            h_flex()
+                                .size_full()
+                                .gap(px(1.))
+                                .items_start()
+                                .children(bars),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(first_date)
+                        .child(format!("峰值 {}", format::fmt_compact(Some(max_abs))))
+                        .child(last_date),
+                )
+            });
+
+        // 逐日拆解
+        let mut rows: Vec<TableRow> = Vec::new();
+        for (idx, day) in days.iter().rev().enumerate() {
+            let date = s(day, "date").chars().skip(5).collect::<String>();
+            let close = num(day, "close");
+            let change = num(day, "change_percent");
+            let cells = vec![
+                common::cell_text(date, c.secondary_fg, 64., false),
+                common::cell_text(
+                    close
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "—".into()),
+                    c.fg,
+                    66.,
+                    true,
+                ),
+                common::cell_text(
+                    change.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+                    c.pct(change),
+                    72.,
+                    true,
+                ),
+                common::cell_text(
+                    format::fmt_yuan_compact(num(day, "main_net").unwrap_or(0.)),
+                    c.pct(num(day, "main_net")),
+                    88.,
+                    true,
+                ),
+                common::cell_text(
+                    format::fmt_yuan_compact(num(day, "super_large_net").unwrap_or(0.)),
+                    c.pct(num(day, "super_large_net")),
+                    88.,
+                    true,
+                ),
+            ];
+            rows.push(common::table_row(
+                SharedString::from(format!("flow-day-{idx}")),
+                c.hover,
+                cells,
+            ));
+        }
+        let detail_table = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child("逐日拆解"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child(format!("{} 日", days.len())),
+                    ),
+            )
+            .when(days.is_empty(), |this| {
+                this.child(
+                    div()
+                        .py(px(16.))
+                        .text_center()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("暂无逐日资金流数据"),
+                )
+            })
+            .when(!days.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(c.surface)
+                        .child(table_view(
+                            "flow-detail-table",
+                            &[
+                                ("日期", 64.),
+                                ("收盘", 66.),
+                                ("涨跌幅", 72.),
+                                ("主力", 88.),
+                                ("超大单", 88.),
+                            ],
+                            rows,
+                        )),
+                )
+            });
+
+        div()
+            .id("flow-detail-scroll")
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .w_full()
+                    .p(px(16.))
+                    .gap(px(12.))
+                    .child(header)
+                    .child(chart_card)
+                    .child(detail_table),
+            )
+            .into_any_element()
+    }
+
     fn render_stock_flow(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.stock_flow_selected.is_some() {
+            return self.render_stock_flow_detail(cx);
+        }
         let c = palette(cx);
         let order = self.stock_flow_order;
         let controls = h_flex()
@@ -2171,50 +2593,7 @@ impl MarketView {
         let weak = cx.weak_entity();
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, item) in items.iter().enumerate() {
-            let code = s(item, "symbol").to_string();
-            let name = s(item, "name").to_string();
-            let display_code = s(item, "code").to_string();
-            let pct = num(item, "change_percent");
-            rows.push(stock_row(
-                &weak,
-                "flow",
-                idx,
-                &code,
-                &name,
-                &display_code,
-                None,
-                vec![
-                    (format::fmt_price(num(item, "price")), c.pct(pct), 72.),
-                    (
-                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                        c.pct(pct),
-                        76.,
-                    ),
-                    (
-                        format::fmt_yuan_compact(num(item, "main_net").unwrap_or(0.)),
-                        c.pct(num(item, "main_net")),
-                        96.,
-                    ),
-                    (
-                        num(item, "main_net_ratio")
-                            .map(|v| format!("{v:.2}%"))
-                            .unwrap_or_else(|| "—".into()),
-                        c.pct(num(item, "main_net_ratio")),
-                        74.,
-                    ),
-                    (
-                        format::fmt_yuan_compact(num(item, "super_large_net").unwrap_or(0.)),
-                        c.pct(num(item, "super_large_net")),
-                        88.,
-                    ),
-                    (
-                        format::fmt_yuan_compact(num(item, "large_net").unwrap_or(0.)),
-                        c.pct(num(item, "large_net")),
-                        88.,
-                    ),
-                ],
-                c,
-            ));
+            rows.push(stock_flow_row(&weak, idx, item, c));
         }
         v_flex()
             .size_full()
@@ -2232,7 +2611,6 @@ impl MarketView {
                         ("主力净额", 96.),
                         ("净占比", 74.),
                         ("超大单", 88.),
-                        ("大单", 88.),
                     ],
                     rows,
                 )))
@@ -2858,107 +3236,369 @@ impl MarketView {
             .cloned()
             .unwrap_or_default();
         let overview = self.overview.clone();
-        let mut rows: Vec<TableRow> = Vec::new();
-        for (idx, item) in items.iter().enumerate() {
-            let date = s(item, "date").to_string();
-            let sentiment = num(item, "sentiment");
-            let limit_up = num(item, "limit_up_count");
-            let bomb = num(item, "bomb_rate");
-            let ratio = num(item, "rise_ratio");
-            let cells = vec![
-                common::cell_text(date, c.fg, 110., false),
-                common::cell_text(
-                    sentiment
-                        .map(|v| format!("{v:.1}"))
-                        .unwrap_or_else(|| "—".into()),
-                    c.primary,
-                    100.,
-                    true,
-                ),
-                common::cell_text(
-                    limit_up
-                        .map(|v| format!("{v:.0}"))
-                        .unwrap_or_else(|| "—".into()),
-                    c.up,
-                    84.,
-                    true,
-                ),
-                common::cell_text(
-                    bomb.map(|v| format!("{:.1}%", v * 100.0))
-                        .unwrap_or_else(|| "—".into()),
-                    c.warning,
-                    90.,
-                    true,
-                ),
-                common::cell_text(
-                    ratio
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_else(|| "—".into()),
-                    c.fg,
-                    90.,
-                    true,
-                ),
-            ];
-            rows.push(common::table_row(
-                SharedString::from(format!("sentiment-{idx}")),
-                c.hover,
-                cells,
-            ));
+
+        let last = items.last();
+        let current_sentiment = last
+            .and_then(|item| num(item, "sentiment"))
+            .unwrap_or(50.)
+            .clamp(0., 100.);
+        let mut hot_days = 0usize;
+        for item in items.iter().rev() {
+            if num(item, "sentiment").unwrap_or(0.) >= 75. {
+                hot_days += 1;
+            } else {
+                break;
+            }
         }
-        let mut header: Vec<AnyElement> = Vec::new();
-        if let Some(o) = overview {
-            let temp = num(&o, "market_temperature").unwrap_or(0.);
-            let bomb = num(&o, "bomb_rate").unwrap_or(0.);
-            let risk = s(&o, "risk_level");
-            let summary = s(&o, "decision_summary");
-            header.push(
+        let mut cold_days = 0usize;
+        for item in items.iter().rev() {
+            if num(item, "sentiment").unwrap_or(100.) < 50. {
+                cold_days += 1;
+            } else {
+                break;
+            }
+        }
+        let phase_label = if current_sentiment >= 75. {
+            if hot_days > 1 {
+                format!("偏热区间 第{hot_days}日")
+            } else {
+                "偏热区间".to_string()
+            }
+        } else if current_sentiment >= 50. {
+            "正常区间".to_string()
+        } else if cold_days > 1 {
+            format!("偏冷区间 第{cold_days}日")
+        } else {
+            "偏冷区间".to_string()
+        };
+        let phase_color = if current_sentiment >= 75. {
+            c.up
+        } else if current_sentiment >= 50. {
+            c.primary
+        } else {
+            c.down
+        };
+        let phase_advice = if current_sentiment >= 75. && hot_days >= 3 {
+            "历史规律：偏热第3日后，次日大概率出现情绪降温或震荡整理。建议：今日减少新建仓，持仓者注意设好止盈位。"
+        } else if current_sentiment >= 75. {
+            "情绪偏热，短线赚钱效应好，但需警惕连续升温后的回调风险。"
+        } else if current_sentiment >= 50. {
+            "情绪正常偏暖，短线操作环境尚可，可适度参与。"
+        } else if cold_days >= 3 {
+            "连续偏冷，历史规律显示情绪冰点后可能迎来反弹，关注企稳信号。"
+        } else {
+            "情绪偏冷，建议观望为主，等待回暖信号再参与。"
+        };
+
+        let bomb_rate = overview
+            .as_ref()
+            .and_then(|o| num(o, "bomb_rate"))
+            .map(|b| if b > 1. { b } else { b * 100. })
+            .unwrap_or(0.);
+        let bomb_color = if bomb_rate > 30. {
+            c.up
+        } else if bomb_rate > 20. {
+            c.primary
+        } else {
+            c.down
+        };
+        let rise = overview
+            .as_ref()
+            .and_then(|o| num(o, "rise_count"))
+            .unwrap_or(0.);
+        let fall = overview
+            .as_ref()
+            .and_then(|o| num(o, "fall_count"))
+            .unwrap_or(1.)
+            .max(1.);
+        let rise_ratio = rise / fall;
+        let rise_color = if rise_ratio >= 2. {
+            c.up
+        } else if rise_ratio >= 1. {
+            c.primary
+        } else {
+            c.down
+        };
+        let risk_hint = if current_sentiment >= 75. && bomb_rate > 25. {
+            "情绪过热+炸板率高，注意风险"
+        } else if current_sentiment >= 75. {
+            "情绪过热，注意回调"
+        } else if bomb_rate > 30. {
+            "炸板率偏高，追涨风险大"
+        } else if current_sentiment < 50. {
+            "情绪偏冷，观望为主"
+        } else {
+            "暂无明显风险信号"
+        };
+
+        let phase_card = v_flex()
+            .flex_1()
+            .min_w(px(280.))
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(c.hairline)
+            .bg(c.surface)
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("市场情绪周期判断"),
+            )
+            .when(items.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("暂无情绪历史数据"),
+                )
+            })
+            .when(!items.is_empty(), |this| {
+                this.child(common::chip(phase_label.clone(), phase_color, c.muted))
+                    .child(
+                        div().w_full().h(px(6.)).rounded(px(3.)).bg(c.muted).child(
+                            div()
+                                .h(px(6.))
+                                .rounded(px(3.))
+                                .w(gpui::relative((current_sentiment / 100.) as f32))
+                                .bg(phase_color),
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("冷淡")
+                            .child("正常")
+                            .child("偏热"),
+                    )
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .text_sm()
+                            .text_color(c.secondary_fg)
+                            .child(phase_advice),
+                    )
+            });
+
+        let structure_card = v_flex()
+            .flex_1()
+            .min_w(px(280.))
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(c.hairline)
+            .bg(c.surface)
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("市场筹码结构分析"),
+            )
+            .when(overview.is_none(), |this| {
+                this.child(div().text_xs().text_color(c.muted_fg).child("暂无市场概览"))
+            })
+            .when_some(overview.clone(), |this, o| {
+                let limit_up = num(&o, "limit_up_count").unwrap_or(0.);
+                let limit_down = num(&o, "limit_down_count").unwrap_or(0.);
+                this.child(sentiment_kv("涨停家数", format!("{limit_up:.0}"), c.up, c))
+                    .child(sentiment_kv(
+                        "跌停家数",
+                        format!("{limit_down:.0}"),
+                        c.down,
+                        c,
+                    ))
+                    .child(sentiment_kv(
+                        "炸板率",
+                        format!("{bomb_rate:.1}%"),
+                        bomb_color,
+                        c,
+                    ))
+                    .child(sentiment_kv(
+                        "涨跌比",
+                        format!("{rise_ratio:.2}"),
+                        rise_color,
+                        c,
+                    ))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .pt(px(6.))
+                            .border_t_1()
+                            .border_color(c.hairline)
+                            .text_xs()
+                            .child(div().text_color(c.secondary_fg).child("风险提示"))
+                            .child(div().text_color(c.warning).child(risk_hint)),
+                    )
+            });
+
+        let top_cards = h_flex()
+            .w_full()
+            .gap(px(12.))
+            .items_start()
+            .flex_wrap()
+            .child(phase_card)
+            .child(structure_card);
+
+        // 近 10 日情绪走势
+        let start = items.len().saturating_sub(10);
+        let chart_points: Vec<SentimentPoint> = items
+            .iter()
+            .skip(start)
+            .filter_map(|item| {
+                let date = s(item, "date");
+                let value = num(item, "sentiment")?;
+                Some(SentimentPoint {
+                    label: date.chars().skip(5).collect::<String>(),
+                    value,
+                })
+            })
+            .collect();
+        let chart_card = v_flex()
+            .w_full()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(c.hairline)
+            .bg(c.surface)
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("情绪历史走势（近 10 日）"),
+            )
+            .when(chart_points.is_empty(), |this| {
+                this.child(
+                    div()
+                        .py(px(20.))
+                        .text_center()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("暂无情绪历史数据"),
+                )
+            })
+            .when(!chart_points.is_empty(), |this| {
+                let chart = LineChart::new(chart_points)
+                    .id("sentiment-history-chart")
+                    .x(|point: &SentimentPoint| point.label.clone())
+                    .y(|point: &SentimentPoint| point.value)
+                    .linear()
+                    .dot()
+                    .stroke(c.primary)
+                    .y_axis(true)
+                    .y_tick_count(4)
+                    .x_tick_count(5)
+                    .grid_columns(4)
+                    .grid_dashed(true)
+                    .y_padding(10., 10.)
+                    .y_tick_format(|value| format!("{value:.0}"))
+                    .tooltip_title(|point: &SentimentPoint| SharedString::from(point.label.clone()))
+                    .tooltip_value(|point: &SentimentPoint, _| {
+                        SharedString::from(format!("{:.1}", point.value))
+                    });
+                this.child(div().w_full().h(px(200.)).child(chart))
+            });
+
+        let mut content: Vec<AnyElement> = Vec::new();
+        content.push(top_cards.into_any_element());
+        content.push(chart_card.into_any_element());
+
+        if !items.is_empty() {
+            let mut rows: Vec<TableRow> = Vec::new();
+            for (idx, item) in items.iter().rev().enumerate() {
+                let date = s(item, "date").to_string();
+                let sentiment = num(item, "sentiment");
+                let limit_up = num(item, "limit_up_count");
+                let bomb = num(item, "bomb_rate");
+                let ratio = num(item, "rise_ratio");
+                let cells = vec![
+                    common::cell_text(date, c.fg, 110., false),
+                    common::cell_text(
+                        sentiment
+                            .map(|v| format!("{v:.1}"))
+                            .unwrap_or_else(|| "—".into()),
+                        c.primary,
+                        100.,
+                        true,
+                    ),
+                    common::cell_text(
+                        limit_up
+                            .map(|v| format!("{v:.0}"))
+                            .unwrap_or_else(|| "—".into()),
+                        c.up,
+                        84.,
+                        true,
+                    ),
+                    common::cell_text(
+                        bomb.map(|v| format!("{:.1}%", v * 100.0))
+                            .unwrap_or_else(|| "—".into()),
+                        c.warning,
+                        90.,
+                        true,
+                    ),
+                    common::cell_text(
+                        ratio
+                            .map(|v| format!("{v:.2}"))
+                            .unwrap_or_else(|| "—".into()),
+                        c.fg,
+                        90.,
+                        true,
+                    ),
+                ];
+                rows.push(common::table_row(
+                    SharedString::from(format!("sentiment-{idx}")),
+                    c.hover,
+                    cells,
+                ));
+            }
+            content.push(
                 v_flex()
                     .w_full()
                     .gap(px(6.))
-                    .px(px(20.))
-                    .py(px(12.))
-                    .border_b_1()
-                    .border_color(c.border)
                     .child(
-                        h_flex()
-                            .gap(px(16.))
-                            .items_center()
-                            .child(common_stat("情绪温度", format!("{temp:.1}"), c.primary))
-                            .child(common_stat(
-                                "炸板率",
-                                format!("{:.1}%", bomb * 100.0),
-                                c.warning,
-                            ))
-                            .child(common_stat("风险等级", risk.to_string(), c.fg)),
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child("历史明细"),
                     )
-                    .when(!summary.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child(summary.to_string()),
-                        )
-                    })
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(c.border)
+                            .bg(c.surface)
+                            .child(table_view(
+                                "sentiment-table",
+                                &[
+                                    ("日期", 110.),
+                                    ("情绪温度", 100.),
+                                    ("涨停数", 84.),
+                                    ("炸板率", 90.),
+                                    ("涨跌比", 90.),
+                                ],
+                                rows,
+                            )),
+                    )
                     .into_any_element(),
             );
         }
-        if items.is_empty() {
-            return empty_hint("暂无情绪数据");
-        }
-        v_flex()
+
+        div()
+            .id("sentiment-scroll")
             .size_full()
-            .children(header)
-            .child(scroll_table(table_view(
-                "sentiment-table",
-                &[
-                    ("日期", 110.),
-                    ("情绪温度", 100.),
-                    ("涨停数", 84.),
-                    ("炸板率", 90.),
-                    ("涨跌比", 90.),
-                ],
-                rows,
-            )))
+            .overflow_y_scrollbar()
+            .child(v_flex().w_full().p(px(16.)).gap(px(12.)).children(content))
             .into_any_element()
     }
 
@@ -2974,54 +3614,98 @@ impl MarketView {
             return empty_hint("暂无资讯");
         }
         let _ = cx;
+        let major_count = items
+            .iter()
+            .filter(|item| matches!(s(item, "level"), "R" | "B"))
+            .count();
         let rows = v_flex()
             .w_full()
             .p(px(16.))
             .gap(px(10.))
+            .child(
+                h_flex()
+                    .gap(px(10.))
+                    .items_center()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(format!("{} 条资讯", items.len()))
+                    .when(major_count > 0, |this| {
+                        this.child(
+                            h_flex()
+                                .gap(px(4.))
+                                .items_center()
+                                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(c.primary))
+                                .child(format!("{major_count} 条重要")),
+                        )
+                    }),
+            )
             .children(items.iter().take(80).map(|item| {
                 let level = s(item, "level").to_string();
-                let time = item
+                let major = matches!(level.as_str(), "R" | "B");
+                let ts = item
                     .get("ctime")
                     .and_then(Value::as_i64)
-                    .map(format::fmt_i64_ts)
+                    .or_else(|| item.get("modified_time").and_then(Value::as_i64));
+                let time = ts
+                    .and_then(|ts| {
+                        chrono::DateTime::from_timestamp(ts, 0)
+                            .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                    })
                     .unwrap_or_else(|| "—".into());
                 let title = s(item, "title").to_string();
                 let brief = s(item, "brief").to_string();
                 let content = s(item, "content").to_string();
-                let text = if !title.is_empty() {
-                    title
-                } else if !brief.is_empty() {
+                let main = if !brief.is_empty() {
                     brief
+                } else if !title.is_empty() {
+                    title.clone()
                 } else {
-                    content
+                    content.chars().take(60).collect()
                 };
-                let (level_color, level_bg) = match level.as_str() {
-                    "A" => (c.danger, c.muted),
-                    "B" => (c.warning, c.muted),
-                    "C" => (c.info, c.muted),
-                    _ => (c.muted_fg, c.muted),
+                let detail = if !title.is_empty() && title != main {
+                    title
+                } else {
+                    String::new()
                 };
                 GroupBox::new()
                     .outline()
                     .content_style(gpui::StyleRefinement::default().p_2())
                     .child(
-                        v_flex()
+                        h_flex()
                             .w_full()
-                            .gap(px(4.))
+                            .gap(px(8.))
+                            .items_start()
                             .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .when(!level.is_empty(), |this| {
-                                        this.child(common::chip(
-                                            level.clone(),
-                                            level_color,
-                                            level_bg,
-                                        ))
-                                    })
-                                    .child(div().text_xs().text_color(c.muted_fg).child(time)),
+                                div()
+                                    .mt(px(5.))
+                                    .w(px(6.))
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .bg(if major { c.primary } else { c.hairline }),
                             )
-                            .child(div().text_sm().child(text)),
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(3.))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .child(
+                                                div().text_xs().text_color(c.muted_fg).child(time),
+                                            )
+                                            .when(major, |this| {
+                                                this.child(common::chip("重要", c.primary, c.muted))
+                                            }),
+                                    )
+                                    .child(div().text_sm().text_color(c.fg).child(main))
+                                    .when(!detail.is_empty(), |this| {
+                                        this.child(
+                                            div().text_xs().text_color(c.muted_fg).child(detail),
+                                        )
+                                    }),
+                            ),
                     )
                     .into_any_element()
             }))
@@ -4594,6 +5278,22 @@ fn build_promotion_ladder(items: &[PromotionItem]) -> Vec<PromotionLadderRow> {
     rows
 }
 
+#[derive(Clone)]
+struct SentimentPoint {
+    label: String,
+    value: f64,
+}
+
+fn sentiment_kv(label: &'static str, value: String, value_color: Hsla, c: Palette) -> AnyElement {
+    h_flex()
+        .w_full()
+        .justify_between()
+        .text_xs()
+        .child(div().text_color(c.secondary_fg).child(label))
+        .child(div().text_color(value_color).child(value))
+        .into_any_element()
+}
+
 impl Render for MarketView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
@@ -4922,6 +5622,75 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
         ));
     }
     common::table_row(SharedString::from(format!("lhb-row-{idx}")), c.hover, cells)
+}
+
+fn stock_flow_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palette) -> TableRow {
+    let code = s(item, "symbol").to_string();
+    let name = s(item, "name").to_string();
+    let display_code = s(item, "code").to_string();
+    let pct = num(item, "change_percent");
+    let make_handler = || {
+        let weak = weak.clone();
+        let item = item.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            if let Some(view) = weak.upgrade() {
+                let item = item.clone();
+                view.update(cx, |this, cx| this.open_stock_flow_detail(item, cx));
+            }
+        }
+    };
+    let first_content = v_flex()
+        .min_w_0()
+        .gap(px(1.))
+        .child(div().text_sm().child(name))
+        .child(div().text_xs().text_color(c.muted_fg).child(display_code));
+    let data_cells = vec![
+        (format::fmt_price(num(item, "price")), c.pct(pct), 72.),
+        (
+            pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+            c.pct(pct),
+            76.,
+        ),
+        (
+            format::fmt_yuan_compact(num(item, "main_net").unwrap_or(0.)),
+            c.pct(num(item, "main_net")),
+            96.,
+        ),
+        (
+            num(item, "main_net_ratio")
+                .map(|v| format!("{v:.2}%"))
+                .unwrap_or_else(|| "—".into()),
+            c.pct(num(item, "main_net_ratio")),
+            74.,
+        ),
+        (
+            format::fmt_yuan_compact(num(item, "super_large_net").unwrap_or(0.)),
+            c.pct(num(item, "super_large_net")),
+            88.,
+        ),
+    ];
+    let mut cells = vec![common::cell_clickable(
+        SharedString::from(format!("flow-{idx}-name")),
+        first_content,
+        0.0,
+        false,
+        make_handler(),
+    )];
+    for (col, (text, color, width)) in data_cells.into_iter().enumerate() {
+        cells.push(common::cell_clickable(
+            SharedString::from(format!("flow-{idx}-c{col}")),
+            div().text_xs().text_color(color).child(text),
+            width,
+            true,
+            make_handler(),
+        ));
+    }
+    let _ = code;
+    common::table_row(
+        SharedString::from(format!("flow-row-{idx}")),
+        c.hover,
+        cells,
+    )
 }
 
 fn stock_row(

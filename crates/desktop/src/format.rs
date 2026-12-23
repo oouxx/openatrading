@@ -148,6 +148,9 @@ pub fn fmt_yuan_compact(v: f64) -> String {
     if !v.is_finite() {
         return "—".into();
     }
+    if v.abs() < 1.0 {
+        return "0".into();
+    }
     let sign = if v >= 0. { "+" } else { "-" };
     format!("{sign}{}", fmt_compact(Some(v.abs())))
 }
