@@ -493,6 +493,23 @@ impl Backend {
         )
     }
 
+    pub fn subscribe_kline(
+        &self,
+        symbol: String,
+        period: String,
+        count: u32,
+    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
+        self.subscribe_hub_stream(
+            move |state, symbols| async move {
+                openatrading_web::web::subscribe_kline_stream(
+                    &state, symbols, &period, count,
+                )
+                .await
+            },
+            vec![symbol],
+        )
+    }
+
     fn subscribe_hub_stream<F, Fut>(
         &self,
         subscribe: F,

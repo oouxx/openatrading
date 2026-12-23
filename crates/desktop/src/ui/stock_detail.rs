@@ -9,8 +9,7 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    button::{Toggle, ToggleGroup, ToggleVariants as _},
-    chart::CandlestickChart,
+    button::{Button, Toggle, ToggleGroup, ToggleVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
@@ -24,17 +23,8 @@ use crate::format;
 use crate::state::ActiveStockState;
 use crate::theme::palette;
 use crate::ui::common;
+use crate::ui::kline_chart::{parse_kline_candles, KlineCandle, KlineChartView};
 use crate::ui::streams::{normalize_symbol, pick_symbol_payload};
-
-#[derive(Clone, Debug)]
-struct Candle {
-    label: String,
-    date: String,
-    open: f64,
-    high: f64,
-    low: f64,
-    close: f64,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailSection {
@@ -52,7 +42,9 @@ pub struct StockDetailView {
     name: String,
     quote: Option<Value>,
     orderbook: Option<Value>,
-    candles: Vec<Candle>,
+    candles: Vec<KlineCandle>,
+    chart: Entity<KlineChartView>,
+    kline_guard: Option<SubscriptionGuard>,
     kline_error: Option<String>,
     kline_loading: bool,
     sectors: Vec<Value>,
@@ -81,6 +73,7 @@ impl StockDetailView {
         active_stock: Entity<ActiveStockState>,
         section: DetailSection,
     ) -> Self {
+        let chart = cx.new(|cx| KlineChartView::new(cx));
         let mut view = Self {
             backend,
             active_stock: active_stock.clone(),
@@ -90,6 +83,8 @@ impl StockDetailView {
             quote: None,
             orderbook: None,
             candles: Vec::new(),
+            chart,
+            kline_guard: None,
             kline_error: None,
             kline_loading: false,
             sectors: Vec::new(),
@@ -129,6 +124,7 @@ impl StockDetailView {
         self.fund_daily.clear();
         self.kline_error = None;
         self.stream_error = None;
+        self.kline_guard = None;
         self.guards.clear();
         self.gen += 1;
         let symbol = self.symbol.clone();
@@ -137,6 +133,7 @@ impl StockDetailView {
             self.load_kline(symbol.clone(), self.period.clone(), self.gen, cx);
             self.subscribe_streams(symbol, self.gen, cx);
         }
+        self.sync_chart(cx);
         cx.notify();
     }
 
@@ -206,33 +203,124 @@ impl StockDetailView {
         .detach();
     }
 
+    fn preclose_value(&self) -> Option<f64> {
+        self.quote
+            .as_ref()
+            .and_then(|q| q.get("preclose_px").and_then(Value::as_f64))
+            .or_else(|| {
+                self.orderbook
+                    .as_ref()
+                    .and_then(|b| b.get("prev_close").and_then(Value::as_f64))
+            })
+    }
+
+    fn sync_chart(&mut self, cx: &mut Context<Self>) {
+        let symbol = self.symbol.clone().unwrap_or_default();
+        let period = self.period.clone();
+        let preclose = self.preclose_value();
+        let candles = self.candles.clone();
+        self.chart.update(cx, |chart, cx| {
+            chart.set_data(candles, period, symbol, preclose, cx);
+        });
+    }
+
     fn load_kline(&mut self, symbol: String, period: String, gen: u64, cx: &mut Context<Self>) {
-        let backend = self.backend.clone();
         self.kline_loading = true;
         self.kline_error = None;
+        self.kline_guard = None;
+        let target = normalize_symbol(&symbol);
+        let (mut rx, guard) = self
+            .backend
+            .subscribe_kline(target.clone(), period.clone(), 256);
+        self.kline_guard = Some(guard);
+        let timeout_period = period.clone();
         cx.spawn(async move |this, cx| {
-            let sym = normalize_symbol(&symbol);
-            let res = backend.kline(sym, period.clone(), 120).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(8))
+                .await;
             let _ = this.update(cx, |view, cx| {
-                if view.gen != gen || view.period != period {
-                    return;
+                if view.gen == gen
+                    && view.period == timeout_period
+                    && view.kline_loading
+                    && view.candles.is_empty()
+                {
+                    view.kline_loading = false;
+                    view.kline_error =
+                        Some("K 线加载超时（可能行情接口不可用）".into());
+                    cx.notify();
                 }
-                view.kline_loading = false;
-                match res {
-                    Ok(value) => {
-                        view.candles = parse_candles(&value, &period);
-                        if view.candles.is_empty() {
-                            view.kline_error = Some("暂无 K 线数据".into());
-                        } else {
-                            view.kline_error = None;
-                        }
-                    }
-                    Err(e) => view.kline_error = Some(e),
-                }
-                cx.notify();
             });
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            while let Some(msg) = rx.recv().await {
+                let parsed = match msg {
+                    Ok(text) => serde_json::from_str::<Value>(&text)
+                        .map_err(|e| format!("解析 K 线失败：{e}")),
+                    Err(e) => Err(e),
+                };
+                match parsed {
+                    Ok(value) => {
+                        if let Some(err) = value.get("error").and_then(Value::as_str) {
+                            let _ = this.update(cx, |view, cx| {
+                                if view.gen == gen && view.period == period {
+                                    view.kline_loading = false;
+                                    view.kline_error = Some(err.to_string());
+                                    cx.notify();
+                                }
+                            });
+                            continue;
+                        }
+                        let Some(payload) = pick_symbol_payload(&value, &target) else {
+                            continue;
+                        };
+                        let candles = parse_kline_candles(&payload, &period);
+                        let _ = this.update(cx, |view, cx| {
+                            if view.gen != gen || view.period != period {
+                                return;
+                            }
+                            view.kline_loading = false;
+                            view.candles = candles;
+                            if view.candles.is_empty() {
+                                view.kline_error = Some("暂无 K 线数据".into());
+                            } else {
+                                view.kline_error = None;
+                            }
+                            view.sync_chart(cx);
+                            cx.notify();
+                        });
+                    }
+                    Err(e) => {
+                        let _ = this.update(cx, |view, cx| {
+                            if view.gen == gen && view.period == period {
+                                view.kline_loading = false;
+                                view.kline_error = Some(e);
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            }
+            let _ = this.update(cx, |view, cx| {
+                if view.gen == gen && view.period == period && view.kline_loading {
+                    view.kline_loading = false;
+                    view.kline_error = Some("K 线行情流已断开".into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reload_kline(&mut self, cx: &mut Context<Self>) {
+        let Some(symbol) = self.symbol.clone() else {
+            return;
+        };
+        let gen = self.gen;
+        self.candles.clear();
+        self.sync_chart(cx);
+        self.load_kline(symbol, self.period.clone(), gen, cx);
+        cx.notify();
     }
 
     fn set_period(&mut self, period: &str, cx: &mut Context<Self>) {
@@ -245,6 +333,7 @@ impl StockDetailView {
         };
         let gen = self.gen;
         self.candles.clear();
+        self.sync_chart(cx);
         self.load_kline(symbol, period.to_string(), gen, cx);
         cx.notify();
     }
@@ -276,6 +365,10 @@ impl StockDetailView {
                             if view.gen == gen {
                                 view.quote = Some(quote);
                                 view.stream_error = None;
+                                let preclose = view.preclose_value();
+                                view.chart.update(cx, |chart, cx| {
+                                    chart.set_preclose(preclose, cx);
+                                });
                                 cx.notify();
                             }
                         });
@@ -298,6 +391,10 @@ impl StockDetailView {
                     let _ = this.update(cx, |view, cx| {
                         if view.gen == gen {
                             view.orderbook = Some(book);
+                            let preclose = view.preclose_value();
+                            view.chart.update(cx, |chart, cx| {
+                                chart.set_preclose(preclose, cx);
+                            });
                             cx.notify();
                         }
                     });
@@ -487,17 +584,22 @@ impl StockDetailView {
                     .single()
                     .accessibility_label("K 线周期")
                     .children(
-                        [("day", "日K"), ("week", "周K"), ("month", "月K")]
-                            .into_iter()
-                            .map(|(key, label)| {
-                                Toggle::new(format!("period-{key}"))
-                                    .label(label)
-                                    .checked(self.period == key)
-                            }),
+                        [
+                            ("minute", "分时"),
+                            ("day", "日K"),
+                            ("week", "周K"),
+                            ("month", "月K"),
+                        ]
+                        .into_iter()
+                        .map(|(key, label)| {
+                            Toggle::new(format!("period-{key}"))
+                                .label(label)
+                                .checked(self.period == key)
+                        }),
                     )
                     .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
                         if let Some(idx) = checked.iter().position(|v| *v) {
-                            let key = ["day", "week", "month"][idx];
+                            let key = ["minute", "day", "week", "month"][idx];
                             this.set_period(key, cx);
                         }
                     })),
@@ -506,37 +608,29 @@ impl StockDetailView {
             .outline()
             .title(kline_title)
             .when_some(self.kline_error.clone(), |this, err| {
-                this.child(div().text_xs().text_color(c.danger).child(err))
+                this.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(div().text_xs().text_color(c.danger).child(err))
+                        .when(self.candles.is_empty(), |this| {
+                            this.child(
+                                Button::new("retry-kline")
+                                    .outline()
+                                    .xsmall()
+                                    .label("重试")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reload_kline(cx);
+                                    })),
+                            )
+                        }),
+                )
             })
             .when(self.kline_loading && self.candles.is_empty(), |this| {
                 this.child(div().text_xs().text_color(c.muted_fg).child("K 线加载中…"))
             })
             .when(!self.candles.is_empty(), |this| {
-                let data = self.candles.clone();
-                let chart_id = format!("kline-{}-{}", symbol, self.period);
-                this.child(
-                    div().w_full().h(px(340.)).child(
-                        CandlestickChart::new(data)
-                            .id(chart_id)
-                            .appear(false)
-                            .x(|c: &Candle| c.label.clone())
-                            .open(|c| c.open)
-                            .high(|c| c.high)
-                            .low(|c| c.low)
-                            .close(|c| c.close)
-                            .tooltip_title(|c: &Candle| c.date.clone().into())
-                            .tooltip_value(|_, idx, value| {
-                                let name = match idx {
-                                    0 => "开",
-                                    1 => "高",
-                                    2 => "低",
-                                    3 => "收",
-                                    _ => "",
-                                };
-                                format!("{name} {value:.2}").into()
-                            }),
-                    ),
-                )
+                this.child(div().w_full().h(px(380.)).child(self.chart.clone()))
             });
 
         let orderbook_section = render_orderbook(self.orderbook.as_ref(), prev_close, cx, c);
@@ -802,50 +896,6 @@ fn parse_stream(msg: StreamMsg) -> Result<Option<Value>, String> {
         }
         Err(e) => Err(e),
     }
-}
-
-fn parse_candles(value: &Value, period: &str) -> Vec<Candle> {
-    let items = value
-        .get("candles")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    items
-        .into_iter()
-        .filter_map(|item| {
-            let time = item.get("time").and_then(Value::as_i64).unwrap_or(0);
-            let close = item.get("close").and_then(Value::as_f64)?;
-            let open = item.get("open").and_then(Value::as_f64).unwrap_or(close);
-            let high = item
-                .get("high")
-                .and_then(Value::as_f64)
-                .unwrap_or(close.max(open));
-            let low = item
-                .get("low")
-                .and_then(Value::as_f64)
-                .unwrap_or(close.min(open));
-            let dt = chrono::DateTime::from_timestamp(time, 0)?.with_timezone(&chrono::Local);
-            let (label, date) = if period == "minute" {
-                (
-                    dt.format("%m-%d %H:%M").to_string(),
-                    dt.format("%m-%d %H:%M").to_string(),
-                )
-            } else {
-                (
-                    dt.format("%Y-%m-%d").to_string(),
-                    dt.format("%Y-%m-%d").to_string(),
-                )
-            };
-            Some(Candle {
-                label,
-                date,
-                open,
-                high,
-                low,
-                close,
-            })
-        })
-        .collect()
 }
 
 fn num_at(value: &Value, key: &str) -> Option<f64> {

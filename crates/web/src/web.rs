@@ -368,31 +368,20 @@ fn market_sse(
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(1)))
 }
 
-pub async fn get_kline_stream(
-    State(state): State<Arc<AppState>>,
-    Query(q): Query<KlineStreamQuery>,
-) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, StatusCode> {
-    let period = match q.period.as_str() {
+/// 直接订阅 K 线流（不经过 HTTP/SSE）：Web handler 与原生桌面端共用。
+pub async fn subscribe_kline_stream(
+    state: &Arc<AppState>,
+    symbols: Vec<String>,
+    period: &str,
+    count: u32,
+) -> StreamSubscription {
+    let kline_period = match period {
         "week" => KlinePeriod::Week,
         "month" => KlinePeriod::Month,
         "minute" => KlinePeriod::Minute,
         _ => KlinePeriod::Day,
     };
-    let period_str = q.period.clone();
-    let count = q.count;
-    let symbols: Vec<String> = q
-        .symbols
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if symbols.is_empty() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-
-    // 同一种周期+条数共用**一条**上游轮询（hub 按 kind 去重，符号进并集），
-    // 结果广播给所有连接，各连接按 symbol 取自己要的那几只。
-    // fetch 同时回填逐票缓存，单发接口 `/api/kline/:symbol` 因此能读到流内新鲜数据。
+    let period_str = period.to_string();
     let cache = Arc::clone(&state.cache);
     let client = Arc::new(XuanguBaoClient::new());
     let fetch: FetchFn = Arc::new(move |syms: &[String]| {
@@ -402,7 +391,7 @@ pub async fn get_kline_stream(
         let syms: Vec<String> = syms.to_vec();
         Box::pin(async move {
             let data = client
-                .fetch_kline_batch(&syms, period, count)
+                .fetch_kline_batch(&syms, kline_period, count)
                 .await
                 .map_err(|e| e.to_string())?;
             for sym in &syms {
@@ -421,12 +410,29 @@ pub async fn get_kline_stream(
 
     let spec = StreamSpec {
         // 一种周期+条数一条上游轮询；符号只是并集里的元素，不参与 key
-        kind: format!("kline:{}:{count}", period.as_str()),
+        kind: format!("kline:{}:{count}", kline_period.as_str()),
         trading_interval: Duration::from_secs(3),
         nontrading_interval: Duration::from_secs(30),
         fetch,
     };
-    let subscription = state.market_hub.subscribe(spec, symbols).await;
+    state.market_hub.subscribe(spec, symbols).await
+}
+
+pub async fn get_kline_stream(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<KlineStreamQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, StatusCode> {
+    let symbols: Vec<String> = q
+        .symbols
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if symbols.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let subscription =
+        subscribe_kline_stream(&state, symbols, &q.period, q.count).await;
     Ok(market_sse(subscription))
 }
 
