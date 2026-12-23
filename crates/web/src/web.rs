@@ -492,6 +492,15 @@ pub async fn get_order_book_stream(
         return Err(StatusCode::BAD_REQUEST);
     }
 
+    let subscription = subscribe_order_book_stream(&state, symbols).await;
+    Ok(market_sse(subscription))
+}
+
+/// 直接订阅盘口五档流（不经过 HTTP/SSE）：Web handler 与原生桌面端共用。
+pub async fn subscribe_order_book_stream(
+    state: &Arc<AppState>,
+    symbols: Vec<String>,
+) -> StreamSubscription {
     let cache = Arc::clone(&state.cache);
     let api = state.ctx.api.clone();
     let fetch: FetchFn = Arc::new(move |syms: &[String]| {
@@ -540,8 +549,7 @@ pub async fn get_order_book_stream(
         nontrading_interval: Duration::from_secs(30),
         fetch,
     };
-    let subscription = state.market_hub.subscribe(spec, symbols).await;
-    Ok(market_sse(subscription))
+    state.market_hub.subscribe(spec, symbols).await
 }
 
 /// GET /api/order-book/:symbol — 盘口五档
@@ -589,6 +597,15 @@ pub async fn get_realtime_stream(
         return Err(StatusCode::BAD_REQUEST);
     }
 
+    let subscription = subscribe_realtime_stream(&state, symbols).await;
+    Ok(market_sse(subscription))
+}
+
+/// 直接订阅实时行情流（不经过 HTTP/SSE）：Web handler 与原生桌面端共用。
+pub async fn subscribe_realtime_stream(
+    state: &Arc<AppState>,
+    symbols: Vec<String>,
+) -> StreamSubscription {
     // 实时行情全站共用一条上游轮询（hub 按 kind 去重，符号进并集）：连接数、
     // 自选分片数都不再放大上游调用量。fetch 同时回填逐票缓存，单发接口
     // `/api/realtime/:symbol` 因此能读到流内新鲜数据。
@@ -627,8 +644,7 @@ pub async fn get_realtime_stream(
         nontrading_interval: Duration::from_secs(30),
         fetch,
     };
-    let subscription = state.market_hub.subscribe(spec, symbols).await;
-    Ok(market_sse(subscription))
+    state.market_hub.subscribe(spec, symbols).await
 }
 
 /// GET /api/yesterday-limit-up

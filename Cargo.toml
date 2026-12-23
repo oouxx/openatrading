@@ -9,6 +9,7 @@ members = [
     "src-tauri",
     "crates/agent",
     "crates/extension",
+    "crates/desktop",
 ]
 
 [workspace.package]
