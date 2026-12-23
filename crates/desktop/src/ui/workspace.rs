@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, DropdownButton},
     h_flex,
-    menu::PopupMenuItem,
+    menu::{PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel, v_resizable},
     v_flex, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
@@ -86,7 +86,12 @@ impl WorkspaceView {
     }
 
     fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let leaves = self.layout_model.read(cx).active_leaves();
+        let mut leaves = self.layout_model.read(cx).active_leaves();
+        if let Some(max_id) = self.layout_model.read(cx).maximized_pane.clone() {
+            if let Some(pos) = leaves.iter().position(|leaf| leaf.id == max_id) {
+                leaves = vec![leaves[pos].clone()];
+            }
+        }
         let keep: HashSet<String> = leaves.iter().map(|leaf| leaf.id.clone()).collect();
         self.panes.retain(|id, _| keep.contains(id));
 
@@ -228,6 +233,7 @@ impl WorkspaceView {
         leaf_id: &str,
         layout_id: &str,
         current: PaneKind,
+        chat_taken: bool,
         cx: &mut Context<Self>,
     ) -> DropdownButton {
         let weak = cx.weak_entity();
@@ -236,25 +242,45 @@ impl WorkspaceView {
         DropdownButton::new(SharedString::from(format!("pane-kind-{leaf_id}")))
             .xsmall()
             .dropdown_menu(move |mut menu, _, _| {
-                for kind in PaneKind::SWITCHABLE {
-                    let weak = weak.clone();
-                    let layout_id = layout_id.clone();
-                    let leaf_id = leaf_id.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(kind.label())
-                            .icon(kind.icon())
-                            .checked(kind == current)
-                            .on_click(move |_, _, cx| {
-                                if let Some(view) = weak.upgrade() {
-                                    view.update(cx, |this, cx| {
-                                        this.layout_model.update(cx, |model, cx| {
-                                            model.set_leaf_kind(&layout_id, &leaf_id, kind, cx);
+                let mut push_items = |mut menu: PopupMenu, market: bool| -> PopupMenu {
+                    for kind in PaneKind::SWITCHABLE {
+                        if kind.is_market() != market {
+                            continue;
+                        }
+                        let disabled = kind == PaneKind::Chat
+                            && chat_taken
+                            && current != PaneKind::Chat;
+                        let weak = weak.clone();
+                        let layout_id = layout_id.clone();
+                        let leaf_id = leaf_id.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(kind.label())
+                                .icon(kind.icon())
+                                .checked(kind == current)
+                                .disabled(disabled)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(view) = weak.upgrade() {
+                                        view.update(cx, |this, cx| {
+                                            this.layout_model.update(cx, |model, cx| {
+                                                model.set_leaf_kind(
+                                                    &layout_id,
+                                                    &leaf_id,
+                                                    kind,
+                                                    cx,
+                                                );
+                                            });
                                         });
-                                    });
-                                }
-                            }),
-                    );
-                }
+                                    }
+                                }),
+                        );
+                    }
+                    menu
+                };
+                menu = menu.item(PopupMenuItem::label("通用"));
+                menu = push_items(menu, false);
+                menu = menu.separator();
+                menu = menu.item(PopupMenuItem::label("行情"));
+                menu = push_items(menu, true);
                 menu
             })
             .menu_accessibility_label("切换面板内容")
@@ -364,7 +390,19 @@ impl WorkspaceView {
             }
         }
 
-        header = header.child(self.kind_switcher(&leaf.id, &layout.id, leaf.kind, cx));
+        let chat_taken = self
+            .layout_model
+            .read(cx)
+            .active_leaves()
+            .iter()
+            .any(|item| item.id != leaf.id && item.kind == PaneKind::Chat);
+        header = header.child(self.kind_switcher(
+            &leaf.id,
+            &layout.id,
+            leaf.kind,
+            chat_taken,
+            cx,
+        ));
 
         {
             let weak = cx.weak_entity();
