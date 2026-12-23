@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
+    div, px, AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Subscription, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -29,7 +30,7 @@ use serde_json::{json, Value};
 
 use crate::backend::Backend;
 use crate::format;
-use crate::layout::LayoutModel;
+use crate::layout::{format_combo, LayoutModel, ShortcutModel};
 use crate::prefs::UiPrefs;
 use crate::theme::{self, palette};
 
@@ -109,6 +110,7 @@ pub struct SettingsView {
     backend: Arc<Backend>,
     active_tab: SettingsTab,
     layout: Entity<LayoutModel>,
+    shortcuts: Entity<ShortcutModel>,
     layout_rename: Entity<InputState>,
     layout_renaming: Option<String>,
     layout_transfer: Option<LayoutTransferMode>,
@@ -173,6 +175,9 @@ pub struct SettingsView {
     // About
     about: Option<Value>,
     about_error: Option<String>,
+    update_check: Option<Value>,
+    update_checking: bool,
+    update_error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -184,6 +189,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
         backend: Arc<Backend>,
         layout: Entity<LayoutModel>,
+        shortcuts: Entity<ShortcutModel>,
     ) -> Self {
         let mk = |cx: &mut Context<InputState>, window: &mut Window, ph: &'static str| {
             InputState::new(window, cx).placeholder(ph)
@@ -211,11 +217,13 @@ impl SettingsView {
         let layout_export_text =
             cx.new(|cx| TextareaState::new(window, cx).placeholder("导出的布局 JSON"));
         let layout_sub = cx.observe(&layout, |_, _, cx| cx.notify());
+        let shortcut_sub = cx.observe(&shortcuts, |_, _, cx| cx.notify());
         let config = backend.app_config().unwrap_or(Value::Null);
         let mut view = Self {
             backend,
             active_tab: SettingsTab::Appearance,
             layout,
+            shortcuts,
             layout_rename,
             layout_renaming: None,
             layout_transfer: None,
@@ -273,7 +281,10 @@ impl SettingsView {
             cache_message: None,
             about: None,
             about_error: None,
-            _subs: vec![layout_sub],
+            update_check: None,
+            update_checking: false,
+            update_error: None,
+            _subs: vec![layout_sub, shortcut_sub],
         };
         view.apply_config(config);
         view
@@ -333,7 +344,12 @@ impl SettingsView {
             SettingsTab::Extensions if !self.ext_loaded => self.load_extensions(cx),
             SettingsTab::Mcp if !self.mcp_loaded => self.load_mcp(cx),
             SettingsTab::Cache => self.load_cache(cx),
-            SettingsTab::About => self.load_about(cx),
+            SettingsTab::About => {
+                self.load_about(cx);
+                if self.update_check.is_none() && !self.update_checking {
+                    self.check_update(cx);
+                }
+            }
             SettingsTab::Social => {
                 let config = self.backend.app_config().unwrap_or(Value::Null);
                 self.apply_config(config);
@@ -1069,6 +1085,31 @@ impl SettingsView {
         .detach();
     }
 
+    fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.check_update().await;
+            let _ = this.update(cx, |view, cx| {
+                view.update_checking = false;
+                match res {
+                    Ok(value) => {
+                        view.update_check = Some(value);
+                        view.update_error = None;
+                    }
+                    Err(e) => view.update_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn load_about(&mut self, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
@@ -1330,7 +1371,7 @@ impl SettingsView {
                 );
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        for layout in layouts {
+        for (layout_index, layout) in layouts.iter().cloned().enumerate() {
             let id = layout.id.clone();
             let name = layout.name.clone();
             let builtin = layout.builtin;
@@ -1422,6 +1463,60 @@ impl SettingsView {
                         "自定义布局"
                     })),
             );
+
+            let mac = cx.platform_info().is_mac();
+            let combo = self.shortcuts.read(cx).combo_for(&id, layout_index, mac);
+            let custom_shortcut = self.shortcuts.read(cx).is_custom(&id);
+            let recording = self.shortcuts.read(cx).recording.as_deref() == Some(id.as_str());
+            let shortcut_error = if recording {
+                self.shortcuts.read(cx).recording_error.clone()
+            } else {
+                None
+            };
+            let chip_label = if recording {
+                "按下快捷键…".to_string()
+            } else {
+                combo
+                    .as_deref()
+                    .map(format_combo)
+                    .unwrap_or_else(|| "无".into())
+            };
+            let rec_id = id.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("layout-shortcut-{id}")))
+                    .ghost()
+                    .xsmall()
+                    .when(recording || custom_shortcut, |button| button.outline())
+                    .label(chip_label)
+                    .tooltip(if recording {
+                        "按下新的组合键（Esc 取消，Backspace 清除）"
+                    } else {
+                        "点击修改快捷键"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shortcuts.update(cx, |model, cx| {
+                            model.start_recording(rec_id.clone(), cx);
+                        });
+                    })),
+            );
+            if custom_shortcut && !recording {
+                let reset_id = id.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("layout-shortcut-reset-{id}")))
+                        .ghost()
+                        .xsmall()
+                        .label("恢复")
+                        .tooltip("恢复默认快捷键")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.shortcuts.update(cx, |model, cx| {
+                                model.reset_combo(&reset_id, cx);
+                            });
+                        })),
+                );
+            }
+            if let Some(err) = shortcut_error {
+                row = row.child(div().text_xs().text_color(c.danger).child(err));
+            }
 
             if !is_active {
                 let use_id = id.clone();
@@ -1562,6 +1657,57 @@ impl SettingsView {
                     h_flex()
                         .gap(px(8.))
                         .child(
+                            Button::new("layout-import-file")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Upload)
+                                .label("选择文件")
+                                .on_click(cx.listener(|_this, _, window, cx| {
+                                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                                        files: true,
+                                        directories: false,
+                                        multiple: false,
+                                        prompt: Some("选择布局 JSON".into()),
+                                    });
+                                    cx.spawn_in(window, async move |this, cx| {
+                                        let result = rx.await;
+                                        let _ = this.update_in(cx, |view, window, cx| match result {
+                                            Ok(Ok(Some(paths))) => {
+                                                if let Some(path) = paths.first() {
+                                                    match std::fs::read_to_string(path) {
+                                                        Ok(text) => {
+                                                            view.layout_import_text.update(
+                                                                cx,
+                                                                |state, cx| {
+                                                                    state.set_value(text, window, cx)
+                                                                },
+                                                            );
+                                                            view.layout_transfer_message = None;
+                                                        }
+                                                        Err(e) => {
+                                                            view.layout_transfer_message = Some((
+                                                                false,
+                                                                format!("读取文件失败：{e}"),
+                                                            ))
+                                                        }
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }
+                                            Ok(Err(e)) => {
+                                                view.layout_transfer_message = Some((
+                                                    false,
+                                                    format!("选择文件失败：{e}"),
+                                                ));
+                                                cx.notify();
+                                            }
+                                            _ => {}
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                        )
+                        .child(
                             Button::new("layout-import-confirm")
                                 .primary()
                                 .small()
@@ -1662,6 +1808,81 @@ impl SettingsView {
                 content = content.child(
                     h_flex()
                         .gap(px(8.))
+                        .child(
+                            Button::new("layout-export-save")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Download)
+                                .label("保存为文件")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let dir = openatrading_core::atrading_home();
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let json = this
+                                        .layout
+                                        .read(cx)
+                                        .export_layouts_json(this.layout_export_all);
+                                    let suggested = if this.layout_export_all {
+                                        "openatrading-layouts.json".to_string()
+                                    } else {
+                                        let name = this
+                                            .layout
+                                            .read(cx)
+                                            .active_layout()
+                                            .name
+                                            .clone();
+                                        let safe: String = name
+                                            .chars()
+                                            .map(|ch| {
+                                                if ch.is_ascii_alphanumeric()
+                                                    || ch == '-'
+                                                    || ch == '_'
+                                                {
+                                                    ch
+                                                } else {
+                                                    '_'
+                                                }
+                                            })
+                                            .collect();
+                                        format!("openatrading-layout-{safe}.json")
+                                    };
+                                    let rx =
+                                        cx.prompt_for_new_path(&dir, Some(suggested.as_str()));
+                                    cx.spawn_in(window, async move |this, cx| {
+                                        let result = rx.await;
+                                        let _ = this.update_in(cx, |view, _window, cx| match result {
+                                            Ok(Ok(Some(path))) => {
+                                                match std::fs::write(&path, json) {
+                                                    Ok(()) => {
+                                                        view.layout_transfer_message = Some((
+                                                            true,
+                                                            format!(
+                                                                "已保存到 {}",
+                                                                path.display()
+                                                            ),
+                                                        ));
+                                                    }
+                                                    Err(e) => {
+                                                        view.layout_transfer_message = Some((
+                                                            false,
+                                                            format!("保存失败：{e}"),
+                                                        ));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }
+                                            Ok(Err(e)) => {
+                                                view.layout_transfer_message = Some((
+                                                    false,
+                                                    format!("保存失败：{e}"),
+                                                ));
+                                                cx.notify();
+                                            }
+                                            _ => {}
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                        )
                         .child(
                             Button::new("layout-export-copy")
                                 .primary()
@@ -3367,6 +3588,88 @@ impl SettingsView {
                                         DescriptionItem::new("引擎").value(engine.to_string()),
                                     ]),
                             ),
+                    ),
+            )
+            .child(
+                GroupBox::new()
+                    .outline()
+                    .title(div().text_sm().font_medium().child("应用更新"))
+                    .content_style(StyleRefinement::default().p_3())
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c.muted_fg)
+                                            .child(format!("当前版本 v{version}")),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        Button::new("check-update")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::RefreshCw)
+                                            .label(if self.update_checking {
+                                                "检查中…"
+                                            } else {
+                                                "检查更新"
+                                            })
+                                            .disabled(self.update_checking)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.check_update(cx);
+                                            })),
+                                    ),
+                            )
+                            .when_some(self.update_error.clone(), |this, err| {
+                                this.child(Alert::error("update-error", err).small())
+                            })
+                            .when_some(self.update_check.clone(), |this, info| {
+                                let latest = info
+                                    .get("latest")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let has_update = info
+                                    .get("has_update")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                if has_update {
+                                    this.child(
+                                        Alert::info(
+                                            "update-available",
+                                            format!(
+                                                "新版本 v{latest} 可用；当前版本 v{version}"
+                                            ),
+                                        )
+                                        .small(),
+                                    )
+                                    .child(
+                                        h_flex().gap(px(8.)).child(
+                                            Button::new("open-release")
+                                                .primary()
+                                                .small()
+                                                .icon(IconName::Download)
+                                                .label("打开下载页")
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.open_url(
+                                                        "https://github.com/oouxx/openatrading/releases/latest",
+                                                    );
+                                                })),
+                                        ),
+                                    )
+                                } else {
+                                    this.child(
+                                        Alert::success("update-latest", "已是最新版本").small(),
+                                    )
+                                }
+                            }),
                     ),
             )
             .into_any_element()

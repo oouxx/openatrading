@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui::Context;
+use gpui::{Context, Keystroke};
 use gpui_kit::assets::IconName;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1213,4 +1213,279 @@ impl Default for LayoutModel {
             active_pane: None,
         }
     }
+}
+
+// ── 布局快捷键（机器本地） ────────────────────────────────────────────────
+
+/// 布局自定义快捷键：`布局 id → 组合键`。
+///
+/// `Some(combo)` 是用户改过的快捷键；`None` 表示用户主动清空（这个布局没有
+/// 快捷键）；没有条目则沿用默认的第 n 个布局 `⌘n`（非 macOS 为 `⌃n`）。
+pub struct ShortcutModel {
+    pub combos: HashMap<String, Option<String>>,
+    pub recording: Option<String>,
+    pub recording_error: Option<String>,
+}
+
+impl ShortcutModel {
+    fn path() -> PathBuf {
+        openatrading_core::atrading_home().join("desktop-layout-shortcuts.json")
+    }
+
+    pub fn load() -> Self {
+        let mut combos = HashMap::new();
+        if let Ok(raw) = std::fs::read_to_string(Self::path()) {
+            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+                if let Some(map) = value.as_object() {
+                    for (id, entry) in map {
+                        if entry.is_null() {
+                            combos.insert(id.clone(), None);
+                        } else if let Some(text) = entry.as_str() {
+                            combos.insert(id.clone(), Some(text.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            combos,
+            recording: None,
+            recording_error: None,
+        }
+    }
+
+    pub fn save(&self) {
+        let path = Self::path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&self.combos) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    pub fn default_combo(index: usize, mac: bool) -> Option<String> {
+        if index >= 9 {
+            return None;
+        }
+        let primary = if mac { "Meta" } else { "Ctrl" };
+        Some(format!("{primary}+{}", index + 1))
+    }
+
+    pub fn combo_for(&self, layout_id: &str, index: usize, mac: bool) -> Option<String> {
+        match self.combos.get(layout_id) {
+            Some(entry) => entry.clone(),
+            None => Self::default_combo(index, mac),
+        }
+    }
+
+    pub fn is_custom(&self, layout_id: &str) -> bool {
+        self.combos.contains_key(layout_id)
+    }
+
+    pub fn start_recording(&mut self, layout_id: String, cx: &mut Context<Self>) {
+        self.recording = Some(layout_id);
+        self.recording_error = None;
+        cx.notify();
+    }
+
+    pub fn reset_combo(&mut self, layout_id: &str, cx: &mut Context<Self>) {
+        self.combos.remove(layout_id);
+        self.recording_error = None;
+        self.save();
+        cx.notify();
+    }
+
+    pub fn set_combo(
+        &mut self,
+        layout_id: &str,
+        combo: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.combos.insert(layout_id.to_string(), combo);
+        self.save();
+        cx.notify();
+    }
+
+    pub fn cancel_recording(&mut self, cx: &mut Context<Self>) {
+        self.recording = None;
+        self.recording_error = None;
+        cx.notify();
+    }
+
+    /// 录制期间独占键盘：返回 true 表示这次按键已消费。
+    pub fn handle_recording_key(
+        &mut self,
+        keystroke: &Keystroke,
+        layouts: &[(String, String)],
+        mac: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(layout_id) = self.recording.clone() else {
+            return false;
+        };
+        let key = keystroke.key.to_lowercase();
+        if keystroke.is_modifier_key()
+            || matches!(
+                key.as_str(),
+                "shift" | "control" | "alt" | "platform" | "function" | "capslock"
+            )
+        {
+            return true;
+        }
+        if key == "escape" {
+            self.cancel_recording(cx);
+            return true;
+        }
+        if key == "backspace" || key == "delete" {
+            self.combos.insert(layout_id, None);
+            self.recording = None;
+            self.recording_error = None;
+            self.save();
+            cx.notify();
+            return true;
+        }
+        match validate_recorded_combo(keystroke) {
+            Err(reason) => {
+                self.recording_error = Some(reason);
+                cx.notify();
+                true
+            }
+            Ok(combo) => {
+                for (index, (id, name)) in layouts.iter().enumerate() {
+                    if id != &layout_id
+                        && self.combo_for(id, index, mac).as_deref() == Some(combo.as_str())
+                    {
+                        self.recording_error = Some(format!("已经给了「{name}」"));
+                        cx.notify();
+                        return true;
+                    }
+                }
+                self.combos.insert(layout_id, Some(combo));
+                self.recording = None;
+                self.recording_error = None;
+                self.save();
+                cx.notify();
+                true
+            }
+        }
+    }
+}
+
+/// 把按键转成规范组合键字符串（`Meta+Shift+K`）。没有 ⌘/⌃ 时返回 `None`。
+pub fn canonical_combo(keystroke: &Keystroke) -> Option<String> {
+    if keystroke.is_modifier_key() {
+        return None;
+    }
+    if !keystroke.modifiers.platform && !keystroke.modifiers.control {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if keystroke.modifiers.control {
+        parts.push("Ctrl");
+    }
+    if keystroke.modifiers.platform {
+        parts.push("Meta");
+    }
+    if keystroke.modifiers.alt {
+        parts.push("Alt");
+    }
+    if keystroke.modifiers.shift {
+        parts.push("Shift");
+    }
+    let key = key_token(&keystroke.key);
+    if key.is_empty() {
+        return None;
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
+fn key_token(key: &str) -> String {
+    let lower = key.to_lowercase();
+    match lower.as_str() {
+        "enter" => "Enter".into(),
+        "tab" => "Tab".into(),
+        "space" | " " => "Space".into(),
+        "backspace" => "Backspace".into(),
+        "delete" => "Delete".into(),
+        "escape" => "Escape".into(),
+        "up" | "arrowup" => "Up".into(),
+        "down" | "arrowdown" => "Down".into(),
+        "left" | "arrowleft" => "Left".into(),
+        "right" | "arrowright" => "Right".into(),
+        "comma" | "," => ",".into(),
+        "period" | "." => ".".into(),
+        "minus" | "-" => "-".into(),
+        "equal" | "=" => "=".into(),
+        "slash" | "/" => "/".into(),
+        "semicolon" | ";" => ";".into(),
+        "quote" | "'" => "'".into(),
+        "bracketleft" | "[" => "[".into(),
+        "bracketright" | "]" => "]".into(),
+        "backslash" | "\\" => "\\".into(),
+        "backquote" | "`" => "`".into(),
+        _ => {
+            if key.chars().count() == 1 {
+                key.to_uppercase()
+            } else {
+                key.trim_start_matches("Key").to_uppercase()
+            }
+        }
+    }
+}
+
+fn validate_recorded_combo(keystroke: &Keystroke) -> Result<String, String> {
+    if !keystroke.modifiers.platform && !keystroke.modifiers.control {
+        return Err("快捷键需要带 ⌘ 或 ⌃".into());
+    }
+    let Some(combo) = canonical_combo(keystroke) else {
+        return Err("需要再按一个字母或数字".into());
+    };
+    let reserved = match keystroke.key.to_lowercase().as_str() {
+        "," => Some("⌘, 是打开设置的快捷键"),
+        "e" => Some("⌘E 是编辑当前布局的快捷键"),
+        "s" => Some("⌘S 是保存布局的快捷键"),
+        "enter" => Some("⌘↵ 是放大当前格的快捷键"),
+        _ => None,
+    };
+    if let Some(reason) = reserved {
+        let only_primary = (keystroke.modifiers.platform ^ keystroke.modifiers.control)
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift;
+        if only_primary {
+            return Err(reason.to_string());
+        }
+    }
+    Ok(combo)
+}
+
+/// `Meta+Shift+3` → `⌘⇧3`。
+pub fn format_combo(combo: &str) -> String {
+    let mut out = String::new();
+    let parts: Vec<&str> = combo.split('+').collect();
+    for (index, part) in parts.iter().enumerate() {
+        if index + 1 == parts.len() {
+            let label = match *part {
+                "Enter" => "↵",
+                "Tab" => "⇥",
+                "Space" => "Space",
+                "Up" => "↑",
+                "Down" => "↓",
+                "Left" => "←",
+                "Right" => "→",
+                other => other,
+            };
+            out.push_str(label);
+        } else {
+            out.push_str(match *part {
+                "Ctrl" => "⌃",
+                "Meta" => "⌘",
+                "Alt" => "⌥",
+                "Shift" => "⇧",
+                other => other,
+            });
+        }
+    }
+    out
 }

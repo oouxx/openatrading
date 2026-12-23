@@ -19,6 +19,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros"] }
 futures = { workspace = true }
+reqwest = { workspace = true }
 axum = "0.7"
 base64 = "0.22"
 

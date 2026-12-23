@@ -23,7 +23,7 @@ use gpui_kit::*;
 
 use crate::backend::Backend;
 use crate::chat_store::ChatStore;
-use crate::layout::LayoutModel;
+use crate::layout::{canonical_combo, LayoutModel, ShortcutModel};
 use crate::prefs::UiPrefs;
 use crate::state::ActiveStockState;
 use crate::theme::{self, palette};
@@ -38,15 +38,6 @@ use crate::ui::workspace::WorkspaceView;
 actions!(
     openatrading,
     [
-        SwitchLayout1,
-        SwitchLayout2,
-        SwitchLayout3,
-        SwitchLayout4,
-        SwitchLayout5,
-        SwitchLayout6,
-        SwitchLayout7,
-        SwitchLayout8,
-        SwitchLayout9,
         OpenSettingsShortcut,
         ToggleEditLayout,
         StopEditingLayout,
@@ -58,15 +49,6 @@ pub fn init_keybindings(cx: &mut App) {
     let mac = cx.platform_info().is_mac();
     if mac {
         cx.bind_keys([
-            KeyBinding::new("cmd-1", SwitchLayout1, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-2", SwitchLayout2, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-3", SwitchLayout3, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-4", SwitchLayout4, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-5", SwitchLayout5, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-6", SwitchLayout6, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-7", SwitchLayout7, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-8", SwitchLayout8, Some("AppRoot && !Input")),
-            KeyBinding::new("cmd-9", SwitchLayout9, Some("AppRoot && !Input")),
             KeyBinding::new("cmd-,", OpenSettingsShortcut, Some("AppRoot && !Input")),
             KeyBinding::new("cmd-e", ToggleEditLayout, Some("AppRoot && !Input")),
             KeyBinding::new("cmd-s", StopEditingLayout, Some("AppRoot && !Input")),
@@ -74,15 +56,6 @@ pub fn init_keybindings(cx: &mut App) {
         ]);
     } else {
         cx.bind_keys([
-            KeyBinding::new("ctrl-1", SwitchLayout1, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-2", SwitchLayout2, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-3", SwitchLayout3, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-4", SwitchLayout4, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-5", SwitchLayout5, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-6", SwitchLayout6, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-7", SwitchLayout7, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-8", SwitchLayout8, Some("AppRoot && !Input")),
-            KeyBinding::new("ctrl-9", SwitchLayout9, Some("AppRoot && !Input")),
             KeyBinding::new("ctrl-,", OpenSettingsShortcut, Some("AppRoot && !Input")),
             KeyBinding::new("ctrl-e", ToggleEditLayout, Some("AppRoot && !Input")),
             KeyBinding::new("ctrl-s", StopEditingLayout, Some("AppRoot && !Input")),
@@ -130,6 +103,7 @@ pub struct AppRoot {
     chat_store: Entity<ChatStore>,
     active_stock: Entity<ActiveStockState>,
     layout_model: Entity<LayoutModel>,
+    shortcuts: Entity<ShortcutModel>,
     stock_detail: Entity<StockDetailView>,
     workspace_view: Option<Entity<WorkspaceView>>,
     chat_view: Option<Entity<ChatView>>,
@@ -155,6 +129,22 @@ impl AppRoot {
         let chat_store = cx.new(|cx| ChatStore::new(cx, backend.clone()));
         let active_stock = cx.new(|_| ActiveStockState::default());
         let layout_model = cx.new(|_| LayoutModel::load());
+        let shortcuts = cx.new(|_| ShortcutModel::load());
+        let weak_shortcut = cx.weak_entity();
+        let shortcut_sub = cx.intercept_keystrokes(move |event, window, cx| {
+            let mut handled = false;
+            let _ = weak_shortcut.update(cx, |root, cx| {
+                handled = root.handle_shortcut_keystroke(
+                    &event.keystroke,
+                    &event.context_stack,
+                    window,
+                    cx,
+                );
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        });
         let stock_detail =
             cx.new(|cx| StockDetailView::new(window, cx, backend.clone(), active_stock.clone()));
         let thread_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索会话…"));
@@ -175,6 +165,7 @@ impl AppRoot {
             chat_store,
             active_stock,
             layout_model,
+            shortcuts,
             stock_detail,
             workspace_view: None,
             chat_view: None,
@@ -187,7 +178,7 @@ impl AppRoot {
             thread_search,
             search_text: String::new(),
             prefs,
-            _subs: vec![search_sub, store_sub],
+            _subs: vec![search_sub, store_sub, shortcut_sub],
         };
         app.ensure_mode_view(mode, window, cx);
         app
@@ -243,7 +234,9 @@ impl AppRoot {
                 if self.settings_view.is_none() {
                     let backend = self.backend.clone();
                     let layout = self.layout_model.clone();
-                    let view = cx.new(|cx| SettingsView::new(window, cx, backend, layout));
+                    let shortcuts = self.shortcuts.clone();
+                    let view =
+                        cx.new(|cx| SettingsView::new(window, cx, backend, layout, shortcuts));
                     let sub =
                         cx.subscribe_in(&view, window, |this, _, _: &OpenWorkspace, window, cx| {
                             this.set_mode(AppMode::Workspace, window, cx);
@@ -551,17 +544,53 @@ impl AppRoot {
 }
 
 impl AppRoot {
-    fn switch_layout_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self
-            .layout_model
-            .read(cx)
-            .layouts
-            .get(index)
-            .map(|layout| layout.id.clone());
-        let Some(id) = target else { return };
+    fn handle_shortcut_keystroke(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        context_stack: &[gpui::KeyContext],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mac = cx.platform_info().is_mac();
+        if self.shortcuts.read(cx).recording.is_some() {
+            let layouts: Vec<(String, String)> = self
+                .layout_model
+                .read(cx)
+                .layouts
+                .iter()
+                .map(|layout| (layout.id.clone(), layout.name.clone()))
+                .collect();
+            self.shortcuts.update(cx, |model, cx| {
+                model.handle_recording_key(keystroke, &layouts, mac, cx);
+            });
+            return true;
+        }
+        if context_stack
+            .iter()
+            .any(|context| context.primary().is_some_and(|entry| entry.key.as_ref() == "Input"))
+        {
+            return false;
+        }
+        let Some(combo) = canonical_combo(keystroke) else {
+            return false;
+        };
+        let target = {
+            let layouts = &self.layout_model.read(cx).layouts;
+            let shortcuts = self.shortcuts.read(cx);
+            layouts.iter().enumerate().find_map(|(index, layout)| {
+                (shortcuts.combo_for(&layout.id, index, mac).as_deref() == Some(combo.as_str()))
+                    .then(|| layout.id.clone())
+            })
+        };
+        let Some(id) = target else {
+            return false;
+        };
         self.layout_model
             .update(cx, |model, cx| model.set_active(id, cx));
-        self.set_mode(AppMode::Workspace, window, cx);
+        if self.mode != AppMode::Workspace {
+            self.set_mode(AppMode::Workspace, window, cx);
+        }
+        true
     }
 
     fn on_open_settings(
@@ -740,33 +769,6 @@ impl Render for AppRoot {
             .bg(c.bg)
             .text_color(c.fg)
             .key_context("AppRoot")
-            .on_action(cx.listener(|this, _: &SwitchLayout1, window, cx| {
-                this.switch_layout_index(0, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout2, window, cx| {
-                this.switch_layout_index(1, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout3, window, cx| {
-                this.switch_layout_index(2, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout4, window, cx| {
-                this.switch_layout_index(3, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout5, window, cx| {
-                this.switch_layout_index(4, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout6, window, cx| {
-                this.switch_layout_index(5, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout7, window, cx| {
-                this.switch_layout_index(6, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout8, window, cx| {
-                this.switch_layout_index(7, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLayout9, window, cx| {
-                this.switch_layout_index(8, window, cx)
-            }))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_toggle_edit_layout))
             .on_action(cx.listener(Self::on_stop_editing))
