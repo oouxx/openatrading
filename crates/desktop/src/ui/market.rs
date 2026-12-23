@@ -11,10 +11,15 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+    button::{
+        Button, ButtonVariants as _, DropdownButton, Toggle, ToggleGroup, ToggleVariants as _,
+    },
     chart::LineChart,
+    checkbox::Checkbox,
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
+    input::{Input, InputEvent, InputState},
+    menu::{PopupMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
     tab::{Tab, TabBar},
@@ -119,6 +124,15 @@ pub struct MarketView {
     replay_slider: Entity<SliderState>,
     replay_refreshing: bool,
     replay_refresh_error: Option<String>,
+    promotion_hide_st: bool,
+    promotion_status: &'static str,
+    promotion_board: u8,
+    promotion_selected_board: Option<u8>,
+    dragon_date: Option<String>,
+    dragon_date_input: Entity<InputState>,
+    dragon_search_input: Entity<InputState>,
+    dragon_search_text: String,
+    dragon_dept: Option<String>,
     plate_detail_code: Option<String>,
     plate_detail_name: String,
     plate_detail: Option<Value>,
@@ -137,7 +151,7 @@ pub struct MarketView {
 
 impl MarketView {
     pub fn new(
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
         backend: Arc<Backend>,
         active_stock: Entity<ActiveStockState>,
@@ -163,6 +177,19 @@ impl MarketView {
                 cx.notify();
             }
         });
+        let dragon_date_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let dragon_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("名称或代码…"));
+        let dragon_search_sub = cx.subscribe_in(
+            &dragon_search_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.dragon_search_text = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let mut view = Self {
             backend,
             active_stock,
@@ -194,6 +221,15 @@ impl MarketView {
             replay_slider,
             replay_refreshing: false,
             replay_refresh_error: None,
+            promotion_hide_st: true,
+            promotion_status: "all",
+            promotion_board: 0,
+            promotion_selected_board: None,
+            dragon_date: None,
+            dragon_date_input,
+            dragon_search_input,
+            dragon_search_text: String::new(),
+            dragon_dept: None,
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -207,7 +243,7 @@ impl MarketView {
             dragon_seats_error: None,
             dragon_seat_date: None,
             dragon_seat_gen: 0,
-            _subs: vec![sub, slider_sub],
+            _subs: vec![sub, slider_sub, dragon_search_sub],
         };
         view.load_overview(cx);
         view.load_tab(TabKey::Strong, cx);
@@ -215,7 +251,7 @@ impl MarketView {
     }
 
     pub fn new_pane(
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
         backend: Arc<Backend>,
         active_stock: Entity<ActiveStockState>,
@@ -241,6 +277,19 @@ impl MarketView {
                 cx.notify();
             }
         });
+        let dragon_date_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let dragon_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("名称或代码…"));
+        let dragon_search_sub = cx.subscribe_in(
+            &dragon_search_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.dragon_search_text = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let tab = TabKey::from_index(tab_index);
         let mut view = Self {
             backend,
@@ -273,6 +322,15 @@ impl MarketView {
             replay_slider,
             replay_refreshing: false,
             replay_refresh_error: None,
+            promotion_hide_st: true,
+            promotion_status: "all",
+            promotion_board: 0,
+            promotion_selected_board: None,
+            dragon_date: None,
+            dragon_date_input,
+            dragon_search_input,
+            dragon_search_text: String::new(),
+            dragon_dept: None,
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -286,7 +344,7 @@ impl MarketView {
             dragon_seats_error: None,
             dragon_seat_date: None,
             dragon_seat_gen: 0,
-            _subs: vec![sub, slider_sub],
+            _subs: vec![sub, slider_sub, dragon_search_sub],
         };
         if tab == TabKey::Sentiment {
             view.load_overview(cx);
@@ -345,6 +403,7 @@ impl MarketView {
         let exclude_st = self.stock_rank_exclude_st;
         let flow_order = self.stock_flow_order.to_string();
         let replay_date = self.replay_date.clone();
+        let dragon_date = self.dragon_date.clone();
         cx.spawn(async move |this, cx| {
             let (names, results): (Vec<&'static str>, Vec<Result<Value, String>>) = match tab {
                 TabKey::Strong => (vec!["data"], vec![backend.limit_up().await]),
@@ -373,7 +432,10 @@ impl MarketView {
                     vec!["data"],
                     vec![backend.stock_fund_flow(flow_order, 20).await],
                 ),
-                TabKey::DragonTiger => (vec!["data"], vec![backend.dragon_tiger_detail().await]),
+                TabKey::DragonTiger => (
+                    vec!["data"],
+                    vec![backend.dragon_tiger_detail_for(dragon_date).await],
+                ),
                 TabKey::Timeline => (vec!["data"], vec![backend.dapan_abnormal().await]),
                 TabKey::Sentiment => (vec!["data"], vec![backend.sentiment_history().await]),
                 TabKey::News => (vec!["data"], vec![backend.telegraph().await]),
@@ -713,7 +775,7 @@ impl MarketView {
         )
     }
 
-    fn render_promotion(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_promotion(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let Some(value) = self.data.get(&TabKey::Promotion).cloned() else {
             return empty_hint("暂无数据");
@@ -728,105 +790,624 @@ impl MarketView {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let yesterday_symbols: HashSet<String> = yesterday
-            .iter()
-            .filter_map(|i| {
-                i.get("symbol")
-                    .and_then(Value::as_str)
-                    .map(normalize_symbol)
-            })
-            .collect();
-        let promoted: Vec<&Value> = today
-            .iter()
-            .filter(|item| {
-                let sym = normalize_symbol(s(item, "symbol"));
-                yesterday_symbols.contains(&sym)
-            })
-            .collect();
-        let y_count = yesterday.len();
-        let rate = if y_count == 0 {
-            0.
-        } else {
-            promoted.len() as f64 / y_count as f64 * 100.
-        };
         if today.is_empty() {
-            return empty_hint("暂无今日涨停数据");
+            return empty_hint("今日暂无涨停数据");
         }
-        let weak = cx.weak_entity();
-        let mut rows: Vec<TableRow> = Vec::new();
-        for (idx, item) in today.iter().enumerate() {
-            let symbol = s(item, "symbol").to_string();
-            let name = s(item, "stock_chi_name").to_string();
-            let pct = num(item, "change_percent");
-            let days = num(item, "limit_up_days");
-            let is_promoted = promoted
+        let has_yesterday = !yesterday.is_empty();
+        let all_items = build_promotion_items(&today, &yesterday);
+        if all_items.is_empty() {
+            return empty_hint("今日暂无涨停数据");
+        }
+        let st_count = all_items
+            .iter()
+            .filter(|item| promotion_is_st(&item.name))
+            .count();
+        let non_st: Vec<PromotionItem> = if self.promotion_hide_st {
+            all_items
                 .iter()
-                .any(|p| normalize_symbol(s(p, "symbol")) == normalize_symbol(&symbol));
-            let mut day_color = c.up;
-            if is_promoted {
-                day_color = c.primary;
+                .filter(|item| !promotion_is_st(&item.name))
+                .cloned()
+                .collect()
+        } else {
+            all_items.clone()
+        };
+        let status_filtered: Vec<PromotionItem> = non_st
+            .iter()
+            .filter(|item| self.promotion_status == "all" || item.status == self.promotion_status)
+            .cloned()
+            .collect();
+        let board_matches = |item: &PromotionItem| -> bool {
+            match self.promotion_board {
+                0 => true,
+                4 => item.yesterday_days >= 4,
+                board => item.yesterday_days == board,
             }
-            rows.push(stock_row(
-                &weak,
-                "promo",
-                idx,
-                &symbol,
-                &name,
-                &symbol,
-                if is_promoted {
-                    Some("昨日涨停晋级".into())
+        };
+        let ladder_items: Vec<PromotionItem> = status_filtered
+            .iter()
+            .filter(|item| item.status != "first" && board_matches(item))
+            .cloned()
+            .collect();
+        let ladder = build_promotion_ladder(&ladder_items);
+        let mut first_board: Vec<PromotionItem> = status_filtered
+            .iter()
+            .filter(|item| item.status == "first")
+            .cloned()
+            .collect();
+        first_board.sort_by(|a, b| b.capital.unwrap_or(0.).total_cmp(&a.capital.unwrap_or(0.)));
+        let visible_count: usize =
+            ladder.iter().map(|row| row.details.len()).sum::<usize>() + first_board.len();
+        let filtered_promoted = ladder_items
+            .iter()
+            .filter(|item| item.status == "promoted")
+            .count();
+        let filtered_rate = if ladder_items.is_empty() {
+            None
+        } else {
+            Some(filtered_promoted as f64 / ladder_items.len() as f64)
+        };
+
+        // Global stats (non-ST, unfiltered).
+        let promoted_count = non_st
+            .iter()
+            .filter(|item| item.status == "promoted")
+            .count();
+        let broken_count = non_st.iter().filter(|item| item.status == "broken").count();
+        let first_count = non_st.iter().filter(|item| item.status == "first").count();
+        let today_total = promoted_count + first_count;
+        let yesterday_total = promoted_count + broken_count;
+        let overall_rate =
+            (yesterday_total > 0).then(|| promoted_count as f64 / yesterday_total as f64);
+        let ladder_all = build_promotion_ladder(&non_st);
+        let find_row = |days: u8| ladder_all.iter().find(|row| row.yesterday_days == days);
+        let l1 = find_row(1);
+        let l2 = find_row(2);
+        let l3_promoted: usize = ladder_all
+            .iter()
+            .filter(|row| row.yesterday_days >= 3)
+            .map(|row| row.promoted_count)
+            .sum();
+        let l3_total: usize = ladder_all
+            .iter()
+            .filter(|row| row.yesterday_days >= 3)
+            .map(|row| row.yesterday_count)
+            .sum();
+        let l3_rate = (l3_total > 0).then(|| l3_promoted as f64 / l3_total as f64);
+        let rate_color = |rate: Option<f64>| -> Hsla {
+            match rate {
+                Some(value) if value >= 0.5 => c.up,
+                Some(_) => c.warning,
+                None => c.muted_fg,
+            }
+        };
+
+        let mut content: Vec<AnyElement> = Vec::new();
+        if !has_yesterday {
+            content.push(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(c.warning)
+                    .bg(c.muted)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.warning)
+                            .child("未获取到昨日涨停列表，断板数据可能缺失"),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        // Stat cards.
+        let stat_cards = h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(promotion_stat_card(
+                "今日涨停",
+                format!("{today_total}"),
+                format!("晋级 {promoted_count} + 新进 {first_count}"),
+                c.primary,
+                c,
+            ))
+            .child(promotion_stat_card(
+                "1→2 晋级率",
+                promotion_format_rate(l1.map(|row| row.rate())),
+                format!(
+                    "{}/{}",
+                    l1.map(|row| row.promoted_count).unwrap_or(0),
+                    l1.map(|row| row.yesterday_count).unwrap_or(0)
+                ),
+                rate_color(l1.map(|row| row.rate())),
+                c,
+            ))
+            .child(promotion_stat_card(
+                "2→3 晋级率",
+                promotion_format_rate(l2.map(|row| row.rate())),
+                format!(
+                    "{}/{}",
+                    l2.map(|row| row.promoted_count).unwrap_or(0),
+                    l2.map(|row| row.yesterday_count).unwrap_or(0)
+                ),
+                rate_color(l2.map(|row| row.rate())),
+                c,
+            ))
+            .child(promotion_stat_card(
+                "3→4+ 晋级率",
+                promotion_format_rate(l3_rate),
+                format!("{l3_promoted}/{l3_total}"),
+                rate_color(l3_rate),
+                c,
+            ))
+            .child(promotion_stat_card(
+                "整体晋级率",
+                promotion_format_rate(overall_rate),
+                format!("{promoted_count}/{yesterday_total}"),
+                rate_color(overall_rate),
+                c,
+            ))
+            .child(promotion_stat_card(
+                "断板 / 新进",
+                format!("{broken_count} / {first_count}"),
+                if yesterday_total > 0 {
+                    format!(
+                        "断板率 {:.1}%",
+                        broken_count as f64 / yesterday_total as f64 * 100.
+                    )
                 } else {
-                    None
+                    "断板率 —".into()
                 },
-                vec![
-                    (format::fmt_price(num(item, "price")), c.pct(pct), 78.),
-                    (
-                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                        c.pct(pct),
-                        78.,
-                    ),
-                    (
-                        days.map(|d| format!("{d:.0}板"))
-                            .unwrap_or_else(|| "—".into()),
-                        day_color,
-                        60.,
-                    ),
-                    (
-                        num(item, "turnover_ratio")
-                            .map(|v| format!("{v:.1}%"))
-                            .unwrap_or_else(|| "—".into()),
-                        c.fg,
-                        72.,
-                    ),
-                ],
+                c.primary,
                 c,
             ));
-        }
-        v_flex()
-            .size_full()
+        content.push(stat_cards.into_any_element());
+
+        // Filters.
+        let hide_label = if self.promotion_hide_st && st_count > 0 {
+            format!("隐藏ST · {st_count}只")
+        } else {
+            "隐藏ST".to_string()
+        };
+        let status_filter = self.promotion_status;
+        let board_filter = self.promotion_board;
+        let filters = v_flex()
+            .w_full()
+            .gap(px(8.))
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(20.))
-                    .px(px(20.))
-                    .py(px(12.))
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(common_stat("昨日涨停", format!("{y_count}"), c.fg))
-                    .child(common_stat("今日晋级", format!("{}", promoted.len()), c.up))
-                    .child(common_stat("晋级率", format!("{rate:.1}%"), c.primary)),
+                    .gap(px(12.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Checkbox::new("promo-hide-st")
+                            .label(SharedString::from(hide_label))
+                            .checked(self.promotion_hide_st)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.promotion_hide_st = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        ToggleGroup::new("promo-status")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("晋级状态筛选")
+                            .children(
+                                [
+                                    ("all", "全部"),
+                                    ("promoted", "晋级"),
+                                    ("broken", "断板"),
+                                    ("first", "新进"),
+                                ]
+                                .into_iter()
+                                .map(|(value, label)| {
+                                    Toggle::new(format!("promo-status-{value}"))
+                                        .label(label)
+                                        .checked(status_filter == value)
+                                }),
+                            )
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    this.promotion_status =
+                                        ["all", "promoted", "broken", "first"][idx];
+                                    if this.promotion_status == "first" {
+                                        this.promotion_board = 0;
+                                    }
+                                    this.promotion_selected_board = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child(format!("显示 {visible_count} 只")),
+                    ),
             )
-            .child(scroll_table(table_view(
-                "promo-table",
-                &[
-                    ("名称 / 代码", 0.0),
-                    ("现价", 78.),
-                    ("涨幅", 78.),
-                    ("连板", 60.),
-                    ("换手", 72.),
-                ],
-                rows,
-            )))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(div().text_xs().text_color(c.muted_fg).child("昨日板级"))
+                    .child(
+                        ToggleGroup::new("promo-board")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("昨日连板筛选")
+                            .children(
+                                [
+                                    (0_u8, "全部"),
+                                    (1, "1板"),
+                                    (2, "2板"),
+                                    (3, "3板"),
+                                    (4, "4板+"),
+                                ]
+                                .into_iter()
+                                .map(|(value, label)| {
+                                    Toggle::new(format!("promo-board-{value}"))
+                                        .label(label)
+                                        .checked(board_filter == value)
+                                }),
+                            )
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    this.promotion_board = [0, 1, 2, 3, 4][idx];
+                                    if this.promotion_board != 0 && this.promotion_status == "first"
+                                    {
+                                        this.promotion_status = "all";
+                                    }
+                                    this.promotion_selected_board = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(board_filter != 0, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child("仅作用于连板梯队"),
+                        )
+                    })
+                    .when(status_filter != "all" || board_filter != 0, |this| {
+                        this.child(
+                            Button::new("promo-clear-filters")
+                                .ghost()
+                                .xsmall()
+                                .label("清除筛选")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.promotion_status = "all";
+                                    this.promotion_board = 0;
+                                    this.promotion_selected_board = None;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
+        content.push(filters.into_any_element());
+
+        if visible_count == 0 {
+            content.push(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .py(px(24.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(c.border)
+                    .bg(c.surface)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("当前筛选下无数据"),
+                    )
+                    .into_any_element(),
+            );
+        } else {
+            let weak = cx.weak_entity();
+            if !ladder.is_empty() {
+                let mut ladder_rows: Vec<AnyElement> = Vec::new();
+                for row in &ladder {
+                    let days = row.yesterday_days;
+                    let expanded = self.promotion_selected_board == Some(days);
+                    let rate = row.rate();
+                    let rate_color = rate_color(Some(rate));
+                    let bar_color = if rate >= 0.5 { c.up } else { c.warning };
+                    let mut card = v_flex()
+                        .w_full()
+                        .border_b_1()
+                        .border_color(c.hairline)
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("promo-ladder-{days}")))
+                                .w_full()
+                                .gap(px(8.))
+                                .items_center()
+                                .flex_wrap()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(c.hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.promotion_selected_board =
+                                        if this.promotion_selected_board == Some(days) {
+                                            None
+                                        } else {
+                                            Some(days)
+                                        };
+                                    cx.notify();
+                                }))
+                                .child(common::chip(format!("昨{days}板"), c.secondary_fg, c.muted))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.muted_fg)
+                                        .child(format!("{}只", row.yesterday_count)),
+                                )
+                                .child(div().text_xs().text_color(c.muted_fg).child("→"))
+                                .child(common::chip(
+                                    format!("今{}板", days + 1),
+                                    c.primary,
+                                    c.muted,
+                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.primary)
+                                        .child(format!("{}只", row.promoted_count)),
+                                )
+                                .child(div().text_xs().text_color(c.muted_fg).child("晋级率"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(rate_color)
+                                        .child(promotion_format_rate(Some(rate))),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.muted_fg)
+                                        .child(format!("断板 {}只", row.broken_count)),
+                                ),
+                        )
+                        .child(
+                            div().w_full().px(px(12.)).pb(px(8.)).child(
+                                div().w_full().h(px(4.)).rounded(px(2.)).bg(c.muted).child(
+                                    div()
+                                        .h(px(4.))
+                                        .rounded(px(2.))
+                                        .w(gpui::relative(rate as f32))
+                                        .bg(bar_color),
+                                ),
+                            ),
+                        );
+                    if expanded {
+                        let mut detail_rows: Vec<TableRow> = Vec::new();
+                        for (idx, item) in row.details.iter().enumerate() {
+                            let pct_color = if item.status == "promoted" {
+                                c.up
+                            } else {
+                                c.muted_fg
+                            };
+                            let board_text = if item.status == "promoted" {
+                                format!("{}板 → {}板", item.yesterday_days, item.today_days)
+                            } else {
+                                format!("{}板 → 断板", item.yesterday_days)
+                            };
+                            let status_text = if item.status == "promoted" {
+                                "晋级"
+                            } else {
+                                "断板"
+                            };
+                            detail_rows.push(stock_row(
+                                &weak,
+                                "promo-ladder",
+                                idx,
+                                &item.symbol,
+                                &item.name,
+                                &item.symbol,
+                                None,
+                                vec![
+                                    (board_text, pct_color, 104.),
+                                    (
+                                        item.turnover
+                                            .map(|v| format!("{v:.2}%"))
+                                            .unwrap_or_else(|| "—".into()),
+                                        c.fg,
+                                        70.,
+                                    ),
+                                    (format::fmt_compact(item.capital), c.fg, 86.),
+                                    (status_text.into(), pct_color, 54.),
+                                ],
+                                c,
+                            ));
+                        }
+                        card =
+                            card.child(div().w_full().px(px(12.)).pb(px(10.)).child(table_view(
+                                "promo-ladder-table",
+                                &[
+                                    ("名称 / 代码", 0.),
+                                    ("昨板→今板", 104.),
+                                    ("换手率", 70.),
+                                    ("流通市值", 86.),
+                                    ("状态", 54.),
+                                ],
+                                detail_rows,
+                            )));
+                    }
+                    ladder_rows.push(card.into_any_element());
+                }
+                content.push(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(8.))
+                                .items_baseline()
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(c.fg)
+                                        .child("连板晋级梯队"),
+                                )
+                                .child(div().text_xs().text_color(c.muted_fg).child(format!(
+                                    "昨 {} 只 → 今 {filtered_promoted} 只 · 综合晋级率 {}",
+                                    ladder_items.len(),
+                                    promotion_format_rate(filtered_rate)
+                                ))),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(c.border)
+                                .bg(c.surface)
+                                .children(ladder_rows),
+                        )
+                        .into_any_element(),
+                );
+            } else if board_filter != 0 && !first_board.is_empty() {
+                content.push(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .py(px(14.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(c.surface)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child("该板级暂无连板数据"),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if !first_board.is_empty() {
+                let mut rows: Vec<TableRow> = Vec::new();
+                for (idx, item) in first_board.iter().enumerate() {
+                    let pct_color = c.pct(item.pct);
+                    rows.push(stock_row(
+                        &weak,
+                        "promo-first",
+                        idx,
+                        &item.symbol,
+                        &item.name,
+                        &item.symbol,
+                        None,
+                        vec![
+                            (format::fmt_price(item.price), c.fg, 72.),
+                            (
+                                item.pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+                                pct_color,
+                                76.,
+                            ),
+                            (
+                                item.turnover
+                                    .map(|v| format!("{v:.2}%"))
+                                    .unwrap_or_else(|| "—".into()),
+                                c.fg,
+                                70.,
+                            ),
+                            (format::fmt_compact(item.capital), c.fg, 86.),
+                            (
+                                if item.reason.is_empty() {
+                                    "—".into()
+                                } else {
+                                    item.reason.clone()
+                                },
+                                c.muted_fg,
+                                0.,
+                            ),
+                        ],
+                        c,
+                    ));
+                }
+                content.push(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(8.))
+                                .items_baseline()
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(c.fg)
+                                        .child("首板新进"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.muted_fg)
+                                        .child(format!("共 {} 只", first_board.len())),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.muted_fg)
+                                        .child("按流通市值排序"),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(c.border)
+                                .bg(c.surface)
+                                .child(table_view(
+                                    "promo-first-table",
+                                    &[
+                                        ("名称 / 代码", 0.),
+                                        ("现价", 72.),
+                                        ("涨跌幅", 76.),
+                                        ("换手率", 70.),
+                                        ("流通市值", 86.),
+                                        ("板块", 0.),
+                                    ],
+                                    rows,
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        div()
+            .id("promotion-scroll")
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(v_flex().w_full().p(px(16.)).gap(px(12.)).children(content))
             .into_any_element()
     }
 
@@ -1664,54 +2245,370 @@ impl MarketView {
             return self.render_dragon_detail(cx);
         }
         let c = palette(cx);
-        let Some(value) = self.data.get(&TabKey::DragonTiger).cloned() else {
-            return empty_hint("暂无龙虎榜数据");
-        };
-        let date = s(&value, "date").to_string();
-        let items: Vec<Value> = value
-            .get("data")
+        let value = self.data.get(&TabKey::DragonTiger).cloned();
+        let date = value
+            .as_ref()
+            .map(|v| s(v, "date").to_string())
+            .unwrap_or_default();
+        let all_items: Vec<Value> = value
+            .as_ref()
+            .and_then(|v| v.get("data"))
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if items.is_empty() {
-            return empty_hint("暂无龙虎榜数据");
-        }
-        let weak = cx.weak_entity();
-        let mut rows: Vec<TableRow> = Vec::new();
-        for (idx, item) in items.iter().enumerate() {
-            rows.push(dragon_row(&weak, idx, item, c));
-        }
-        v_flex()
-            .size_full()
+        let depts: Vec<String> = value
+            .as_ref()
+            .and_then(|v| v.get("depts"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let search = self.dragon_search_text.trim().to_lowercase();
+        let dept = self.dragon_dept.clone();
+        let filtered: Vec<Value> = all_items
+            .iter()
+            .filter(|item| {
+                if let Some(dept) = &dept {
+                    let matched = item
+                        .get("dept_names")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().any(|v| v.as_str() == Some(dept.as_str())))
+                        .unwrap_or(false);
+                    if !matched {
+                        return false;
+                    }
+                }
+                if !search.is_empty() {
+                    let name = s(item, "name").to_lowercase();
+                    let code = s(item, "code").to_lowercase();
+                    if !name.contains(&search) && !code.contains(&search) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect();
+
+        let total = filtered.len();
+        let total_net: f64 = filtered
+            .iter()
+            .filter_map(|item| num(item, "billboard_net_amt"))
+            .sum();
+        let total_net_yi = if total_net.abs() < 1e-9 {
+            0.0
+        } else {
+            total_net / 1e8
+        };
+        let net_buy_count = filtered
+            .iter()
+            .filter(|item| num(item, "billboard_net_amt").unwrap_or(0.) > 0.)
+            .count();
+        let net_sell_count = filtered
+            .iter()
+            .filter(|item| num(item, "billboard_net_amt").unwrap_or(0.) < 0.)
+            .count();
+        let has_filter = !search.is_empty() || dept.is_some();
+
+        let header = h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .items_center()
+            .flex_wrap()
+            .px(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(c.border)
+            .child(div().text_sm().font_medium().child("龙虎榜"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child("机构与游资席位"),
+            )
+            .child(div().flex_1())
             .when(!date.is_empty(), |this| {
                 this.child(
-                    h_flex()
-                        .w_full()
-                        .px(px(20.))
-                        .py(px(10.))
-                        .gap(px(8.))
-                        .items_center()
-                        .child(div().text_sm().font_medium().child("龙虎榜"))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child(format!("交易日 {date}")),
-                        ),
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(format!("交易日 {date}")),
                 )
             })
-            .child(scroll_table(table_view(
-                "lhb-table",
-                &[
-                    ("名称 / 代码", 0.0),
-                    ("收盘", 70.),
-                    ("涨跌幅", 78.),
-                    ("龙虎榜净额", 100.),
-                    ("成交额", 90.),
-                    ("换手", 64.),
-                ],
-                rows,
-            )))
+            .child(
+                div()
+                    .w(px(124.))
+                    .child(Input::new(&self.dragon_date_input).small().cleanable(true)),
+            )
+            .child(
+                Button::new("dragon-query")
+                    .outline()
+                    .xsmall()
+                    .label("查询")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let raw = this.dragon_date_input.read(cx).value().trim().to_string();
+                        this.dragon_date = if raw.is_empty() { None } else { Some(raw) };
+                        this.dragon_dept = None;
+                        this.dragon_detail = None;
+                        this.data.remove(&TabKey::DragonTiger);
+                        this.load_tab(TabKey::DragonTiger, cx);
+                        cx.notify();
+                    })),
+            )
+            .when(self.dragon_date.is_some(), |this| {
+                this.child(
+                    Button::new("dragon-latest")
+                        .ghost()
+                        .xsmall()
+                        .label("最新")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dragon_date = None;
+                            this.dragon_dept = None;
+                            this.dragon_detail = None;
+                            this.dragon_date_input.update(cx, |state, cx| {
+                                state.set_value("", window, cx);
+                            });
+                            this.data.remove(&TabKey::DragonTiger);
+                            this.load_tab(TabKey::DragonTiger, cx);
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let stats = h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .flex_wrap()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(10.))
+            .child(promotion_stat_card(
+                "上榜家数",
+                format!("{total}"),
+                if has_filter {
+                    format!("筛选自 {} 只", all_items.len())
+                } else {
+                    "今日".into()
+                },
+                c.primary,
+                c,
+            ))
+            .child(promotion_stat_card(
+                "总净买入",
+                format!(
+                    "{}{:.2} 亿",
+                    if total_net_yi > 0. { "+" } else { "" },
+                    total_net_yi
+                ),
+                "上榜个股合计".into(),
+                c.pct(Some(total_net)),
+                c,
+            ))
+            .child(promotion_stat_card(
+                "净买入家数",
+                format!("{net_buy_count}"),
+                format!(
+                    "占比 {}%",
+                    if total > 0 {
+                        (net_buy_count as f64 / total as f64 * 100.).round() as i32
+                    } else {
+                        0
+                    }
+                ),
+                c.primary,
+                c,
+            ))
+            .child(promotion_stat_card(
+                "净卖出家数",
+                format!("{net_sell_count}"),
+                format!(
+                    "占比 {}%",
+                    if total > 0 {
+                        (net_sell_count as f64 / total as f64 * 100.).round() as i32
+                    } else {
+                        0
+                    }
+                ),
+                c.primary,
+                c,
+            ));
+
+        let dept_label = self
+            .dragon_dept
+            .clone()
+            .unwrap_or_else(|| "全部营业部".into());
+        let weak = cx.weak_entity();
+        let dept_for_menu = self.dragon_dept.clone();
+        let depts_for_menu = depts.clone();
+        let dept_button = DropdownButton::new("dragon-dept")
+            .small()
+            .button(
+                Button::new("dragon-dept-label")
+                    .outline()
+                    .small()
+                    .label(dept_label),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                let weak = weak.clone();
+                let dept_current = dept_for_menu.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("全部营业部")
+                        .checked(dept_current.is_none())
+                        .on_click({
+                            let weak = weak.clone();
+                            move |_, _, cx| {
+                                if let Some(view) = weak.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.dragon_dept = None;
+                                        cx.notify();
+                                    });
+                                }
+                            }
+                        }),
+                );
+                menu = menu.separator();
+                for name in depts_for_menu.iter() {
+                    let weak = weak.clone();
+                    let dept_name = name.clone();
+                    let checked = dept_current.as_deref() == Some(name.as_str());
+                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                        move |_, _, cx| {
+                            if let Some(view) = weak.upgrade() {
+                                let dept_name = dept_name.clone();
+                                view.update(cx, |this, cx| {
+                                    this.dragon_dept = Some(dept_name);
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ));
+                }
+                menu
+            })
+            .menu_accessibility_label("按营业部筛选");
+
+        let filter_bar = h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .items_center()
+            .flex_wrap()
+            .px(px(16.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(c.hairline)
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("上榜个股"),
+            )
+            .child(div().text_xs().text_color(c.muted_fg).child(if has_filter {
+                format!("{total} / {} 只", all_items.len())
+            } else {
+                format!("{total} 只")
+            }))
+            .child(div().flex_1())
+            .child(
+                div().w(px(140.)).child(
+                    Input::new(&self.dragon_search_input)
+                        .small()
+                        .cleanable(true),
+                ),
+            )
+            .child(dept_button)
+            .when(self.dragon_dept.is_some(), |this| {
+                this.child(
+                    Button::new("dragon-dept-clear")
+                        .ghost()
+                        .xsmall()
+                        .label("清除营业部")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dragon_dept = None;
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let weak_rows = cx.weak_entity();
+        let mut rows: Vec<TableRow> = Vec::new();
+        for (idx, item) in filtered.iter().enumerate() {
+            rows.push(dragon_row(&weak_rows, idx, item, c));
+        }
+
+        let body: AnyElement = if all_items.is_empty() {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(c.secondary_fg)
+                        .child("当前日期暂无龙虎榜数据"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("可输入交易日 YYYY-MM-DD 查询历史数据"),
+                )
+                .into_any_element()
+        } else if filtered.is_empty() {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(c.secondary_fg)
+                        .child("没有符合条件的个股"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("调整筛选条件再试"),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("dragon-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scrollbar()
+                .child(table_view(
+                    "lhb-table",
+                    &[
+                        ("个股", 0.),
+                        ("净买入", 110.),
+                        ("涨跌幅", 84.),
+                        ("上榜原因", 220.),
+                    ],
+                    rows,
+                ))
+                .into_any_element()
+        };
+
+        v_flex()
+            .size_full()
+            .bg(c.bg)
+            .text_color(c.fg)
+            .child(header)
+            .child(stats)
+            .child(filter_bar)
+            .child(body)
             .into_any_element()
     }
 
@@ -3497,6 +4394,206 @@ fn replay_metric(label: &'static str, value: String, c: Palette) -> AnyElement {
         .into_any_element()
 }
 
+#[derive(Clone)]
+struct PromotionItem {
+    symbol: String,
+    name: String,
+    price: Option<f64>,
+    yesterday_days: u8,
+    today_days: u8,
+    status: &'static str,
+    turnover: Option<f64>,
+    capital: Option<f64>,
+    pct: Option<f64>,
+    reason: String,
+}
+
+struct PromotionLadderRow {
+    yesterday_days: u8,
+    yesterday_count: usize,
+    promoted_count: usize,
+    broken_count: usize,
+    details: Vec<PromotionItem>,
+}
+
+impl PromotionLadderRow {
+    fn rate(&self) -> f64 {
+        if self.yesterday_count == 0 {
+            0.
+        } else {
+            self.promoted_count as f64 / self.yesterday_count as f64
+        }
+    }
+}
+
+fn promotion_is_st(name: &str) -> bool {
+    name.contains("ST") || name.contains('*')
+}
+
+fn promotion_format_rate(rate: Option<f64>) -> String {
+    match rate {
+        Some(value) => format!("{:.1}%", value * 100.),
+        None => "—".into(),
+    }
+}
+
+fn promotion_stat_card(
+    label: &'static str,
+    value: String,
+    sub: String,
+    value_color: Hsla,
+    c: Palette,
+) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .min_w(px(150.))
+        .gap(px(2.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(c.hairline)
+        .bg(c.surface)
+        .child(div().text_xs().text_color(c.muted_fg).child(label))
+        .child(
+            div()
+                .text_xl()
+                .font_semibold()
+                .text_color(value_color)
+                .child(value),
+        )
+        .child(div().text_xs().text_color(c.muted_fg).child(sub))
+        .into_any_element()
+}
+
+fn promotion_reason(item: &Value) -> String {
+    item.pointer("/surge_reason/related_plates")
+        .and_then(Value::as_array)
+        .map(|plates| {
+            plates
+                .iter()
+                .filter_map(|plate| plate.get("plate_name").and_then(Value::as_str))
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+fn build_promotion_items(today: &[Value], yesterday: &[Value]) -> Vec<PromotionItem> {
+    let mut yesterday_map: HashMap<String, Value> = HashMap::new();
+    for item in yesterday {
+        let symbol = s(item, "symbol");
+        if !symbol.is_empty() {
+            yesterday_map.insert(normalize_symbol(symbol), item.clone());
+        }
+    }
+    let has_yesterday = !yesterday.is_empty();
+    let mut out: Vec<PromotionItem> = Vec::new();
+    for item in today {
+        let raw_symbol = s(item, "symbol");
+        let symbol = normalize_symbol(raw_symbol);
+        let previous = yesterday_map.remove(&symbol);
+        let yesterday_days = num(item, "yesterday_limit_up_days")
+            .filter(|value| *value > 0.)
+            .or_else(|| {
+                previous
+                    .as_ref()
+                    .and_then(|prev| num(prev, "yesterday_limit_up_days"))
+                    .filter(|value| *value > 0.)
+            })
+            .unwrap_or(0.)
+            .round()
+            .clamp(0., 99.) as u8;
+        let today_days = num(item, "limit_up_days")
+            .unwrap_or(0.)
+            .round()
+            .clamp(0., 99.) as u8;
+        let status = if has_yesterday {
+            if previous.is_some() {
+                "promoted"
+            } else {
+                "first"
+            }
+        } else if yesterday_days > 0 {
+            "promoted"
+        } else {
+            "first"
+        };
+        out.push(PromotionItem {
+            symbol: raw_symbol.to_string(),
+            name: s(item, "stock_chi_name").to_string(),
+            price: num(item, "price"),
+            yesterday_days,
+            today_days,
+            status,
+            turnover: num(item, "turnover_ratio"),
+            capital: num(item, "total_capital"),
+            pct: num(item, "change_percent"),
+            reason: promotion_reason(item),
+        });
+    }
+    if has_yesterday {
+        for (_, item) in yesterday_map {
+            let raw_symbol = s(&item, "symbol");
+            out.push(PromotionItem {
+                symbol: raw_symbol.to_string(),
+                name: s(&item, "stock_chi_name").to_string(),
+                price: num(&item, "price"),
+                yesterday_days: num(&item, "yesterday_limit_up_days")
+                    .unwrap_or(0.)
+                    .round()
+                    .clamp(0., 99.) as u8,
+                today_days: 0,
+                status: "broken",
+                turnover: num(&item, "turnover_ratio"),
+                capital: num(&item, "total_capital"),
+                pct: Some(0.),
+                reason: String::new(),
+            });
+        }
+    }
+    out
+}
+
+fn build_promotion_ladder(items: &[PromotionItem]) -> Vec<PromotionLadderRow> {
+    let mut groups: std::collections::BTreeMap<u8, Vec<PromotionItem>> =
+        std::collections::BTreeMap::new();
+    for item in items {
+        if item.status == "promoted" || item.status == "broken" {
+            groups
+                .entry(item.yesterday_days)
+                .or_default()
+                .push(item.clone());
+        }
+    }
+    let mut rows: Vec<PromotionLadderRow> = groups
+        .into_iter()
+        .map(|(days, mut details)| {
+            details.sort_by(|a, b| {
+                let pa = a.status == "promoted";
+                let pb = b.status == "promoted";
+                pb.cmp(&pa)
+                    .then_with(|| b.capital.unwrap_or(0.).total_cmp(&a.capital.unwrap_or(0.)))
+            });
+            let promoted_count = details
+                .iter()
+                .filter(|item| item.status == "promoted")
+                .count();
+            let broken_count = details.len().saturating_sub(promoted_count);
+            PromotionLadderRow {
+                yesterday_days: days,
+                yesterday_count: details.len(),
+                promoted_count,
+                broken_count,
+                details,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.yesterday_days.cmp(&a.yesterday_days));
+    rows
+}
+
 impl Render for MarketView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
@@ -3727,11 +4824,52 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
     let name = s(item, "name").to_string();
     let code = s(item, "code").to_string();
     let trade_date = s(item, "trade_date").chars().take(10).collect::<String>();
+    let trade_dates: Vec<String> = item
+        .get("trade_dates")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|d| d.chars().take(10).collect::<String>())
+                .collect()
+        })
+        .unwrap_or_default();
+    let date_label = if trade_dates.is_empty() {
+        trade_date.chars().skip(5).collect::<String>()
+    } else {
+        let mut dates = trade_dates;
+        dates.reverse();
+        dates
+            .iter()
+            .map(|d| d.chars().skip(5).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("、")
+    };
     let pct = num(item, "change_rate");
     let net = num(item, "billboard_net_amt");
-    let deal = num(item, "billboard_deal_amt");
-    let turnover = num(item, "turnover_rate");
-    let reason = s(item, "explanation").to_string();
+    let reasons: Vec<String> = item
+        .get("reasons")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|arr: &Vec<String>| !arr.is_empty())
+        .unwrap_or_else(|| {
+            let explanation = s(item, "explanation").to_string();
+            if explanation.is_empty() {
+                Vec::new()
+            } else {
+                vec![explanation]
+            }
+        });
+    let reason_text = if reasons.is_empty() {
+        "—".to_string()
+    } else {
+        reasons.join("；")
+    };
     let make_handler = || {
         let weak = weak.clone();
         let item = item.clone();
@@ -3745,42 +4883,22 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
     let first_content = v_flex()
         .min_w_0()
         .gap(px(1.))
-        .child(div().text_sm().child(name))
+        .child(div().text_sm().font_medium().child(name))
         .child(
             div()
                 .text_xs()
                 .text_color(c.muted_fg)
-                .child(format!("{code} · {trade_date}")),
-        )
-        .when(!reason.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .truncate()
-                    .child(reason),
-            )
-        });
+                .child(format!("{code} · {date_label}")),
+        );
     let data_cells = vec![
-        (format::fmt_price(num(item, "close_price")), c.pct(pct), 70.),
+        (format_seat_amount(net), c.pct(net), 110., true),
         (
             pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
             c.pct(pct),
-            78.,
+            84.,
+            true,
         ),
-        (
-            format::fmt_yuan_compact(net.unwrap_or(0.)),
-            c.pct(net),
-            100.,
-        ),
-        (format::fmt_compact(deal), c.fg, 90.),
-        (
-            turnover
-                .map(|v| format!("{v:.2}%"))
-                .unwrap_or_else(|| "—".into()),
-            c.fg,
-            64.,
-        ),
+        (reason_text, c.secondary_fg, 220., false),
     ];
     let mut cells = vec![common::cell_clickable(
         SharedString::from(format!("lhb-{idx}-name")),
@@ -3789,12 +4907,17 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
         false,
         make_handler(),
     )];
-    for (col, (text, color, width)) in data_cells.into_iter().enumerate() {
+    for (col, (text, color, width, right)) in data_cells.into_iter().enumerate() {
         cells.push(common::cell_clickable(
             SharedString::from(format!("lhb-{idx}-c{col}")),
-            div().text_sm().text_color(color).child(text),
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(color)
+                .child(text),
             width,
-            true,
+            right,
             make_handler(),
         ));
     }

@@ -431,8 +431,17 @@ impl Backend {
     pub fn dragon_tiger_detail(
         &self,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        self.dragon_tiger_detail_for(None)
+    }
+
+    pub fn dragon_tiger_detail_for(
+        &self,
+        date: Option<String>,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
-        self.run_future(async move { handlers::get_dragon_tiger_detail_data(&state, None).await })
+        self.run_future(async move {
+            handlers::get_dragon_tiger_detail_data(&state, date.as_deref()).await
+        })
     }
 
     pub fn dragon_tiger_stock_seat(
