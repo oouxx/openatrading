@@ -466,15 +466,18 @@ impl WatchlistView {
         let c = palette(cx);
         v_flex()
             .w_full()
+            .min_w_0()
             .gap(px(6.))
             .child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
                     .gap(px(8.))
                     .items_center()
                     .child(
                         div()
-                            .w(px(300.))
+                            .flex_1()
+                            .min_w_0()
                             .child(Input::new(&self.add_query).small().cleanable(true)),
                     )
                     .when(self.searching, |this| {
@@ -487,7 +490,8 @@ impl WatchlistView {
             .when(!self.results.is_empty(), |this| {
                 this.child(
                     v_flex()
-                        .w(px(520.))
+                        .w_full()
+                        .max_w(px(520.))
                         .h(px(260.))
                         .rounded(px(8.))
                         .border_1()
@@ -826,7 +830,7 @@ impl Render for WatchlistView {
                     .pb(px(10.))
                     .items_center()
                     .gap(px(10.))
-                    .child(self.render_search_box(cx))
+                    .child(div().flex_1().min_w_0().child(self.render_search_box(cx)))
                     .when(self.embedded, |this| {
                         this.child(
                             Button::new("refresh-watchlist-pane")

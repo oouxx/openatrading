@@ -2401,11 +2401,10 @@ impl Render for RolesView {
                         .border_color(c.border)
                         .child(
                             v_flex()
-                                .w(px(380.))
+                                .flex_1()
+                                .min_w_0()
+                                .w_full()
                                 .h_full()
-                                .flex_shrink_0()
-                                .border_r_1()
-                                .border_color(c.border)
                                 .bg(c.elevated)
                                 .child(
                                     div()
@@ -2451,7 +2450,7 @@ impl Render for RolesView {
                             .h_full()
                             .child(self.render_data(cx)),
                     )
-                    .when(has_role, |this| {
+                    .when(has_role && !self.embedded, |this| {
                         this.child(
                             v_flex()
                                 .w(px(340.))
