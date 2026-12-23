@@ -6,17 +6,20 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, App, ClickEvent, Context, Entity, Hsla, IntoElement, ParentElement as _,
-    Render, SharedString, Styled, Subscription, WeakEntity, Window,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity,
+    Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+    chart::LineChart,
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
+    slider::{Slider, SliderEvent, SliderState},
     tab::{Tab, TabBar},
     table::{Table, TableCell, TableRow},
-    v_flex, Sizable as _, StyledExt as _,
+    v_flex, Disableable as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
 use serde_json::Value;
@@ -104,6 +107,31 @@ pub struct MarketView {
     stock_rank_exclude_st: bool,
     stock_flow_order: &'static str,
     replay_date: Option<String>,
+    replay_cursor: i32,
+    replay_playing: bool,
+    replay_speed: i32,
+    replay_direction: &'static str,
+    replay_min_pct: f64,
+    replay_selected: Option<i64>,
+    replay_show_all_plates: bool,
+    replay_visible_count: usize,
+    replay_gen: u64,
+    replay_slider: Entity<SliderState>,
+    replay_refreshing: bool,
+    replay_refresh_error: Option<String>,
+    plate_detail_code: Option<String>,
+    plate_detail_name: String,
+    plate_detail: Option<Value>,
+    plate_detail_loading: bool,
+    plate_detail_error: Option<String>,
+    plate_detail_gen: u64,
+    dragon_detail: Option<Value>,
+    dragon_buy_seats: Vec<Value>,
+    dragon_sell_seats: Vec<Value>,
+    dragon_seats_loading: bool,
+    dragon_seats_error: Option<String>,
+    dragon_seat_date: Option<String>,
+    dragon_seat_gen: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -116,6 +144,25 @@ impl MarketView {
         detail: Entity<StockDetailView>,
     ) -> Self {
         let sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
+        let replay_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(240.0)
+                .step(1.0)
+                .default_value(240.0)
+        });
+        let slider_sub = cx.subscribe(&replay_slider, |this, _, event: &SliderEvent, cx| {
+            let value = match event {
+                SliderEvent::Change(v) | SliderEvent::Release(v) => v.start(),
+            };
+            let next = (value.round() as i32).clamp(0, 240);
+            if this.replay_cursor != next {
+                this.replay_cursor = next;
+                this.replay_playing = false;
+                this.replay_gen = this.replay_gen.wrapping_add(1);
+                cx.notify();
+            }
+        });
         let mut view = Self {
             backend,
             active_stock,
@@ -135,7 +182,32 @@ impl MarketView {
             stock_rank_exclude_st: false,
             stock_flow_order: "inflow",
             replay_date: None,
-            _subs: vec![sub],
+            replay_cursor: 240,
+            replay_playing: false,
+            replay_speed: 5,
+            replay_direction: "all",
+            replay_min_pct: 2.0,
+            replay_selected: None,
+            replay_show_all_plates: false,
+            replay_visible_count: 80,
+            replay_gen: 0,
+            replay_slider,
+            replay_refreshing: false,
+            replay_refresh_error: None,
+            plate_detail_code: None,
+            plate_detail_name: String::new(),
+            plate_detail: None,
+            plate_detail_loading: false,
+            plate_detail_error: None,
+            plate_detail_gen: 0,
+            dragon_detail: None,
+            dragon_buy_seats: Vec::new(),
+            dragon_sell_seats: Vec::new(),
+            dragon_seats_loading: false,
+            dragon_seats_error: None,
+            dragon_seat_date: None,
+            dragon_seat_gen: 0,
+            _subs: vec![sub, slider_sub],
         };
         view.load_overview(cx);
         view.load_tab(TabKey::Strong, cx);
@@ -150,6 +222,25 @@ impl MarketView {
         tab_index: usize,
     ) -> Self {
         let sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
+        let replay_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(240.0)
+                .step(1.0)
+                .default_value(240.0)
+        });
+        let slider_sub = cx.subscribe(&replay_slider, |this, _, event: &SliderEvent, cx| {
+            let value = match event {
+                SliderEvent::Change(v) | SliderEvent::Release(v) => v.start(),
+            };
+            let next = (value.round() as i32).clamp(0, 240);
+            if this.replay_cursor != next {
+                this.replay_cursor = next;
+                this.replay_playing = false;
+                this.replay_gen = this.replay_gen.wrapping_add(1);
+                cx.notify();
+            }
+        });
         let tab = TabKey::from_index(tab_index);
         let mut view = Self {
             backend,
@@ -170,7 +261,32 @@ impl MarketView {
             stock_rank_exclude_st: false,
             stock_flow_order: "inflow",
             replay_date: None,
-            _subs: vec![sub],
+            replay_cursor: 240,
+            replay_playing: false,
+            replay_speed: 5,
+            replay_direction: "all",
+            replay_min_pct: 2.0,
+            replay_selected: None,
+            replay_show_all_plates: false,
+            replay_visible_count: 80,
+            replay_gen: 0,
+            replay_slider,
+            replay_refreshing: false,
+            replay_refresh_error: None,
+            plate_detail_code: None,
+            plate_detail_name: String::new(),
+            plate_detail: None,
+            plate_detail_loading: false,
+            plate_detail_error: None,
+            plate_detail_gen: 0,
+            dragon_detail: None,
+            dragon_buy_seats: Vec::new(),
+            dragon_sell_seats: Vec::new(),
+            dragon_seats_loading: false,
+            dragon_seats_error: None,
+            dragon_seat_date: None,
+            dragon_seat_gen: 0,
+            _subs: vec![sub, slider_sub],
         };
         if tab == TabKey::Sentiment {
             view.load_overview(cx);
@@ -328,6 +444,89 @@ impl MarketView {
         self.active_stock.update(cx, |state, cx| {
             state.set(normalized, name, cx);
         });
+    }
+
+    fn open_plate_detail(&mut self, code: String, name: String, cx: &mut Context<Self>) {
+        self.plate_detail_code = Some(code.clone());
+        self.plate_detail_name = name;
+        self.plate_detail = None;
+        self.plate_detail_loading = true;
+        self.plate_detail_error = None;
+        self.plate_detail_gen = self.plate_detail_gen.wrapping_add(1);
+        let gen = self.plate_detail_gen;
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.plate_detail(code).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.plate_detail_gen != gen {
+                    return;
+                }
+                view.plate_detail_loading = false;
+                match res {
+                    Ok(value) => {
+                        view.plate_detail = Some(value);
+                        view.plate_detail_error = None;
+                    }
+                    Err(e) => view.plate_detail_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_dragon_detail(&mut self, item: Value, cx: &mut Context<Self>) {
+        let code = s(&item, "code").to_string();
+        let date = s(&item, "trade_date").chars().take(10).collect::<String>();
+        self.dragon_detail = Some(item);
+        self.dragon_buy_seats.clear();
+        self.dragon_sell_seats.clear();
+        self.dragon_seats_error = None;
+        self.load_dragon_seats(code, date, cx);
+        cx.notify();
+    }
+
+    fn load_dragon_seats(&mut self, code: String, date: String, cx: &mut Context<Self>) {
+        self.dragon_seat_date = Some(date.clone());
+        self.dragon_buy_seats.clear();
+        self.dragon_sell_seats.clear();
+        self.dragon_seats_loading = true;
+        self.dragon_seats_error = None;
+        self.dragon_seat_gen = self.dragon_seat_gen.wrapping_add(1);
+        let gen = self.dragon_seat_gen;
+        let query_date: String = date.chars().filter(|c| *c != '-').take(8).collect();
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let (buy, sell) = futures::future::join(
+                backend.dragon_tiger_stock_seat(code.clone(), query_date.clone(), "buy".into()),
+                backend.dragon_tiger_stock_seat(code, query_date, "sell".into()),
+            )
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.dragon_seat_gen != gen {
+                    return;
+                }
+                view.dragon_seats_loading = false;
+                let mut errors = Vec::new();
+                match buy {
+                    Ok(Value::Array(items)) => view.dragon_buy_seats = items,
+                    Ok(_) => {}
+                    Err(e) => errors.push(e),
+                }
+                match sell {
+                    Ok(Value::Array(items)) => view.dragon_sell_seats = items,
+                    Ok(_) => {}
+                    Err(e) => errors.push(e),
+                }
+                if !errors.is_empty() {
+                    view.dragon_seats_error = Some(errors.join("；"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -631,8 +830,111 @@ impl MarketView {
             .into_any_element()
     }
 
+    fn toggle_replay_play(&mut self, cx: &mut Context<Self>) {
+        if self.replay_playing {
+            self.replay_playing = false;
+            self.replay_gen = self.replay_gen.wrapping_add(1);
+            cx.notify();
+            return;
+        }
+        if self.replay_cursor >= 240 {
+            self.replay_cursor = 0;
+        }
+        self.replay_playing = true;
+        self.replay_gen = self.replay_gen.wrapping_add(1);
+        let gen = self.replay_gen;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(220))
+                .await;
+            let keep = this
+                .update(cx, |view, cx| {
+                    if view.replay_gen != gen || !view.replay_playing {
+                        return false;
+                    }
+                    let next = (view.replay_cursor + view.replay_speed).min(240);
+                    view.replay_cursor = next;
+                    if next >= 240 {
+                        view.replay_playing = false;
+                    }
+                    cx.notify();
+                    view.replay_playing
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn replay_step(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.replay_playing = false;
+        self.replay_gen = self.replay_gen.wrapping_add(1);
+        self.replay_cursor = (self.replay_cursor + delta).clamp(0, 240);
+        cx.notify();
+    }
+
+    fn replay_jump(&mut self, minute: i32, selected: Option<i64>, cx: &mut Context<Self>) {
+        self.replay_playing = false;
+        self.replay_gen = self.replay_gen.wrapping_add(1);
+        self.replay_cursor = minute.clamp(0, 240);
+        self.replay_selected = selected;
+        cx.notify();
+    }
+
+    fn set_replay_date(&mut self, date: String, cx: &mut Context<Self>) {
+        if self.replay_date.as_deref() == Some(date.as_str()) {
+            return;
+        }
+        self.replay_date = Some(date);
+        self.replay_cursor = 240;
+        self.replay_selected = None;
+        self.replay_playing = false;
+        self.replay_gen = self.replay_gen.wrapping_add(1);
+        self.replay_visible_count = 80;
+        self.replay_refresh_error = None;
+        self.data.remove(&TabKey::Replay);
+        self.load_tab(TabKey::Replay, cx);
+        cx.notify();
+    }
+
+    fn refresh_replay(&mut self, cx: &mut Context<Self>) {
+        if self.replay_refreshing {
+            return;
+        }
+        let Some(date) = self.replay_date.clone() else {
+            return;
+        };
+        self.replay_refreshing = true;
+        self.replay_refresh_error = None;
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.refresh_replay_day(date).await;
+            let _ = this.update(cx, |view, cx| {
+                view.replay_refreshing = false;
+                match res {
+                    Ok(_) => {
+                        view.data.remove(&TabKey::Replay);
+                        view.load_tab(TabKey::Replay, cx);
+                    }
+                    Err(e) => {
+                        view.replay_refresh_error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn render_plate_ranking(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
+        if self.plate_detail_code.is_some() {
+            return self.render_plate_detail(cx);
+        }
         let selected_type = self.plate_rank_type;
         let controls = h_flex()
             .w_full()
@@ -658,6 +960,8 @@ impl MarketView {
                             let t = idx as u8;
                             if this.plate_rank_type != t {
                                 this.plate_rank_type = t;
+                                this.plate_detail_code = None;
+                                this.plate_detail = None;
                                 this.data.remove(&TabKey::PlateRanking);
                                 this.load_tab(TabKey::PlateRanking, cx);
                             }
@@ -682,10 +986,17 @@ impl MarketView {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let weak_plate = cx.weak_entity();
         let column = |title: &'static str, items: Vec<Value>| -> AnyElement {
             let mut rows: Vec<AnyElement> = Vec::new();
             for (idx, item) in items.iter().enumerate() {
                 let name = s(item, "plate_name").to_string();
+                let plate_code = item
+                    .get("plate_code")
+                    .or_else(|| item.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let pcp = num(item, "pcp");
                 let leaders = item
                     .pointer("/top_n_stocks/items")
@@ -699,6 +1010,9 @@ impl MarketView {
                     })
                     .unwrap_or_default();
                 let row_id = SharedString::from(format!("plate-{title}-{idx}"));
+                let weak_click = weak_plate.clone();
+                let code_click = plate_code.clone();
+                let name_click = name.clone();
                 rows.push(
                     h_flex()
                         .id(row_id)
@@ -709,6 +1023,17 @@ impl MarketView {
                         .py(px(8.))
                         .border_b_1()
                         .border_color(c.hairline)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(c.hover))
+                        .on_click(move |_, _, cx| {
+                            if let Some(view) = weak_click.upgrade() {
+                                let code = code_click.clone();
+                                let name = name_click.clone();
+                                view.update(cx, |this, cx| {
+                                    this.open_plate_detail(code, name, cx);
+                                });
+                            }
+                        })
                         .child(
                             v_flex()
                                 .flex_1()
@@ -766,6 +1091,148 @@ impl MarketView {
             .size_full()
             .child(controls)
             .child(cols)
+            .into_any_element()
+    }
+
+    fn render_plate_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        let code = self.plate_detail_code.clone().unwrap_or_default();
+        let name = self.plate_detail_name.clone();
+        let mut header = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .items_center()
+            .px(px(20.))
+            .py(px(10.))
+            .child(
+                Button::new("plate-detail-back")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronLeft)
+                    .label("返回板块排行")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.plate_detail_code = None;
+                        this.plate_detail = None;
+                        this.plate_detail_loading = false;
+                        this.plate_detail_error = None;
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().font_medium().child(name));
+        if self.plate_detail_loading {
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .child(common::loading_state("加载板块成分股…", cx)),
+                )
+                .into_any_element();
+        }
+        if let Some(err) = self.plate_detail_error.clone() {
+            let retry_name = self.plate_detail_name.clone();
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .p(px(20.))
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(c.danger)
+                                .child(format!("板块成分股加载失败：{err}")),
+                        )
+                        .child(
+                            Button::new("retry-plate-detail")
+                                .outline()
+                                .small()
+                                .label("重试")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_plate_detail(code.clone(), retry_name.clone(), cx);
+                                })),
+                        ),
+                )
+                .into_any_element();
+        }
+        let stocks: Vec<Value> = self
+            .plate_detail
+            .as_ref()
+            .and_then(|v| v.get("stocks"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        header = header.child(
+            div()
+                .text_xs()
+                .text_color(c.muted_fg)
+                .child(format!("{} 只成分股", stocks.len())),
+        );
+        if stocks.is_empty() {
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(empty_hint("暂无成分股数据"))
+                .into_any_element();
+        }
+        let weak = cx.weak_entity();
+        let mut rows: Vec<TableRow> = Vec::new();
+        for (idx, item) in stocks.iter().enumerate() {
+            let symbol = s(item, "symbol").to_string();
+            let name = s(item, "name").to_string();
+            let pct = num(item, "px_change_rate");
+            rows.push(stock_row(
+                &weak,
+                "plate-stock",
+                idx,
+                &symbol,
+                &name,
+                &symbol,
+                None,
+                vec![
+                    (format::fmt_price(num(item, "last_px")), c.pct(pct), 76.),
+                    (
+                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+                        c.pct(pct),
+                        78.,
+                    ),
+                    (
+                        num(item, "turnover_ratio")
+                            .map(|v| format!("{v:.2}%"))
+                            .unwrap_or_else(|| "—".into()),
+                        c.fg,
+                        68.,
+                    ),
+                    (format::fmt_compact(num(item, "market_value")), c.fg, 88.),
+                    (
+                        format::fmt_compact(num(item, "circulation_value")),
+                        c.fg,
+                        92.,
+                    ),
+                ],
+                c,
+            ));
+        }
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(scroll_table(table_view(
+                "plate-detail-table",
+                &[
+                    ("名称 / 代码", 0.0),
+                    ("最新价", 76.),
+                    ("涨跌幅", 78.),
+                    ("换手", 68.),
+                    ("总市值", 88.),
+                    ("流通市值", 92.),
+                ],
+                rows,
+            )))
             .into_any_element()
     }
 
@@ -1192,7 +1659,10 @@ impl MarketView {
             .into_any_element()
     }
 
-    fn render_dragon_tiger(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_dragon_tiger(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.dragon_detail.is_some() {
+            return self.render_dragon_detail(cx);
+        }
         let c = palette(cx);
         let Some(value) = self.data.get(&TabKey::DragonTiger).cloned() else {
             return empty_hint("暂无龙虎榜数据");
@@ -1209,49 +1679,7 @@ impl MarketView {
         let weak = cx.weak_entity();
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, item) in items.iter().enumerate() {
-            let name = s(item, "name").to_string();
-            let code = s(item, "code").to_string();
-            let trade_date = s(item, "trade_date").to_string();
-            let pct = num(item, "change_rate");
-            let net = num(item, "billboard_net_amt");
-            let deal = num(item, "billboard_deal_amt");
-            let turnover = num(item, "turnover_rate");
-            let reason = s(item, "explanation").to_string();
-            rows.push(stock_row(
-                &weak,
-                "lhb",
-                idx,
-                &format!("{code}.{}", exchange_suffix(&code)),
-                &name,
-                &trade_date,
-                if reason.is_empty() {
-                    None
-                } else {
-                    Some(reason)
-                },
-                vec![
-                    (format::fmt_price(num(item, "close_price")), c.pct(pct), 70.),
-                    (
-                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                        c.pct(pct),
-                        78.,
-                    ),
-                    (
-                        format::fmt_yuan_compact(net.unwrap_or(0.)),
-                        c.pct(net),
-                        100.,
-                    ),
-                    (format::fmt_compact(deal), c.fg, 90.),
-                    (
-                        turnover
-                            .map(|v| format!("{v:.2}%"))
-                            .unwrap_or_else(|| "—".into()),
-                        c.fg,
-                        64.,
-                    ),
-                ],
-                c,
-            ));
+            rows.push(dragon_row(&weak, idx, item, c));
         }
         v_flex()
             .size_full()
@@ -1284,6 +1712,203 @@ impl MarketView {
                 ],
                 rows,
             )))
+            .into_any_element()
+    }
+
+    fn render_dragon_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        let Some(item) = self.dragon_detail.clone() else {
+            return empty_hint("暂无龙虎榜数据");
+        };
+        let name = s(&item, "name").to_string();
+        let code = s(&item, "code").to_string();
+        let trade_date = s(&item, "trade_date").chars().take(10).collect::<String>();
+        let selected_date = self
+            .dragon_seat_date
+            .clone()
+            .unwrap_or_else(|| trade_date.clone());
+        let trade_dates: Vec<String> = item
+            .get("trade_dates")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|d| d.chars().take(10).collect::<String>())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reasons: Vec<String> = item
+            .get("reasons")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .filter(|arr: &Vec<String>| !arr.is_empty())
+            .unwrap_or_else(|| {
+                let explanation = s(&item, "explanation").to_string();
+                if explanation.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![explanation]
+                }
+            });
+
+        let mut header = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .items_center()
+            .flex_wrap()
+            .child(
+                Button::new("dragon-detail-back")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronLeft)
+                    .label("返回龙虎榜")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dragon_detail = None;
+                        this.dragon_buy_seats.clear();
+                        this.dragon_sell_seats.clear();
+                        this.dragon_seats_error = None;
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().font_medium().child(name.clone()))
+            .child(div().text_xs().text_color(c.muted_fg).child(code.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(selected_date.clone()),
+            );
+
+        if trade_dates.len() > 1 {
+            let mut date_row = h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(div().text_xs().text_color(c.muted_fg).child("席位日期"));
+            for date in trade_dates {
+                let active = selected_date == date;
+                let code_click = code.clone();
+                let date_click = date.clone();
+                date_row = date_row.child(
+                    Button::new(SharedString::from(format!("dragon-date-{date}")))
+                        .small()
+                        .when(active, |b| b.primary())
+                        .when(!active, |b| b.outline())
+                        .label(date.chars().skip(5).collect::<String>())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.load_dragon_seats(code_click.clone(), date_click.clone(), cx);
+                        })),
+                );
+            }
+            header = header.child(div().flex_1()).child(date_row);
+        }
+
+        let pct = num(&item, "change_rate");
+        let metrics = h_flex()
+            .w_full()
+            .gap(px(10.))
+            .flex_wrap()
+            .child(metric_card(
+                "收盘价",
+                format::fmt_price(num(&item, "close_price")),
+                c.fg,
+                c,
+            ))
+            .child(metric_card(
+                "涨跌幅",
+                pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+                c.pct(pct),
+                c,
+            ))
+            .child(metric_card(
+                "换手率",
+                num(&item, "turnover_rate")
+                    .map(|v| format!("{v:.2}%"))
+                    .unwrap_or_else(|| "—".into()),
+                c.fg,
+                c,
+            ))
+            .child(metric_card(
+                "流通市值",
+                format::fmt_compact(num(&item, "free_market_cap")),
+                c.fg,
+                c,
+            ));
+
+        let mut content = v_flex().w_full().gap(px(12.)).child(header).child(metrics);
+        if !reasons.is_empty() {
+            content = content.child(
+                v_flex()
+                    .w_full()
+                    .gap(px(4.))
+                    .child(div().text_xs().text_color(c.muted_fg).child("上榜原因"))
+                    .children(reasons.into_iter().map(|reason| {
+                        div()
+                            .text_sm()
+                            .text_color(c.fg)
+                            .child(format!("· {reason}"))
+                            .into_any_element()
+                    })),
+            );
+        }
+        if self.dragon_seats_loading {
+            content = content.child(common::loading_state("加载席位数据…", cx));
+        } else if let Some(err) = self.dragon_seats_error.clone() {
+            let code_click = code.clone();
+            let date_click = selected_date.clone();
+            content = content.child(
+                v_flex()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.danger)
+                            .child(format!("席位加载失败：{err}")),
+                    )
+                    .child(
+                        Button::new("retry-dragon-seats")
+                            .outline()
+                            .small()
+                            .label("重试")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.load_dragon_seats(code_click.clone(), date_click.clone(), cx);
+                            })),
+                    ),
+            );
+        } else {
+            if !self.dragon_buy_seats.is_empty() {
+                content = content.child(seat_table(
+                    "买方席位",
+                    c.up,
+                    &self.dragon_buy_seats,
+                    true,
+                    c,
+                ));
+            }
+            if !self.dragon_sell_seats.is_empty() {
+                content = content.child(seat_table(
+                    "卖方席位",
+                    c.down,
+                    &self.dragon_sell_seats,
+                    false,
+                    c,
+                ));
+            }
+            if self.dragon_buy_seats.is_empty() && self.dragon_sell_seats.is_empty() {
+                content =
+                    content.child(div().text_xs().text_color(c.muted_fg).child("暂无席位数据"));
+            }
+        }
+        v_flex()
+            .id("dragon-detail-scroll")
+            .size_full()
+            .overflow_y_scrollbar()
+            .p(px(20.))
+            .child(content)
             .into_any_element()
     }
 
@@ -1512,7 +2137,7 @@ impl MarketView {
             .into_any_element()
     }
 
-    fn render_replay(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_replay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let Some(value) = self.data.get(&TabKey::Replay).cloned() else {
             return empty_hint("暂无行情回放数据");
@@ -1523,9 +2148,8 @@ impl MarketView {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let dates: Vec<String> = days
+        let mut dates: Vec<String> = days
             .iter()
-            .take(30)
             .filter_map(|day| {
                 let date = if let Some(d) = day.as_str() {
                     d.to_string()
@@ -1535,6 +2159,8 @@ impl MarketView {
                 (!date.is_empty()).then_some(date)
             })
             .collect();
+        dates.sort_by(|a, b| b.cmp(a));
+        dates.dedup();
         let selected_idx = self
             .replay_date
             .as_ref()
@@ -1547,97 +2173,1339 @@ impl MarketView {
             .selected_index(selected_idx)
             .on_click(cx.listener(move |this, ix: &usize, _window, cx| {
                 if let Some(date) = dates_for_click.get(*ix) {
-                    if this.replay_date.as_deref() != Some(date.as_str()) {
-                        this.replay_date = Some(date.clone());
-                        this.load_tab(TabKey::Replay, cx);
-                    }
+                    this.set_replay_date(date.clone(), cx);
                 }
             }))
             .children(dates.iter().map(|date| Tab::new().label(date.clone())));
+
         let detail = value.get("day").cloned().unwrap_or(Value::Null);
-        let timeline = detail
+        let status = s(&detail, "status").to_string();
+        let day_date = s(&detail, "date").to_string();
+        let events: Vec<Value> = detail
             .get("events")
-            .or_else(|| detail.get("timeline"))
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut rows: Vec<TableRow> = Vec::new();
-        for (idx, item) in timeline.iter().take(120).enumerate() {
-            let time = item
-                .get("time")
-                .or_else(|| item.get("created_at"))
-                .and_then(Value::as_i64)
-                .map(format::fmt_i64_ts)
-                .unwrap_or_else(|| "—".into());
-            let title = s(item, "title")
-                .to_string()
-                .chars()
-                .take(80)
-                .collect::<String>();
-            let title = if title.is_empty() {
-                item.to_string().chars().take(120).collect()
-            } else {
-                title
-            };
-            let cells = vec![
-                common::cell_text(time, c.muted_fg, 96., false),
-                common::cell_text(title, c.fg, 0., false),
-            ];
-            rows.push(common::table_row(
-                SharedString::from(format!("replay-ev-{idx}")),
-                c.hover,
-                cells,
-            ));
+        let event_count = detail
+            .get("event_count")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+            .unwrap_or(events.len());
+        let filtered: Vec<&Value> = events
+            .iter()
+            .filter(|item| {
+                let name = replay_event_name(item);
+                if name.is_empty() {
+                    return false;
+                }
+                let good = replay_event_good(item);
+                if self.replay_direction == "good" && !good {
+                    return false;
+                }
+                if self.replay_direction == "bad" && good {
+                    return false;
+                }
+                replay_event_pcp(item).abs() * 100.0 >= self.replay_min_pct - 1e-9
+            })
+            .collect();
+        let rotation = build_replay_rotation(&filtered);
+        let signals = build_replay_signals(&filtered);
+        let mut seen_names: HashSet<String> = HashSet::new();
+        let mut top_signals: Vec<&ReplaySignal> = Vec::new();
+        for sig in &signals {
+            if seen_names.insert(sig.name.clone()) {
+                top_signals.push(sig);
+                if top_signals.len() >= 12 {
+                    break;
+                }
+            }
         }
-        v_flex()
-            .size_full()
+        let index_series = replay_index_series(&detail, c);
+
+        // ── 日期栏 ─────────────────────────────────────────────────────
+        let status_chip = common::chip(
+            if status == "complete" {
+                "完整"
+            } else {
+                "盘中"
+            },
+            if status == "complete" {
+                c.success
+            } else {
+                c.warning
+            },
+            c.muted,
+        );
+        let date_bar = h_flex()
+            .w_full()
+            .flex_shrink_0()
             .gap(px(10.))
-            .p(px(16.))
+            .items_center()
+            .px(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(c.border)
+            .child(div().max_w(px(420.)).min_w_0().child(date_tabs))
+            .child(status_chip)
+            .child(div().flex_1())
             .child(
-                v_flex()
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(format!("{event_count} 条")),
+            )
+            .child(
+                Button::new("refresh-replay")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::RefreshCw)
+                    .label(if self.replay_refreshing {
+                        "采集中…"
+                    } else {
+                        "重新采集"
+                    })
+                    .disabled(self.replay_refreshing || self.replay_date.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_replay(cx))),
+            );
+
+        // ── 回放控制 ───────────────────────────────────────────────────
+        let cursor = self.replay_cursor;
+        let speed = self.replay_speed;
+        let direction = self.replay_direction;
+        let min_pct = self.replay_min_pct;
+        let controls = v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(c.border)
+            .child(
+                h_flex()
+                    .w_full()
                     .gap(px(6.))
-                    .child(div().text_sm().font_medium().child("行情回放"))
+                    .items_center()
+                    .child(
+                        Button::new("replay-play")
+                            .outline()
+                            .xsmall()
+                            .icon(if self.replay_playing {
+                                IconName::Pause
+                            } else {
+                                IconName::Play
+                            })
+                            .tooltip(if self.replay_playing {
+                                "暂停"
+                            } else {
+                                "播放 / 暂停"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_replay_play(cx))),
+                    )
+                    .child(
+                        Button::new("replay-restart")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::RotateCcw)
+                            .tooltip("从头回放")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.replay_jump(0, None, cx);
+                                this.toggle_replay_play(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(c.primary)
+                            .child(replay_format_trading_minute(cursor)),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(120.)).child(
+                            Slider::new(&self.replay_slider).accessibility_label("回放时间"),
+                        ),
+                    )
+                    .child(
+                        Button::new("replay-step-back-15")
+                            .ghost()
+                            .xsmall()
+                            .label("-15")
+                            .on_click(cx.listener(|this, _, _, cx| this.replay_step(-15, cx))),
+                    )
+                    .child(
+                        Button::new("replay-step-back")
+                            .ghost()
+                            .xsmall()
+                            .label("-1")
+                            .on_click(cx.listener(|this, _, _, cx| this.replay_step(-1, cx))),
+                    )
+                    .child(
+                        Button::new("replay-step-forward")
+                            .ghost()
+                            .xsmall()
+                            .label("+1")
+                            .on_click(cx.listener(|this, _, _, cx| this.replay_step(1, cx))),
+                    )
+                    .child(
+                        Button::new("replay-step-forward-15")
+                            .ghost()
+                            .xsmall()
+                            .label("+15")
+                            .on_click(cx.listener(|this, _, _, cx| this.replay_step(15, cx))),
+                    )
+                    .child(
+                        ToggleGroup::new("replay-speed")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("回放速度")
+                            .children([(1, "1×"), (5, "5×"), (15, "15×")].into_iter().map(
+                                |(value, label)| {
+                                    Toggle::new(format!("replay-speed-{value}"))
+                                        .label(label)
+                                        .checked(speed == value)
+                                },
+                            ))
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    this.replay_speed = [1, 5, 15][idx];
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        ToggleGroup::new("replay-direction")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("异动方向")
+                            .children(
+                                [("all", "全部"), ("good", "利好"), ("bad", "利空")]
+                                    .into_iter()
+                                    .map(|(value, label)| {
+                                        Toggle::new(format!("replay-dir-{value}"))
+                                            .label(label)
+                                            .checked(direction == value)
+                                    }),
+                            )
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    this.replay_direction =
+                                        ["all", "good", "bad"].get(idx).copied().unwrap_or("all");
+                                    this.replay_selected = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(div().text_xs().text_color(c.muted_fg).child("幅度≥"))
+                    .child(
+                        ToggleGroup::new("replay-min-pct")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("最小异动幅度")
+                            .children([0.0_f64, 1.0, 2.0, 3.0, 5.0].into_iter().map(|value| {
+                                Toggle::new(format!("replay-pct-{}", value as i32))
+                                    .label(format!("{}%", value as i32))
+                                    .checked((min_pct - value).abs() < 0.01)
+                            }))
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    this.replay_min_pct = [0.0, 1.0, 2.0, 3.0, 5.0][idx];
+                                    this.replay_selected = None;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+
+        // ── 滚动内容 ───────────────────────────────────────────────────
+        let mut body: Vec<AnyElement> = Vec::new();
+        if let Some(err) = self.replay_refresh_error.clone() {
+            body.push(
+                div()
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .text_xs()
+                    .text_color(c.danger)
+                    .child(format!("刷新失败：{err}"))
+                    .into_any_element(),
+            );
+        }
+
+        // 指数分时
+        let index_section =
+            v_flex()
+                .w_full()
+                .gap(px(8.))
+                .pb(px(14.))
+                .border_b_1()
+                .border_color(c.hairline)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_baseline()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(c.fg)
+                                .child("指数 · 日内"),
+                        )
+                        .child(div().text_xs().text_color(c.muted_fg).child(
+                            if day_date.is_empty() {
+                                "—".into()
+                            } else {
+                                day_date.clone()
+                            },
+                        )),
+                )
+                .when(index_series.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("暂无指数分时（仅保存采集当天的数据）"),
+                    )
+                })
+                .when(!index_series.is_empty(), |this| {
+                    this.child(
+                        h_flex().w_full().gap(px(16.)).items_start().children(
+                            index_series
+                                .iter()
+                                .map(|series| replay_index_chart(series, cursor, c)),
+                        ),
+                    )
+                });
+        body.push(index_section.into_any_element());
+
+        // 板块轮动热力图
+        let mut rotation_rows: Vec<&ReplayRotationRow> = rotation.rows.iter().collect();
+        if !self.replay_show_all_plates && rotation_rows.len() > 36 {
+            let mut sorted = rotation_rows.clone();
+            sorted.sort_by(|a, b| {
+                b.total
+                    .partial_cmp(&a.total)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let keep: HashSet<&str> = sorted
+                .into_iter()
+                .take(36)
+                .map(|row| row.name.as_str())
+                .collect();
+            rotation_rows.retain(|row| keep.contains(row.name.as_str()));
+        }
+        let show_all = self.replay_show_all_plates;
+        let selected_id = self.replay_selected;
+        let mut heatmap_rows: Vec<AnyElement> = Vec::new();
+        for (row_idx, row) in rotation_rows.iter().enumerate() {
+            let mut cells: Vec<AnyElement> = Vec::with_capacity(48);
+            for bucket in 0..48 {
+                let cell = row.cells.get(bucket).and_then(|c| c.as_ref());
+                if let Some(cell) = cell {
+                    let color = if cell.good { c.up } else { c.down };
+                    let alpha =
+                        (0.15 + (cell.pcp.abs() / rotation.max_abs) * 0.8).clamp(0.15, 0.95) as f32;
+                    let active = selected_id == Some(cell.event_id);
+                    let minute = cell.minute;
+                    let event_id = cell.event_id;
+                    cells.push(
+                        div()
+                            .id(SharedString::from(format!(
+                                "replay-heat-{row_idx}-{bucket}"
+                            )))
+                            .flex_1()
+                            .h(px(12.))
+                            .rounded(px(1.))
+                            .bg(crate::theme::alpha(color, alpha))
+                            .when(active, |d| d.border_1().border_color(c.primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.replay_jump(minute, Some(event_id), cx);
+                            }))
+                            .into_any_element(),
+                    );
+                } else {
+                    cells.push(div().flex_1().h(px(12.)).into_any_element());
+                }
+            }
+            let label = row.name.chars().take(6).collect::<String>();
+            heatmap_rows.push(
+                h_flex()
+                    .w_full()
+                    .gap(px(1.))
+                    .items_center()
+                    .when(row_idx % 2 == 0, |this| this.bg(c.muted))
+                    .child(
+                        div()
+                            .w(px(66.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child(label),
+                    )
+                    .child(h_flex().flex_1().min_w_0().gap(px(1.)).children(cells))
+                    .into_any_element(),
+            );
+        }
+        let rotation_section = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .pb(px(14.))
+            .border_b_1()
+            .border_color(c.hairline)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_baseline()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child("板块轮动热力图"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child(format!("5 分钟 / 格 · {} 个板块", rotation.rows.len())),
+                            )
+                            .when(rotation.rows.len() > 36, |this| {
+                                this.child(
+                                    Button::new("replay-toggle-plates")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(if show_all { "精简" } else { "全部" })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.replay_show_all_plates =
+                                                !this.replay_show_all_plates;
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .when(rotation.rows.is_empty(), |this| {
+                this.child(
+                    div()
+                        .w_full()
+                        .py(px(20.))
+                        .text_center()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("当前筛选条件下没有板块异动"),
+                )
+            })
+            .when(!rotation.rows.is_empty(), |this| {
+                this.child(v_flex().w_full().gap(px(1.)).children(heatmap_rows))
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.))
+                    .items_center()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(div().w(px(6.)).h(px(6.)).rounded(px(1.)).bg(c.up))
+                            .child("利好"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(div().w(px(6.)).h(px(6.)).rounded(px(1.)).bg(c.down))
+                            .child("利空"),
+                    )
+                    .child(div().flex_1())
+                    .child("颜色越深 = 异动幅度越大"),
+            );
+        body.push(rotation_section.into_any_element());
+
+        // Top 信号
+        let mut signal_cards: Vec<AnyElement> = Vec::new();
+        for sig in &top_signals {
+            let id = sig.event.get("id").and_then(Value::as_i64);
+            let active = id.is_some() && selected_id == id;
+            let future = sig.minute > cursor;
+            let color = if sig.good { c.up } else { c.down };
+            let minute = sig.minute;
+            let score = sig.score;
+            let name = sig.name.clone();
+            let pcp_text = replay_format_pct(sig.pcp);
+            let breadth = (sig.breadth * 100.0).round() as i32;
+            let repeat_text = if sig.repeat == 0 {
+                "首次".to_string()
+            } else {
+                format!("第 {} 次", sig.repeat + 1)
+            };
+            signal_cards.push(
+                v_flex()
+                    .id(SharedString::from(format!(
+                        "replay-signal-{}",
+                        id.unwrap_or(0)
+                    )))
+                    .w_full()
+                    .gap(px(4.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if active { c.primary } else { c.hairline })
+                    .bg(c.surface)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
+                    .when(future, |this| this.opacity(0.6))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.replay_jump(minute, id, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(c.primary)
+                                    .child(format!("{score}")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(42.))
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child(replay_format_trading_minute(minute)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(c.fg)
+                                    .child(name),
+                            )
+                            .child(common::chip(
+                                if sig.good { "利好" } else { "利空" },
+                                color,
+                                c.muted,
+                            ))
+                            .child(
+                                div()
+                                    .w(px(64.))
+                                    .text_right()
+                                    .text_xs()
+                                    .text_color(color)
+                                    .child(pcp_text),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child(format!("广度 {breadth}%"))
+                            .child(repeat_text),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let signals_section = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .pb(px(14.))
+            .border_b_1()
+            .border_color(c.hairline)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_baseline()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child("Top 信号"),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(c.muted_fg)
-                            .child("选择已采集的交易日查看当日事件"),
-                    )
-                    .when(!dates.is_empty(), |this| this.child(date_tabs)),
+                            .child("幅度 · 广度 · 新鲜度 · 时段"),
+                    ),
             )
-            .when(self.replay_date.is_some(), |this| {
+            .when(top_signals.is_empty(), |this| {
                 this.child(
                     div()
                         .text_xs()
                         .text_color(c.muted_fg)
-                        .child(if timeline.is_empty() {
-                            "当日暂无事件数据".to_string()
-                        } else {
-                            format!("共 {} 条事件（最多展示 120 条）", timeline.len())
-                        }),
+                        .child("没有满足条件的信号"),
                 )
             })
-            .when(!rows.is_empty(), |this| {
+            .when(!top_signals.is_empty(), |this| {
+                this.child(v_flex().w_full().gap(px(6.)).children(signal_cards))
+            });
+        body.push(signals_section.into_any_element());
+
+        // 选中事件详情
+        if let Some(event) = selected_id.and_then(|id| {
+            events
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_i64) == Some(id))
+                .cloned()
+        }) {
+            let good = replay_event_good(&event);
+            let color = if good { c.up } else { c.down };
+            let name = replay_event_name(&event);
+            let minute = replay_event_minute(&event);
+            let pcp = replay_event_pcp(&event);
+            let symbol = s(&event, "symbol").to_string();
+            let kind = replay_kind_label(&event);
+            let stocks: Vec<Value> = event
+                .get("related_stocks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let same = stocks
+                .iter()
+                .filter(|stock| {
+                    let p = stock.get("pcp").and_then(Value::as_f64).unwrap_or(0.);
+                    if good {
+                        p > 0.
+                    } else {
+                        p < 0.
+                    }
+                })
+                .count();
+            let signal = signals.iter().find(|sig| {
+                sig.event.get("id").and_then(Value::as_i64)
+                    == event.get("id").and_then(Value::as_i64)
+            });
+            let score_text = signal
+                .map(|sig| sig.score.to_string())
+                .unwrap_or_else(|| "—".into());
+            let breadth_text = if stocks.is_empty() {
+                "—".into()
+            } else {
+                format!("{}/{}", same, stocks.len())
+            };
+            let repeat_text = signal
+                .map(|sig| {
+                    if sig.repeat == 0 {
+                        "1 次".to_string()
+                    } else {
+                        format!("{} 次", sig.repeat + 1)
+                    }
+                })
+                .unwrap_or_else(|| "—".into());
+            let mut stock_chips: Vec<AnyElement> = Vec::new();
+            for stock in stocks.iter().take(12) {
+                let stock_name = stock
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("—")
+                    .to_string();
+                let stock_pct = stock.get("pcp").and_then(Value::as_f64).unwrap_or(0.);
+                stock_chips.push(
+                    h_flex()
+                        .gap(px(4.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(c.hairline)
+                        .bg(c.surface)
+                        .child(div().text_xs().text_color(c.fg).child(stock_name))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(c.pct(Some(stock_pct)))
+                                .child(replay_format_pct(stock_pct)),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let mut detail_card = v_flex()
+                .w_full()
+                .gap(px(8.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(c.border)
+                .bg(c.elevated)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(c.fg)
+                                .child(name),
+                        )
+                        .child(common::chip(
+                            if good { "利好" } else { "利空" },
+                            color,
+                            c.muted,
+                        ))
+                        .child(div().text_xs().text_color(c.muted_fg).child(kind))
+                        .child(
+                            Button::new("replay-close-selected")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .tooltip("关闭详情")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.replay_selected = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(div().text_xs().text_color(c.secondary_fg).child(format!(
+                    "{} · {}{}",
+                    replay_format_trading_minute(minute),
+                    replay_format_pct(pcp),
+                    if symbol.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {symbol}")
+                    }
+                )))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(10.))
+                        .child(replay_metric("评分", score_text, c))
+                        .child(replay_metric("同向广度", breadth_text, c))
+                        .child(replay_metric("今日第", repeat_text, c)),
+                );
+            if !stock_chips.is_empty() {
+                detail_card = detail_card.child(
+                    v_flex()
+                        .gap(px(4.))
+                        .child(div().text_xs().text_color(c.muted_fg).child("关联股票"))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(6.))
+                                .flex_wrap()
+                                .children(stock_chips),
+                        ),
+                );
+            }
+            body.push(detail_card.into_any_element());
+        }
+
+        // 全部事件
+        let visible_count = self.replay_visible_count.max(1);
+        let mut event_rows: Vec<AnyElement> = Vec::new();
+        for (idx, event) in filtered.iter().take(visible_count).enumerate() {
+            let id = event.get("id").and_then(Value::as_i64);
+            let good = replay_event_good(event);
+            let color = if good { c.up } else { c.down };
+            let name = replay_event_name(event);
+            let minute = replay_event_minute(event);
+            let pcp = replay_event_pcp(event);
+            let active = id.is_some() && selected_id == id;
+            let future = minute > cursor;
+            event_rows.push(
+                h_flex()
+                    .id(SharedString::from(format!("replay-event-{idx}")))
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if active { c.primary } else { c.hairline })
+                    .bg(c.surface)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
+                    .when(future, |this| this.opacity(0.5))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.replay_jump(minute, id, cx);
+                    }))
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
+                    .child(
+                        div()
+                            .w(px(42.))
+                            .text_xs()
+                            .text_color(c.secondary_fg)
+                            .child(replay_format_trading_minute(minute)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .text_right()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(color)
+                            .child(replay_format_pct(pcp)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let remaining = filtered.len().saturating_sub(visible_count);
+        let events_section = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_baseline()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(c.fg)
+                            .child("全部事件"),
+                    )
+                    .child(div().text_xs().text_color(c.muted_fg).child(format!(
+                        "{} / {}",
+                        filtered.len(),
+                        events.len()
+                    ))),
+            )
+            .when(filtered.is_empty(), |this| {
                 this.child(
                     v_flex()
-                        .id("replay-events")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scrollbar()
-                        .child(table_view(
-                            "replay-table",
-                            &[("时间", 96.), ("事件", 0.)],
-                            rows,
-                        )),
+                        .w_full()
+                        .items_center()
+                        .gap(px(6.))
+                        .py(px(16.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child("当前筛选条件下没有事件"),
+                        )
+                        .child(
+                            Button::new("replay-clear-filters")
+                                .outline()
+                                .xsmall()
+                                .label("清除筛选")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.replay_direction = "all";
+                                    this.replay_min_pct = 0.0;
+                                    this.replay_selected = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
+            .when(!filtered.is_empty(), |this| {
+                this.child(v_flex().w_full().gap(px(4.)).children(event_rows))
+                    .when(remaining > 0, |this| {
+                        this.child(
+                            Button::new("replay-show-more")
+                                .outline()
+                                .xsmall()
+                                .label(format!("显示更多（剩余 {remaining} 条）"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.replay_visible_count += 80;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+            })
+            .child(
+                div()
+                    .pt(px(4.))
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child("点击热力图或信号跳转 · 拖动时间轴回放"),
+            );
+        body.push(events_section.into_any_element());
+
+        let scroll_body = v_flex()
+            .id("replay-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            .p(px(16.))
+            .gap(px(14.))
+            .children(body);
+
+        v_flex()
+            .size_full()
+            .bg(c.bg)
+            .text_color(c.fg)
+            .child(date_bar)
+            .child(controls)
+            .child(scroll_body)
             .into_any_element()
     }
 }
 
+const REPLAY_BUCKET_COUNT: usize = 48;
+const REPLAY_BEIJING_OFFSET: i64 = 8 * 3600;
+
+#[derive(Clone)]
+struct ReplayRotationCell {
+    event_id: i64,
+    pcp: f64,
+    good: bool,
+    count: u32,
+    minute: i32,
+}
+
+#[derive(Clone)]
+struct ReplayRotationRow {
+    name: String,
+    first_bucket: usize,
+    total: f64,
+    cells: Vec<Option<ReplayRotationCell>>,
+}
+
+struct ReplayRotation {
+    rows: Vec<ReplayRotationRow>,
+    max_abs: f64,
+}
+
+#[derive(Clone)]
+struct ReplaySignal {
+    event: Value,
+    name: String,
+    good: bool,
+    minute: i32,
+    pcp: f64,
+    score: i32,
+    breadth: f64,
+    repeat: usize,
+}
+
+#[derive(Clone)]
+struct ReplayIndexPoint {
+    label: String,
+    minute: i32,
+    pct: f64,
+}
+
+struct ReplayIndexSeries {
+    key: &'static str,
+    label: &'static str,
+    color: Hsla,
+    points: Vec<ReplayIndexPoint>,
+}
+
+fn replay_beijing_minute(ts: i64) -> i32 {
+    let seconds = (((ts + REPLAY_BEIJING_OFFSET) % 86400) + 86400) % 86400;
+    (seconds / 60) as i32
+}
+
+fn replay_beijing_date(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts + REPLAY_BEIJING_OFFSET, 0)
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+fn replay_to_trading_minute(minute: i32) -> i32 {
+    if minute <= 690 {
+        (minute - 570).clamp(0, 120)
+    } else if minute >= 780 {
+        (120 + minute - 780).clamp(120, 240)
+    } else {
+        120
+    }
+}
+
+fn replay_from_trading_minute(trading_minute: i32) -> i32 {
+    if trading_minute <= 120 {
+        570 + trading_minute
+    } else {
+        780 + (trading_minute - 120)
+    }
+}
+
+fn replay_format_trading_minute(trading_minute: i32) -> String {
+    let minute = replay_from_trading_minute(trading_minute);
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+fn replay_event_name(event: &Value) -> String {
+    let pick = |key: &str| {
+        event
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(value) = pick("plate_name") {
+        return value;
+    }
+    if let Some(value) = pick("stock_name") {
+        return value;
+    }
+    if let Some(value) = pick("symbol") {
+        return value;
+    }
+    if let Some(target) = pick("target") {
+        if !target.chars().all(|c| c.is_ascii_digit()) {
+            return target;
+        }
+    }
+    String::new()
+}
+
+fn replay_event_pcp(event: &Value) -> f64 {
+    event.get("pcp").and_then(Value::as_f64).unwrap_or(0.)
+}
+
+fn replay_event_minute(event: &Value) -> i32 {
+    let ts = event
+        .get("event_timestamp")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    replay_to_trading_minute(replay_beijing_minute(ts))
+}
+
+fn replay_event_good(event: &Value) -> bool {
+    event
+        .get("good_or_bad")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        == 1
+}
+
+fn replay_format_pct(pcp: f64) -> String {
+    let sign = if pcp >= 0. { "+" } else { "-" };
+    format!("{sign}{:.2}%", pcp.abs() * 100.)
+}
+
+fn replay_kind_label(event: &Value) -> &'static str {
+    if event
+        .get("plate_name")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        "板块异动"
+    } else if event
+        .get("stock_name")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        "个股异动"
+    } else {
+        "异动"
+    }
+}
+
+fn build_replay_rotation(events: &[&Value]) -> ReplayRotation {
+    let mut rows_map: HashMap<String, ReplayRotationRow> = HashMap::new();
+    for event in events {
+        let is_plate = event
+            .get("plate_name")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty());
+        if !is_plate {
+            continue;
+        }
+        let Some(pcp) = event.get("pcp").and_then(Value::as_f64) else {
+            continue;
+        };
+        let name = replay_event_name(event);
+        if name.is_empty() {
+            continue;
+        }
+        let minute = replay_event_minute(event);
+        let bucket = (minute / 5).clamp(0, REPLAY_BUCKET_COUNT as i32 - 1) as usize;
+        let good = replay_event_good(event);
+        let event_id = event.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let row = rows_map
+            .entry(name.clone())
+            .or_insert_with(|| ReplayRotationRow {
+                name,
+                first_bucket: bucket,
+                total: 0.,
+                cells: vec![None; REPLAY_BUCKET_COUNT],
+            });
+        row.first_bucket = row.first_bucket.min(bucket);
+        row.total += pcp.abs();
+        match &mut row.cells[bucket] {
+            Some(cell) => {
+                cell.count += 1;
+                if pcp.abs() > cell.pcp.abs() {
+                    cell.pcp = pcp;
+                    cell.good = good;
+                    cell.minute = minute;
+                    cell.event_id = event_id;
+                }
+            }
+            None => {
+                row.cells[bucket] = Some(ReplayRotationCell {
+                    event_id,
+                    pcp,
+                    good,
+                    count: 1,
+                    minute,
+                });
+            }
+        }
+    }
+    let mut rows: Vec<ReplayRotationRow> = rows_map.into_values().collect();
+    rows.sort_by(|a, b| {
+        a.first_bucket.cmp(&b.first_bucket).then_with(|| {
+            b.total
+                .partial_cmp(&a.total)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    let max_abs = rows
+        .iter()
+        .flat_map(|row| row.cells.iter().flatten())
+        .map(|cell| cell.pcp.abs())
+        .fold(0.005_f64, f64::max);
+    ReplayRotation { rows, max_abs }
+}
+
+fn build_replay_signals(events: &[&Value]) -> Vec<ReplaySignal> {
+    let mut sorted: Vec<&Value> = events.to_vec();
+    sorted.sort_by_key(|event| {
+        event
+            .get("event_timestamp")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    });
+    let mut repeats: HashMap<String, usize> = HashMap::new();
+    let mut signals: Vec<ReplaySignal> = Vec::new();
+    for event in sorted {
+        let name = replay_event_name(event);
+        if name.is_empty() {
+            continue;
+        }
+        let Some(pcp) = event.get("pcp").and_then(Value::as_f64) else {
+            continue;
+        };
+        let repeat = *repeats.get(&name).unwrap_or(&0);
+        repeats.insert(name.clone(), repeat + 1);
+        let good = replay_event_good(event);
+        let stocks = event.get("related_stocks").and_then(Value::as_array);
+        let (same, total) = match stocks {
+            Some(list) => {
+                let same = list
+                    .iter()
+                    .filter(|stock| {
+                        let p = stock.get("pcp").and_then(Value::as_f64).unwrap_or(0.);
+                        if good {
+                            p > 0.
+                        } else {
+                            p < 0.
+                        }
+                    })
+                    .count();
+                (same, list.len())
+            }
+            None => (0, 0),
+        };
+        let breadth = if total > 0 {
+            same as f64 / total as f64
+        } else {
+            0.5
+        };
+        let amplitude = (pcp.abs() / 0.05).min(1.);
+        let novelty = if repeat == 0 {
+            1.
+        } else {
+            1. / (1. + repeat as f64 * 0.6)
+        };
+        let minute = replay_event_minute(event);
+        let time_weight = 1. - (minute as f64 / 240.) * 0.35;
+        let score = (100. * (0.35 * amplitude + 0.25 * breadth + 0.2 * novelty + 0.2 * time_weight))
+            .round() as i32;
+        signals.push(ReplaySignal {
+            event: (*event).clone(),
+            name,
+            good,
+            minute,
+            pcp,
+            score,
+            breadth,
+            repeat,
+        });
+    }
+    signals.sort_by(|a, b| b.score.cmp(&a.score).then(a.minute.cmp(&b.minute)));
+    signals
+}
+
+fn replay_index_series(detail: &Value, c: Palette) -> Vec<ReplayIndexSeries> {
+    let date = s(detail, "date");
+    let Some(index) = detail.get("index") else {
+        return Vec::new();
+    };
+    let specs = [
+        ("sh", "上证", c.primary),
+        ("sz", "深成", c.info),
+        ("cyb", "创业板", c.warning),
+    ];
+    let mut out = Vec::new();
+    for (key, label, color) in specs {
+        let Some(ticks) = index.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        let parsed: Vec<(i64, f64)> = ticks
+            .iter()
+            .filter_map(|tick| {
+                let ts = tick.get("tick_at").and_then(Value::as_i64)?;
+                let close = tick.get("close_px").and_then(Value::as_f64)?;
+                if replay_beijing_date(ts) != date {
+                    return None;
+                }
+                Some((ts, close))
+            })
+            .collect();
+        let Some(base) = parsed.first().map(|(_, close)| *close) else {
+            continue;
+        };
+        if base <= 0. {
+            continue;
+        }
+        let mut by_minute: std::collections::BTreeMap<i32, f64> = std::collections::BTreeMap::new();
+        for (ts, close) in parsed {
+            let minute = replay_to_trading_minute(replay_beijing_minute(ts));
+            by_minute.insert(minute, (close / base - 1.) * 100.);
+        }
+        let points: Vec<ReplayIndexPoint> = by_minute
+            .into_iter()
+            .map(|(minute, pct)| ReplayIndexPoint {
+                label: replay_format_trading_minute(minute),
+                minute,
+                pct,
+            })
+            .collect();
+        out.push(ReplayIndexSeries {
+            key,
+            label,
+            color,
+            points,
+        });
+    }
+    out
+}
+
+fn replay_index_chart(series: &ReplayIndexSeries, cursor: i32, c: Palette) -> AnyElement {
+    let active = series
+        .points
+        .iter()
+        .rev()
+        .find(|point| point.minute <= cursor);
+    let pct_text = active
+        .map(|point| replay_format_pct(point.pct / 100.0))
+        .unwrap_or_else(|| "—".into());
+    let pct_color = active
+        .map(|point| c.pct(Some(point.pct)))
+        .unwrap_or(c.muted_fg);
+    let chart = LineChart::new(series.points.clone())
+        .id(SharedString::from(format!("replay-index-{}", series.key)))
+        .x(|point: &ReplayIndexPoint| point.label.clone())
+        .y(|point: &ReplayIndexPoint| point.pct)
+        .linear()
+        .stroke(series.color)
+        .x_axis(false)
+        .y_axis(false)
+        .grid(false)
+        .interactive(false)
+        .appear(false)
+        .y_padding(4., 4.);
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(series.color))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.secondary_fg)
+                        .child(series.label),
+                )
+                .child(div().text_xs().text_color(pct_color).child(pct_text)),
+        )
+        .child(div().w_full().h(px(78.)).child(chart))
+        .into_any_element()
+}
+
+fn replay_metric(label: &'static str, value: String, c: Palette) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(c.hairline)
+        .bg(c.surface)
+        .child(div().text_xs().text_color(c.muted_fg).child(label))
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(c.fg)
+                .child(value),
+        )
+        .into_any_element()
+}
+
 impl Render for MarketView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
+        let cursor = self.replay_cursor as f32;
+        if (self.replay_slider.read(cx).value().start() - cursor).abs() > 0.01 {
+            self.replay_slider.update(cx, |state, cx| {
+                state.set_value(cursor, window, cx);
+            });
+        }
         if self.detail.is_none() {
             let body = self.render_tab_body(cx);
             return v_flex()
@@ -1767,6 +3635,172 @@ fn scroll_table(child: AnyElement) -> AnyElement {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn metric_card(label: &'static str, value: String, color: Hsla, c: Palette) -> AnyElement {
+    v_flex()
+        .gap(px(2.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(c.border)
+        .bg(c.elevated)
+        .child(div().text_xs().text_color(c.muted_fg).child(label))
+        .child(div().text_sm().text_color(color).font_medium().child(value))
+        .into_any_element()
+}
+
+fn seat_table(
+    title: &'static str,
+    title_color: Hsla,
+    seats: &[Value],
+    is_buy: bool,
+    c: Palette,
+) -> AnyElement {
+    let mut rows: Vec<TableRow> = Vec::new();
+    for (idx, seat) in seats.iter().enumerate() {
+        let dept = s(seat, "dept_name").to_string();
+        let buy = num(seat, "buy_amt");
+        let sell = num(seat, "sell_amt");
+        let net = num(seat, "net_amt");
+        let net_color = match net {
+            Some(v) if v > 0. => c.up,
+            Some(v) if v < 0. => c.down,
+            _ => c.fg,
+        };
+        let (first_amt, second_amt) = if is_buy { (buy, sell) } else { (sell, buy) };
+        let cells = vec![
+            common::cell_text(dept, c.fg, 0., false),
+            common::cell_text(
+                format_seat_amount(first_amt),
+                if is_buy { c.up } else { c.down },
+                110.,
+                true,
+            ),
+            common::cell_text(
+                format_seat_amount(second_amt),
+                if is_buy { c.down } else { c.up },
+                110.,
+                true,
+            ),
+            common::cell_text(format_seat_amount(net), net_color, 110., true),
+        ];
+        rows.push(common::table_row(
+            SharedString::from(format!("seat-{title}-{idx}")),
+            c.hover,
+            cells,
+        ));
+    }
+    v_flex()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_sm()
+                .font_medium()
+                .text_color(title_color)
+                .child(format!("{title} {}", seats.len())),
+        )
+        .child(table_view(
+            "seat-table",
+            &[
+                ("营业部", 0.),
+                (if is_buy { "买入" } else { "卖出" }, 110.),
+                (if is_buy { "卖出" } else { "买入" }, 110.),
+                ("净额", 110.),
+            ],
+            rows,
+        ))
+        .into_any_element()
+}
+
+fn format_seat_amount(value: Option<f64>) -> String {
+    match value {
+        Some(v) if v.is_finite() => {
+            let yi = v / 1e8;
+            format!("{}{:.2} 亿", if yi >= 0. { "+" } else { "" }, yi)
+        }
+        _ => "—".into(),
+    }
+}
+
+fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palette) -> TableRow {
+    let name = s(item, "name").to_string();
+    let code = s(item, "code").to_string();
+    let trade_date = s(item, "trade_date").chars().take(10).collect::<String>();
+    let pct = num(item, "change_rate");
+    let net = num(item, "billboard_net_amt");
+    let deal = num(item, "billboard_deal_amt");
+    let turnover = num(item, "turnover_rate");
+    let reason = s(item, "explanation").to_string();
+    let make_handler = || {
+        let weak = weak.clone();
+        let item = item.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            if let Some(view) = weak.upgrade() {
+                let item = item.clone();
+                view.update(cx, |this, cx| this.open_dragon_detail(item, cx));
+            }
+        }
+    };
+    let first_content = v_flex()
+        .min_w_0()
+        .gap(px(1.))
+        .child(div().text_sm().child(name))
+        .child(
+            div()
+                .text_xs()
+                .text_color(c.muted_fg)
+                .child(format!("{code} · {trade_date}")),
+        )
+        .when(!reason.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .truncate()
+                    .child(reason),
+            )
+        });
+    let data_cells = vec![
+        (format::fmt_price(num(item, "close_price")), c.pct(pct), 70.),
+        (
+            pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+            c.pct(pct),
+            78.,
+        ),
+        (
+            format::fmt_yuan_compact(net.unwrap_or(0.)),
+            c.pct(net),
+            100.,
+        ),
+        (format::fmt_compact(deal), c.fg, 90.),
+        (
+            turnover
+                .map(|v| format!("{v:.2}%"))
+                .unwrap_or_else(|| "—".into()),
+            c.fg,
+            64.,
+        ),
+    ];
+    let mut cells = vec![common::cell_clickable(
+        SharedString::from(format!("lhb-{idx}-name")),
+        first_content,
+        0.0,
+        false,
+        make_handler(),
+    )];
+    for (col, (text, color, width)) in data_cells.into_iter().enumerate() {
+        cells.push(common::cell_clickable(
+            SharedString::from(format!("lhb-{idx}-c{col}")),
+            div().text_sm().text_color(color).child(text),
+            width,
+            true,
+            make_handler(),
+        ));
+    }
+    common::table_row(SharedString::from(format!("lhb-row-{idx}")), c.hover, cells)
+}
+
 fn stock_row(
     weak: &WeakEntity<MarketView>,
     prefix: &'static str,

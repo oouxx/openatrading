@@ -305,6 +305,14 @@ impl Backend {
         )
     }
 
+    pub fn plate_detail(
+        &self,
+        plate_code: String,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.state.clone();
+        self.run_future(async move { handlers::get_plate_detail_data(&state, &plate_code).await })
+    }
+
     pub fn stock_fund_flow_detail(
         &self,
         symbol: String,
@@ -427,6 +435,18 @@ impl Backend {
         self.run_future(async move { handlers::get_dragon_tiger_detail_data(&state, None).await })
     }
 
+    pub fn dragon_tiger_stock_seat(
+        &self,
+        code: String,
+        date: String,
+        flag: String,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.state.clone();
+        self.run_future(async move {
+            handlers::get_dragon_tiger_stock_seat_data(&state, &code, &date, &flag).await
+        })
+    }
+
     pub fn dapan_abnormal(
         &self,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
@@ -467,6 +487,16 @@ impl Backend {
         )
     }
 
+    pub fn refresh_replay_day(
+        &self,
+        date: String,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.state.clone();
+        self.run_future(async move {
+            handlers::refresh_replay_day_data(&state, Some(date.as_str())).await
+        })
+    }
+
     // ── 行情流（直接订阅 MarketStreamHub）────────────────────────────────
 
     pub fn subscribe_realtime(
@@ -501,10 +531,7 @@ impl Backend {
     ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
         self.subscribe_hub_stream(
             move |state, symbols| async move {
-                openatrading_web::web::subscribe_kline_stream(
-                    &state, symbols, &period, count,
-                )
-                .await
+                openatrading_web::web::subscribe_kline_stream(&state, symbols, &period, count).await
             },
             vec![symbol],
         )
@@ -622,6 +649,27 @@ impl Backend {
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         let state = self.state.clone();
         self.run_future(async move { handlers::get_role_history_data(&state, &name, limit).await })
+    }
+
+    pub fn role_pnl_calendar(
+        &self,
+        name: String,
+        from: Option<String>,
+        to: Option<String>,
+        granularity: Option<String>,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.state.clone();
+        self.run_future(async move {
+            handlers::get_role_pnl_calendar_data(
+                &state,
+                &name,
+                from.as_deref(),
+                to.as_deref(),
+                granularity.as_deref(),
+            )
+            .await
+            .map_err(|(_, message)| message)
+        })
     }
 
     pub fn place_order(
@@ -889,9 +937,7 @@ impl Backend {
                 .build()
                 .map_err(|e| format!("检查更新失败：{e}"))?;
             let resp = client
-                .get(
-                    "https://github.com/oouxx/openatrading/releases/latest/download/latest.json",
-                )
+                .get("https://github.com/oouxx/openatrading/releases/latest/download/latest.json")
                 .header("User-Agent", "openatrading-desktop")
                 .send()
                 .await
@@ -1422,7 +1468,6 @@ async fn bootstrap_gateway() -> Result<Arc<AppState>> {
         app_secret: None,
     }))
 }
-
 
 fn version_greater(candidate: &str, current: &str) -> bool {
     let parse = |value: &str| -> Vec<u64> {

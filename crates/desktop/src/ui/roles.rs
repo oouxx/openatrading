@@ -1,7 +1,9 @@
 //! 模拟盘页：角色账户、持仓、成交流水、平仓记录与下单面板。
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use chrono::{Datelike, NaiveDate};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -11,11 +13,13 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+    chart::LineChart,
     form::{field, v_form},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
+    tab::{Tab, TabBar},
     table::{Table, TableCell, TableRow},
     v_flex, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
 };
@@ -28,6 +32,150 @@ use crate::state::ActiveStockState;
 use crate::theme::palette;
 use crate::ui::common;
 use crate::ui::streams::{normalize_symbol, pick_symbol_payload};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoleTab {
+    Positions,
+    Trades,
+    Closed,
+    Performance,
+}
+
+impl RoleTab {
+    const ALL: [RoleTab; 4] = [
+        RoleTab::Positions,
+        RoleTab::Trades,
+        RoleTab::Closed,
+        RoleTab::Performance,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            RoleTab::Positions => "当前持仓",
+            RoleTab::Trades => "成交流水",
+            RoleTab::Closed => "平仓记录",
+            RoleTab::Performance => "区间收益",
+        }
+    }
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+    fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or(RoleTab::Positions)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PnlDimension {
+    Today,
+    Month,
+    Quarter,
+    Year,
+    All,
+    Custom,
+}
+
+impl PnlDimension {
+    const ALL: [PnlDimension; 6] = [
+        PnlDimension::Today,
+        PnlDimension::Month,
+        PnlDimension::Quarter,
+        PnlDimension::Year,
+        PnlDimension::All,
+        PnlDimension::Custom,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            PnlDimension::Today => "当日",
+            PnlDimension::Month => "本月",
+            PnlDimension::Quarter => "近三月",
+            PnlDimension::Year => "今年",
+            PnlDimension::All => "全部",
+            PnlDimension::Custom => "自定义",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PnlView {
+    Curve,
+    Calendar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PnlMetric {
+    Pct,
+    Amount,
+    Equity,
+}
+
+impl PnlMetric {
+    fn label(self) -> &'static str {
+        match self {
+            PnlMetric::Pct => "收益率",
+            PnlMetric::Amount => "盈亏金额",
+            PnlMetric::Equity => "总资产",
+        }
+    }
+    fn calendar_label(self) -> &'static str {
+        match self {
+            PnlMetric::Pct => "每日收益",
+            PnlMetric::Amount => "每日盈亏",
+            PnlMetric::Equity => "总资产",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PnlChartPoint {
+    label: String,
+    value: f64,
+}
+
+fn today_str() -> String {
+    openatrading_core::utils::time::beijing_now()
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn last_day_of_month(year: i32, month: i32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+fn add_months(date: &str, delta: i32) -> String {
+    let year: i32 = date.get(..4).and_then(|v| v.parse().ok()).unwrap_or(2024);
+    let month: i32 = date.get(5..7).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let day: u32 = date.get(8..10).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let total = year * 12 + (month - 1) + delta;
+    let new_year = total.div_euclid(12);
+    let new_month = total.rem_euclid(12) + 1;
+    let new_day = day.min(last_day_of_month(new_year, new_month));
+    format!("{new_year:04}-{new_month:02}-{new_day:02}")
+}
+
+fn month_end(month: &str) -> String {
+    let year: i32 = month.get(..4).and_then(|v| v.parse().ok()).unwrap_or(2024);
+    let mon: i32 = month.get(5..7).and_then(|v| v.parse().ok()).unwrap_or(1);
+    format!("{month}-{:02}", last_day_of_month(year, mon))
+}
+
+fn month_start(date: &str) -> String {
+    format!("{}-01", date.get(..7).unwrap_or(date))
+}
 
 #[derive(Clone, Debug)]
 struct RoleEntry {
@@ -70,6 +218,18 @@ pub struct RolesView {
     data_loading: bool,
     data_error: Option<String>,
     data_gen: u64,
+    role_tab: RoleTab,
+    // PnL analysis
+    pnl: Option<Value>,
+    pnl_loading: bool,
+    pnl_error: Option<String>,
+    pnl_dimension: PnlDimension,
+    pnl_view: PnlView,
+    pnl_metric: PnlMetric,
+    pnl_month: String,
+    pnl_from: Entity<InputState>,
+    pnl_to: Entity<InputState>,
+    pnl_gen: u64,
     // Create form
     show_create: bool,
     new_name: Entity<InputState>,
@@ -136,6 +296,18 @@ impl RolesView {
         let trade_shares =
             cx.new(|cx| InputState::new(window, cx).placeholder("股数（100 的整数倍）"));
         let trade_price = cx.new(|cx| InputState::new(window, cx).placeholder("成交价"));
+        let today = today_str();
+        let month = today.get(..7).unwrap_or("").to_string();
+        let pnl_from = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("开始日期 YYYY-MM-DD")
+                .default_value(month_start(&today))
+        });
+        let pnl_to = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("结束日期 YYYY-MM-DD")
+                .default_value(today.clone())
+        });
         let sym_sub = cx.subscribe_in(
             &trade_symbol,
             window,
@@ -146,7 +318,12 @@ impl RolesView {
                 }
             },
         );
-        let active_sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
+        let active_sub = cx.observe_in(&active_stock, window, |this, _, window, cx| {
+            if this.trade_only {
+                this.sync_trade_stock(window, cx);
+            }
+            cx.notify();
+        });
         let mut view = Self {
             backend,
             active_stock,
@@ -163,6 +340,17 @@ impl RolesView {
             data_loading: false,
             data_error: None,
             data_gen: 0,
+            role_tab: RoleTab::Positions,
+            pnl: None,
+            pnl_loading: false,
+            pnl_error: None,
+            pnl_dimension: PnlDimension::Month,
+            pnl_view: PnlView::Curve,
+            pnl_metric: PnlMetric::Pct,
+            pnl_month: month,
+            pnl_from,
+            pnl_to,
+            pnl_gen: 0,
             show_create: false,
             new_name,
             new_display,
@@ -181,8 +369,53 @@ impl RolesView {
             trade_guard: None,
             _subs: vec![sym_sub, active_sub],
         };
+        if view.trade_only {
+            view.sync_trade_stock(window, cx);
+        }
         view.load_roles(cx);
         view
+    }
+
+    fn sync_trade_stock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self
+            .active_stock
+            .read(cx)
+            .stock
+            .clone()
+            .map(|stock| (normalize_symbol(&stock.code), stock.name));
+        let current = self
+            .picked_symbol
+            .as_ref()
+            .map(|(code, name)| (normalize_symbol(code), name.clone()));
+        if current == next {
+            return;
+        }
+        self.picked_symbol = next.clone();
+        self.trade_results.clear();
+        self.trade_message = None;
+        self.trade_quote = None;
+        match next {
+            Some((symbol, name)) => {
+                let display = format!("{name} {symbol}");
+                self.trade_symbol.update(cx, |state, cx| {
+                    state.set_value(display, window, cx);
+                });
+                self.trade_price.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                self.subscribe_trade_quote(symbol, window, cx);
+            }
+            None => {
+                self.trade_symbol.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                self.trade_price.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                self.trade_guard = None;
+            }
+        }
+        cx.notify();
     }
 
     fn load_roles(&mut self, cx: &mut Context<Self>) {
@@ -278,8 +511,83 @@ impl RolesView {
         self.positions.clear();
         self.trades.clear();
         self.closed.clear();
+        self.pnl = None;
+        self.pnl_error = None;
         self.trade_message = None;
         self.load_role_data(cx);
+        if self.role_tab == RoleTab::Performance {
+            self.load_pnl(cx);
+        }
+        cx.notify();
+    }
+
+    fn set_role_tab(&mut self, tab: RoleTab, cx: &mut Context<Self>) {
+        self.role_tab = tab;
+        if tab == RoleTab::Performance {
+            self.load_pnl(cx);
+        }
+        cx.notify();
+    }
+
+    fn pnl_range(&self, cx: &Context<Self>) -> (String, String) {
+        let today = today_str();
+        if self.pnl_view == PnlView::Calendar {
+            let from = format!("{}-01", self.pnl_month);
+            let end = month_end(&self.pnl_month);
+            let to = if end > today { today } else { end };
+            return (from, to);
+        }
+        match self.pnl_dimension {
+            PnlDimension::Today => (today.clone(), today),
+            PnlDimension::Month => (month_start(&today), today),
+            PnlDimension::Quarter => (add_months(&today, -3), today),
+            PnlDimension::Year => (format!("{}-01-01", &today[..4]), today),
+            PnlDimension::All => ("2000-01-01".into(), today),
+            PnlDimension::Custom => {
+                let from = self.pnl_from.read(cx).value().trim().to_string();
+                let to = self.pnl_to.read(cx).value().trim().to_string();
+                (
+                    if from.is_empty() {
+                        month_start(&today)
+                    } else {
+                        from
+                    },
+                    if to.is_empty() { today } else { to },
+                )
+            }
+        }
+    }
+
+    fn load_pnl(&mut self, cx: &mut Context<Self>) {
+        let Some(role) = self.selected.clone() else {
+            return;
+        };
+        self.pnl_gen = self.pnl_gen.wrapping_add(1);
+        let gen = self.pnl_gen;
+        self.pnl_loading = true;
+        self.pnl_error = None;
+        let (from, to) = self.pnl_range(cx);
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend
+                .role_pnl_calendar(role, Some(from), Some(to), Some("day".to_string()))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.pnl_gen != gen {
+                    return;
+                }
+                view.pnl_loading = false;
+                match res {
+                    Ok(value) => {
+                        view.pnl = Some(value);
+                        view.pnl_error = None;
+                    }
+                    Err(e) => view.pnl_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -740,9 +1048,10 @@ impl RolesView {
             .find(|r| Some(r.name.as_str()) == self.selected.as_deref())
             .cloned();
 
-        let mut content: Vec<AnyElement> = Vec::new();
+        let mut fixed: Vec<AnyElement> = Vec::new();
+        let mut body: Vec<AnyElement> = Vec::new();
 
-        content.push(
+        fixed.push(
             h_flex()
                 .w_full()
                 .gap(px(10.))
@@ -802,7 +1111,7 @@ impl RolesView {
             if !role.readonly {
                 let name_reset = role.name.clone();
                 let name_del = role.name.clone();
-                content.push(
+                fixed.push(
                     h_flex()
                         .w_full()
                         .gap(px(6.))
@@ -833,320 +1142,1004 @@ impl RolesView {
             }
         }
 
+        fixed.push(
+            TabBar::new("roles-tabs")
+                .w_full()
+                .underline()
+                .selected_index(self.role_tab.index())
+                .on_click(cx.listener(|this, ix: &usize, _window, cx| {
+                    this.set_role_tab(RoleTab::from_index(*ix), cx);
+                }))
+                .children(RoleTab::ALL.iter().map(|tab| Tab::new().label(tab.label())))
+                .into_any_element(),
+        );
+
         let weak = cx.weak_entity();
 
-        // Positions
-        let mut pos_rows: Vec<TableRow> = Vec::new();
-        for (idx, p) in self.positions.iter().enumerate() {
-            let symbol = js(p, "symbol").to_string();
-            let name = js(p, "stock_name").to_string();
-            let shares = p.get("shares").and_then(Value::as_f64).unwrap_or(0.);
-            let available = p
-                .get("available_shares")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.);
-            let cost = p.get("cost_price").and_then(Value::as_f64).unwrap_or(0.);
-            let last = p.get("last_price").and_then(Value::as_f64);
-            let mv = p.get("market_value").and_then(Value::as_f64);
-            let pnl = p.get("unrealized_pnl").and_then(Value::as_f64);
-            let pct = p.get("unrealized_pct").and_then(Value::as_f64);
-            let weak_click = weak.clone();
-            let click_code = symbol.clone();
-            let click_name = name.clone();
-            let handler = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                if let Some(view) = weak_click.upgrade() {
-                    let code = click_code.clone();
-                    let name = click_name.clone();
-                    view.update(cx, |this, cx| {
-                        this.active_stock.update(cx, |state, cx| {
-                            state.set(code, name, cx);
+        if self.role_tab == RoleTab::Positions {
+            // Positions
+            let mut pos_rows: Vec<TableRow> = Vec::new();
+            for (idx, p) in self.positions.iter().enumerate() {
+                let symbol = js(p, "symbol").to_string();
+                let name = js(p, "stock_name").to_string();
+                let shares = p.get("shares").and_then(Value::as_f64).unwrap_or(0.);
+                let available = p
+                    .get("available_shares")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.);
+                let cost = p.get("cost_price").and_then(Value::as_f64).unwrap_or(0.);
+                let last = p.get("last_price").and_then(Value::as_f64);
+                let mv = p.get("market_value").and_then(Value::as_f64);
+                let pnl = p.get("unrealized_pnl").and_then(Value::as_f64);
+                let pct = p.get("unrealized_pct").and_then(Value::as_f64);
+                let weak_click = weak.clone();
+                let click_code = symbol.clone();
+                let click_name = name.clone();
+                let handler = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                    if let Some(view) = weak_click.upgrade() {
+                        let code = click_code.clone();
+                        let name = click_name.clone();
+                        view.update(cx, |this, cx| {
+                            this.active_stock.update(cx, |state, cx| {
+                                state.set(code, name, cx);
+                            });
                         });
-                    });
-                }
-            };
-            let first = v_flex()
-                .min_w_0()
-                .child(div().text_sm().child(name))
-                .child(div().text_xs().text_color(c.muted_fg).child(symbol.clone()));
-            let cells = vec![
-                common::cell_clickable(
-                    SharedString::from(format!("pos-{idx}-name")),
-                    first,
-                    0.0,
-                    false,
-                    handler,
-                ),
-                TableCell::new().w(px(104.)).child(
-                    v_flex()
-                        .gap(px(1.))
-                        .child(div().text_sm().child(format!("{shares:.0}")))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted_fg)
-                                .child(format!("可卖 {available:.0}")),
-                        ),
-                ),
-                TableCell::new().w(px(108.)).child(
-                    v_flex()
-                        .gap(px(1.))
-                        .child(div().text_sm().child(format!("{cost:.2}")))
-                        .child(
-                            div().text_xs().text_color(c.pct(pct)).child(
-                                last.map(|v| format!("{v:.2}"))
-                                    .unwrap_or_else(|| "—".into()),
+                    }
+                };
+                let first = v_flex()
+                    .min_w_0()
+                    .child(div().text_sm().child(name))
+                    .child(div().text_xs().text_color(c.muted_fg).child(symbol.clone()));
+                let cells = vec![
+                    common::cell_clickable(
+                        SharedString::from(format!("pos-{idx}-name")),
+                        first,
+                        0.0,
+                        false,
+                        handler,
+                    ),
+                    TableCell::new().w(px(104.)).child(
+                        v_flex()
+                            .gap(px(1.))
+                            .child(div().text_sm().child(format!("{shares:.0}")))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child(format!("可卖 {available:.0}")),
                             ),
-                        ),
-                ),
-                common::cell_text(format::fmt_compact(mv), c.fg, 100., true),
-                TableCell::new().w(px(130.)).child(
-                    v_flex()
-                        .items_end()
-                        .gap(px(1.))
-                        .child(
-                            div().text_sm().text_color(c.pct(pnl)).child(
-                                pnl.map(format::fmt_signed_money)
-                                    .unwrap_or_else(|| "—".into()),
+                    ),
+                    TableCell::new().w(px(108.)).child(
+                        v_flex()
+                            .gap(px(1.))
+                            .child(div().text_sm().child(format!("{cost:.2}")))
+                            .child(
+                                div().text_xs().text_color(c.pct(pct)).child(
+                                    last.map(|v| format!("{v:.2}"))
+                                        .unwrap_or_else(|| "—".into()),
+                                ),
                             ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.pct(pct))
-                                .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
-                        ),
-                ),
-            ];
-            pos_rows.push(common::table_row(
-                SharedString::from(format!("pos-{idx}-{symbol}")),
-                c.hover,
-                cells,
-            ));
+                    ),
+                    common::cell_text(format::fmt_compact(mv), c.fg, 100., true),
+                    TableCell::new().w(px(130.)).child(
+                        v_flex()
+                            .items_end()
+                            .gap(px(1.))
+                            .child(
+                                div().text_sm().text_color(c.pct(pnl)).child(
+                                    pnl.map(format::fmt_signed_money)
+                                        .unwrap_or_else(|| "—".into()),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c.pct(pct))
+                                    .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                            ),
+                    ),
+                ];
+                pos_rows.push(common::table_row(
+                    SharedString::from(format!("pos-{idx}-{symbol}")),
+                    c.hover,
+                    cells,
+                ));
+            }
+            if pos_rows.is_empty() {
+                pos_rows.push(common::table_row(
+                    "pos-empty",
+                    c.hover,
+                    vec![TableCell::new()
+                        .col_span(5)
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("当前空仓")],
+                ));
+            }
+            body.push(
+                GroupBox::new()
+                    .outline()
+                    .title(section_title("持仓", c))
+                    .content_style(StyleRefinement::default().p_0())
+                    .child(
+                        Table::new()
+                            .id("positions-table")
+                            .child(common::table_header(&[
+                                ("名称 / 代码", 0.0),
+                                ("持仓 / 可卖", 104.),
+                                ("成本 / 现价", 108.),
+                                ("市值", 100.),
+                                ("浮动盈亏", 130.),
+                            ]))
+                            .child(common::table_body(pos_rows)),
+                    )
+                    .into_any_element(),
+            );
         }
-        if pos_rows.is_empty() {
-            pos_rows.push(common::table_row(
-                "pos-empty",
-                c.hover,
-                vec![TableCell::new()
-                    .col_span(5)
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .child("当前空仓")],
-            ));
-        }
-        content.push(
-            GroupBox::new()
-                .outline()
-                .title(section_title("持仓", c))
-                .content_style(StyleRefinement::default().p_0())
-                .child(
-                    Table::new()
-                        .id("positions-table")
-                        .child(common::table_header(&[
-                            ("名称 / 代码", 0.0),
-                            ("持仓 / 可卖", 104.),
-                            ("成本 / 现价", 108.),
-                            ("市值", 100.),
-                            ("浮动盈亏", 130.),
-                        ]))
-                        .child(common::table_body(pos_rows)),
-                )
-                .into_any_element(),
-        );
 
-        // Trades
-        let mut trade_rows: Vec<TableRow> = Vec::new();
-        for (idx, t) in self.trades.iter().enumerate() {
-            let side = js(t, "side");
-            let pnl = t.get("realized_pnl").and_then(Value::as_f64);
-            let cells = vec![
-                common::cell_text(
-                    format::format_trade_time(js(t, "traded_at")),
-                    c.muted_fg,
-                    132.,
-                    false,
-                ),
-                common::cell_stacked(
-                    js(t, "stock_name").to_string(),
-                    js(t, "symbol").to_string(),
-                    None,
-                    c.fg,
-                    c.muted_fg,
-                ),
-                common::cell_text(
-                    if side == "buy" { "买入" } else { "卖出" },
-                    if side == "buy" { c.up } else { c.down },
-                    54.,
-                    false,
-                ),
-                common::cell_text(
-                    format!(
-                        "{:.2}",
-                        t.get("price").and_then(Value::as_f64).unwrap_or(0.)
+        if self.role_tab == RoleTab::Trades {
+            // Trades
+            let mut trade_rows: Vec<TableRow> = Vec::new();
+            for (idx, t) in self.trades.iter().enumerate() {
+                let side = js(t, "side");
+                let pnl = t.get("realized_pnl").and_then(Value::as_f64);
+                let cells = vec![
+                    common::cell_text(
+                        format::format_trade_time(js(t, "traded_at")),
+                        c.muted_fg,
+                        132.,
+                        false,
                     ),
-                    c.fg,
-                    80.,
-                    true,
-                ),
-                common::cell_text(
-                    format!(
-                        "{:.0}",
-                        t.get("shares").and_then(Value::as_f64).unwrap_or(0.)
+                    common::cell_stacked(
+                        js(t, "stock_name").to_string(),
+                        js(t, "symbol").to_string(),
+                        None,
+                        c.fg,
+                        c.muted_fg,
                     ),
-                    c.fg,
-                    76.,
-                    true,
-                ),
-                common::cell_text(
-                    pnl.map(format::fmt_signed_money)
-                        .unwrap_or_else(|| "—".into()),
-                    c.pct(pnl),
-                    108.,
-                    true,
-                ),
-            ];
-            trade_rows.push(common::table_row(
-                SharedString::from(format!("trade-{idx}")),
-                c.hover,
-                cells,
-            ));
-        }
-        if trade_rows.is_empty() {
-            trade_rows.push(common::table_row(
-                "trade-empty",
-                c.hover,
-                vec![TableCell::new()
-                    .col_span(6)
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .child("暂无成交流水")],
-            ));
-        }
-        content.push(
-            GroupBox::new()
-                .outline()
-                .title(section_title("成交流水", c))
-                .content_style(StyleRefinement::default().p_0())
-                .child(
-                    Table::new()
-                        .id("trades-table")
-                        .child(common::table_header(&[
-                            ("时间", 132.),
-                            ("名称 / 代码", 0.0),
-                            ("方向", 54.),
-                            ("价格", 80.),
-                            ("股数", 76.),
-                            ("已实现盈亏", 108.),
-                        ]))
-                        .child(common::table_body(trade_rows)),
-                )
-                .into_any_element(),
-        );
-
-        // Closed positions
-        let mut closed_rows: Vec<TableRow> = Vec::new();
-        for (idx, h) in self.closed.iter().enumerate() {
-            let pnl = h.get("realized_pnl").and_then(Value::as_f64);
-            let pct = h.get("realized_pct").and_then(Value::as_f64);
-            let cells = vec![
-                common::cell_text(
-                    format::format_trade_time(js(h, "closed_at")),
-                    c.muted_fg,
-                    132.,
-                    false,
-                ),
-                common::cell_stacked(
-                    js(h, "stock_name").to_string(),
-                    js(h, "symbol").to_string(),
-                    None,
-                    c.fg,
-                    c.muted_fg,
-                ),
-                TableCell::new().w(px(108.)).child(
-                    v_flex()
-                        .items_end()
-                        .child(div().text_sm().child(format!(
+                    common::cell_text(
+                        if side == "buy" { "买入" } else { "卖出" },
+                        if side == "buy" { c.up } else { c.down },
+                        54.,
+                        false,
+                    ),
+                    common::cell_text(
+                        format!(
                             "{:.2}",
-                            h.get("cost_price").and_then(Value::as_f64).unwrap_or(0.)
-                        )))
-                        .child(div().text_xs().text_color(c.muted_fg).child(format!(
-                            "{:.2}",
-                            h.get("exit_price").and_then(Value::as_f64).unwrap_or(0.)
-                        ))),
-                ),
-                common::cell_text(
-                    format!(
-                        "{:.0}",
-                        h.get("shares").and_then(Value::as_f64).unwrap_or(0.)
-                    ),
-                    c.fg,
-                    76.,
-                    true,
-                ),
-                TableCell::new().w(px(130.)).child(
-                    v_flex()
-                        .items_end()
-                        .child(
-                            div().text_sm().text_color(c.pct(pnl)).child(
-                                pnl.map(format::fmt_signed_money)
-                                    .unwrap_or_else(|| "—".into()),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.pct(pct))
-                                .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                            t.get("price").and_then(Value::as_f64).unwrap_or(0.)
                         ),
-                ),
-            ];
-            closed_rows.push(common::table_row(
-                SharedString::from(format!("closed-{idx}")),
-                c.hover,
-                cells,
-            ));
+                        c.fg,
+                        80.,
+                        true,
+                    ),
+                    common::cell_text(
+                        format!(
+                            "{:.0}",
+                            t.get("shares").and_then(Value::as_f64).unwrap_or(0.)
+                        ),
+                        c.fg,
+                        76.,
+                        true,
+                    ),
+                    common::cell_text(
+                        pnl.map(format::fmt_signed_money)
+                            .unwrap_or_else(|| "—".into()),
+                        c.pct(pnl),
+                        108.,
+                        true,
+                    ),
+                ];
+                trade_rows.push(common::table_row(
+                    SharedString::from(format!("trade-{idx}")),
+                    c.hover,
+                    cells,
+                ));
+            }
+            if trade_rows.is_empty() {
+                trade_rows.push(common::table_row(
+                    "trade-empty",
+                    c.hover,
+                    vec![TableCell::new()
+                        .col_span(6)
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("暂无成交流水")],
+                ));
+            }
+            body.push(
+                GroupBox::new()
+                    .outline()
+                    .title(section_title("成交流水", c))
+                    .content_style(StyleRefinement::default().p_0())
+                    .child(
+                        Table::new()
+                            .id("trades-table")
+                            .child(common::table_header(&[
+                                ("时间", 132.),
+                                ("名称 / 代码", 0.0),
+                                ("方向", 54.),
+                                ("价格", 80.),
+                                ("股数", 76.),
+                                ("已实现盈亏", 108.),
+                            ]))
+                            .child(common::table_body(trade_rows)),
+                    )
+                    .into_any_element(),
+            );
         }
-        if closed_rows.is_empty() {
-            closed_rows.push(common::table_row(
-                "closed-empty",
-                c.hover,
-                vec![TableCell::new()
-                    .col_span(5)
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .child("暂无平仓记录")],
-            ));
+
+        if self.role_tab == RoleTab::Closed {
+            // Closed positions
+            let mut closed_rows: Vec<TableRow> = Vec::new();
+            for (idx, h) in self.closed.iter().enumerate() {
+                let pnl = h.get("realized_pnl").and_then(Value::as_f64);
+                let pct = h.get("realized_pct").and_then(Value::as_f64);
+                let cells = vec![
+                    common::cell_text(
+                        format::format_trade_time(js(h, "closed_at")),
+                        c.muted_fg,
+                        132.,
+                        false,
+                    ),
+                    common::cell_stacked(
+                        js(h, "stock_name").to_string(),
+                        js(h, "symbol").to_string(),
+                        None,
+                        c.fg,
+                        c.muted_fg,
+                    ),
+                    TableCell::new().w(px(108.)).child(
+                        v_flex()
+                            .items_end()
+                            .child(div().text_sm().child(format!(
+                                "{:.2}",
+                                h.get("cost_price").and_then(Value::as_f64).unwrap_or(0.)
+                            )))
+                            .child(div().text_xs().text_color(c.muted_fg).child(format!(
+                                "{:.2}",
+                                h.get("exit_price").and_then(Value::as_f64).unwrap_or(0.)
+                            ))),
+                    ),
+                    common::cell_text(
+                        format!(
+                            "{:.0}",
+                            h.get("shares").and_then(Value::as_f64).unwrap_or(0.)
+                        ),
+                        c.fg,
+                        76.,
+                        true,
+                    ),
+                    TableCell::new().w(px(130.)).child(
+                        v_flex()
+                            .items_end()
+                            .child(
+                                div().text_sm().text_color(c.pct(pnl)).child(
+                                    pnl.map(format::fmt_signed_money)
+                                        .unwrap_or_else(|| "—".into()),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c.pct(pct))
+                                    .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                            ),
+                    ),
+                ];
+                closed_rows.push(common::table_row(
+                    SharedString::from(format!("closed-{idx}")),
+                    c.hover,
+                    cells,
+                ));
+            }
+            if closed_rows.is_empty() {
+                closed_rows.push(common::table_row(
+                    "closed-empty",
+                    c.hover,
+                    vec![TableCell::new()
+                        .col_span(5)
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("暂无平仓记录")],
+                ));
+            }
+            body.push(
+                GroupBox::new()
+                    .outline()
+                    .title(section_title("平仓记录", c))
+                    .content_style(StyleRefinement::default().p_0())
+                    .child(
+                        Table::new()
+                            .id("closed-table")
+                            .child(common::table_header(&[
+                                ("平仓时间", 132.),
+                                ("名称 / 代码", 0.0),
+                                ("成本 / 卖出", 108.),
+                                ("股数", 76.),
+                                ("已实现盈亏", 130.),
+                            ]))
+                            .child(common::table_body(closed_rows)),
+                    )
+                    .into_any_element(),
+            );
         }
-        content.push(
-            GroupBox::new()
-                .outline()
-                .title(section_title("平仓记录", c))
-                .content_style(StyleRefinement::default().p_0())
-                .child(
-                    Table::new()
-                        .id("closed-table")
-                        .child(common::table_header(&[
-                            ("平仓时间", 132.),
-                            ("名称 / 代码", 0.0),
-                            ("成本 / 卖出", 108.),
-                            ("股数", 76.),
-                            ("已实现盈亏", 130.),
-                        ]))
-                        .child(common::table_body(closed_rows)),
-                )
-                .into_any_element(),
-        );
+
+        if self.role_tab == RoleTab::Performance {
+            body.push(self.render_pnl_panel(cx));
+        }
 
         v_flex()
-            .id("roles-scroll")
             .size_full()
-            .overflow_y_scrollbar()
-            .p(px(20.))
-            .gap(px(12.))
-            .when_some(self.data_error.clone(), |this, err| {
-                this.child(div().text_xs().text_color(c.danger).child(err))
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .p(px(20.))
+                    .pb(px(8.))
+                    .gap(px(12.))
+                    .when_some(self.data_error.clone(), |this, err| {
+                        this.child(div().text_xs().text_color(c.danger).child(err))
+                    })
+                    .children(fixed),
+            )
+            .child(
+                v_flex()
+                    .id("roles-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .px(px(20.))
+                    .pb(px(20.))
+                    .gap(px(12.))
+                    .children(body),
+            )
+            .into_any_element()
+    }
+
+    fn render_pnl_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        if self.pnl_loading && self.pnl.is_none() {
+            return v_flex()
+                .w_full()
+                .p(px(24.))
+                .items_center()
+                .child(common::loading_state("加载收益数据…", cx))
+                .into_any_element();
+        }
+        if let Some(err) = self.pnl_error.clone() {
+            return v_flex()
+                .w_full()
+                .p(px(20.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(c.danger)
+                        .child(format!("区间收益加载失败：{err}")),
+                )
+                .child(
+                    Button::new("retry-pnl")
+                        .outline()
+                        .small()
+                        .label("重试")
+                        .on_click(cx.listener(|this, _, _, cx| this.load_pnl(cx))),
+                )
+                .into_any_element();
+        }
+        let Some(resp) = self.pnl.clone() else {
+            return v_flex()
+                .w_full()
+                .p(px(24.))
+                .items_center()
+                .child(common::empty_block("暂无收益数据", None, None))
+                .into_any_element();
+        };
+        let calendar = resp.get("calendar").cloned().unwrap_or(Value::Null);
+        let summary = calendar.get("summary").cloned().unwrap_or(Value::Null);
+        let points: Vec<Value> = calendar
+            .get("points")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let trading_dates: HashSet<String> = calendar
+            .get("trading_dates")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
             })
-            .children(content)
+            .unwrap_or_default();
+        let benchmarks: Vec<Value> = calendar
+            .get("benchmarks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let first_trade_date = calendar
+            .get("first_trade_date")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let incomplete = calendar
+            .get("incomplete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let total_pct = summary
+            .get("total_pct")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.);
+        let total_pnl = summary
+            .get("total_pnl")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.);
+        let max_drawdown = summary
+            .get("max_drawdown_pct")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.);
+        let win_days = summary.get("win_days").and_then(Value::as_u64).unwrap_or(0);
+        let lose_days = summary
+            .get("lose_days")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let trading_days = summary
+            .get("trading_days")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let last_equity = points
+            .last()
+            .and_then(|p| p.get("equity").and_then(Value::as_f64))
+            .unwrap_or(0.);
+        let today = today_str();
+        let (from, to) = self.pnl_range(cx);
+
+        // Header summary.
+        let shanghai = benchmarks
+            .iter()
+            .find(|b| b.get("name").and_then(Value::as_str) == Some("上证"));
+        let shanghai_pct = shanghai.and_then(|b| b.get("pct").and_then(Value::as_f64));
+        let excess = shanghai_pct.map(|pct| total_pct - pct);
+        let other_benchmarks: Vec<Value> = benchmarks
+            .iter()
+            .filter(|b| b.get("name").and_then(Value::as_str) != Some("上证"))
+            .cloned()
+            .collect();
+        let summary_label = if self.pnl_view == PnlView::Calendar {
+            let year = self.pnl_month.get(..4).unwrap_or("");
+            let month: i32 = self
+                .pnl_month
+                .get(5..7)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            format!("{year}年{month}月收益")
+        } else if from == to {
+            "当日收益".to_string()
+        } else {
+            "区间累计收益".to_string()
+        };
+        let header =
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .p(px(16.))
+                .child(div().text_xs().text_color(c.muted_fg).child(summary_label))
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_semibold()
+                        .text_color(c.pct(Some(total_pct)))
+                        .child(format::fmt_pct(total_pct)),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(20.))
+                        .items_center()
+                        .flex_wrap()
+                        .child(kv_block(
+                            "盈亏",
+                            format::fmt_signed_money(total_pnl),
+                            c.pct(Some(total_pnl)),
+                            c,
+                        ))
+                        .child(kv_block(
+                            "权益",
+                            format!("¥{}", format::fmt_money(last_equity)),
+                            c.fg,
+                            c,
+                        ))
+                        .when_some(excess, |this, excess| {
+                            this.child(kv_block(
+                                "较上证",
+                                format::fmt_pct(excess),
+                                c.pct(Some(excess)),
+                                c,
+                            ))
+                        }),
+                )
+                .when(!other_benchmarks.is_empty(), |this| {
+                    this.child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.))
+                            .flex_wrap()
+                            .text_xs()
+                            .children(other_benchmarks.into_iter().map(|b| {
+                                let name = b
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let pct = b.get("pct").and_then(Value::as_f64);
+                                h_flex()
+                                    .gap(px(4.))
+                                    .child(div().text_color(c.muted_fg).child(name))
+                                    .child(div().text_color(c.pct(pct)).child(
+                                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+                                    ))
+                                    .into_any_element()
+                            })),
+                    )
+                });
+
+        // Controls.
+        let view_idx = if self.pnl_view == PnlView::Curve {
+            0
+        } else {
+            1
+        };
+        let mut controls = v_flex()
+            .w_full()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(10.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(c.hairline)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        ToggleGroup::new("pnl-view")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("收益视图")
+                            .child(
+                                Toggle::new("pnl-view-curve")
+                                    .label("曲线")
+                                    .checked(view_idx == 0),
+                            )
+                            .child(
+                                Toggle::new("pnl-view-calendar")
+                                    .label("日历")
+                                    .checked(view_idx == 1),
+                            )
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    let next = if idx == 0 {
+                                        PnlView::Curve
+                                    } else {
+                                        PnlView::Calendar
+                                    };
+                                    if this.pnl_view != next {
+                                        this.pnl_view = next;
+                                        if next == PnlView::Calendar {
+                                            this.pnl_month =
+                                                today_str().get(..7).unwrap_or("").to_string();
+                                        }
+                                        this.load_pnl(cx);
+                                    }
+                                }
+                            })),
+                    )
+                    .child(
+                        ToggleGroup::new("pnl-metric")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("收益指标")
+                            .children(
+                                [PnlMetric::Pct, PnlMetric::Amount, PnlMetric::Equity]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(idx, metric)| {
+                                        Toggle::new(SharedString::from(format!("pnl-metric-{idx}")))
+                                            .label(if self.pnl_view == PnlView::Calendar {
+                                                metric.calendar_label()
+                                            } else {
+                                                metric.label()
+                                            })
+                                            .checked(self.pnl_metric == metric)
+                                    }),
+                            )
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    this.pnl_metric = match idx {
+                                        0 => PnlMetric::Pct,
+                                        1 => PnlMetric::Amount,
+                                        _ => PnlMetric::Equity,
+                                    };
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        if self.pnl_view == PnlView::Curve {
+            controls = controls.child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        ToggleGroup::new("pnl-dimension")
+                            .small()
+                            .outline()
+                            .segmented()
+                            .single()
+                            .accessibility_label("时间范围")
+                            .children(PnlDimension::ALL.iter().map(|dim| {
+                                Toggle::new(SharedString::from(format!("pnl-dim-{}", dim.label())))
+                                    .label(dim.label())
+                                    .checked(self.pnl_dimension == *dim)
+                            }))
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                                if let Some(idx) = checked.iter().position(|v| *v) {
+                                    let next = PnlDimension::ALL
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(PnlDimension::Month);
+                                    if this.pnl_dimension != next {
+                                        this.pnl_dimension = next;
+                                        this.load_pnl(cx);
+                                    }
+                                }
+                            })),
+                    )
+                    .when(self.pnl_dimension == PnlDimension::Custom, |this| {
+                        this.child(div().w(px(140.)).child(Input::new(&self.pnl_from).small()))
+                            .child(div().text_xs().text_color(c.muted_fg).child("至"))
+                            .child(div().w(px(140.)).child(Input::new(&self.pnl_to).small()))
+                            .child(
+                                Button::new("pnl-custom-apply")
+                                    .outline()
+                                    .small()
+                                    .label("应用")
+                                    .on_click(cx.listener(|this, _, _, cx| this.load_pnl(cx))),
+                            )
+                    }),
+            );
+        } else {
+            let current_month = today.get(..7).unwrap_or("").to_string();
+            let window_floor = add_months(&format!("{current_month}-01"), -11);
+            let window_floor = window_floor.get(..7).unwrap_or("").to_string();
+            let trade_floor = first_trade_date
+                .as_deref()
+                .and_then(|date| date.get(..7))
+                .map(str::to_string)
+                .unwrap_or_else(|| window_floor.clone());
+            let earliest = if trade_floor < window_floor {
+                trade_floor
+            } else {
+                window_floor
+            };
+            let can_prev = self.pnl_month > earliest;
+            let can_next = self.pnl_month < current_month;
+            let year = self.pnl_month.get(..4).unwrap_or("");
+            let month: i32 = self
+                .pnl_month
+                .get(5..7)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            controls = controls.child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        Button::new("pnl-prev-month")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ChevronLeft)
+                            .disabled(!can_prev)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next = add_months(&format!("{}-01", this.pnl_month), -1);
+                                this.pnl_month = next.get(..7).unwrap_or("").to_string();
+                                this.load_pnl(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(96.))
+                            .text_sm()
+                            .text_color(c.fg)
+                            .child(format!("{year}年{month}月")),
+                    )
+                    .child(
+                        Button::new("pnl-next-month")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ChevronRight)
+                            .disabled(!can_next)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next = add_months(&format!("{}-01", this.pnl_month), 1);
+                                this.pnl_month = next.get(..7).unwrap_or("").to_string();
+                                this.load_pnl(cx);
+                            })),
+                    ),
+            );
+        }
+
+        // Body.
+        let body: AnyElement = if self.pnl_view == PnlView::Curve {
+            let mut by_month: BTreeMap<String, Value> = BTreeMap::new();
+            if matches!(self.pnl_dimension, PnlDimension::Year | PnlDimension::All) {
+                for point in &points {
+                    let date = point.get("date").and_then(Value::as_str).unwrap_or("");
+                    if date.len() >= 7 {
+                        by_month.insert(date[..7].to_string(), point.clone());
+                    }
+                }
+            }
+            let mut chart_points: Vec<PnlChartPoint> = Vec::new();
+            if matches!(self.pnl_dimension, PnlDimension::Year | PnlDimension::All) {
+                for (month, point) in by_month {
+                    chart_points.push(PnlChartPoint {
+                        label: month,
+                        value: pnl_metric_value(&point, self.pnl_metric, true),
+                    });
+                }
+            } else {
+                for point in &points {
+                    let date = point.get("date").and_then(Value::as_str).unwrap_or("");
+                    chart_points.push(PnlChartPoint {
+                        label: date.to_string(),
+                        value: pnl_metric_value(point, self.pnl_metric, true),
+                    });
+                }
+            }
+            if chart_points.is_empty() {
+                v_flex()
+                    .w_full()
+                    .h(px(260.))
+                    .items_center()
+                    .justify_center()
+                    .child(common::empty_block("暂无收益数据", None, None))
+                    .into_any_element()
+            } else {
+                let last_value = chart_points.last().map(|p| p.value).unwrap_or(0.);
+                let color = if self.pnl_metric == PnlMetric::Equity {
+                    c.primary
+                } else if last_value > 0. {
+                    c.up
+                } else if last_value < 0. {
+                    c.down
+                } else {
+                    c.primary
+                };
+                let metric = self.pnl_metric;
+                let mut chart = LineChart::new(chart_points)
+                    .id(SharedString::from(format!(
+                        "pnl-chart-{}",
+                        self.selected.clone().unwrap_or_default()
+                    )))
+                    .appear(false)
+                    .x(|p: &PnlChartPoint| p.label.clone())
+                    .y(|p: &PnlChartPoint| p.value)
+                    .linear()
+                    .dot()
+                    .stroke(color)
+                    .y_axis(true)
+                    .y_tick_count(4)
+                    .x_tick_count(6)
+                    .grid_columns(4)
+                    .grid_dashed(true)
+                    .y_padding(12., 12.)
+                    .y_tick_format(move |v| pnl_tick_format(v, metric))
+                    .tooltip_title(|p: &PnlChartPoint| SharedString::from(p.label.clone()))
+                    .tooltip_value(move |p: &PnlChartPoint, _| {
+                        SharedString::from(pnl_value_text(p.value, metric))
+                    });
+                if self.pnl_metric != PnlMetric::Equity {
+                    chart = chart.reference_line(0.0);
+                }
+                v_flex()
+                    .w_full()
+                    .p(px(12.))
+                    .child(div().w_full().h(px(260.)).child(chart))
+                    .into_any_element()
+            }
+        } else {
+            self.render_pnl_calendar(&points, &trading_dates, &from, &to, &today, c)
+        };
+
+        // Footer summary.
+        let footer = h_flex()
+            .w_full()
+            .gap(px(18.))
+            .items_center()
+            .flex_wrap()
+            .px(px(16.))
+            .py(px(10.))
+            .border_t_1()
+            .border_color(c.hairline)
+            .text_xs()
+            .text_color(c.muted_fg)
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .child("最大回撤")
+                    .child(div().text_color(c.fg).child(format!("{max_drawdown:.2}%"))),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .child("上涨")
+                    .child(div().text_color(c.up).child(format!("{win_days} 天")))
+                    .child("/ 下跌")
+                    .child(div().text_color(c.down).child(format!("{lose_days} 天"))),
+            )
+            .child(format!("有持仓 {trading_days} 个交易日"));
+
+        v_flex()
+            .w_full()
+            .child(header)
+            .child(controls)
+            .child(body)
+            .child(footer)
+            .when(incomplete, |this| {
+                this.child(
+                    div()
+                        .w_full()
+                        .px(px(16.))
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(c.hairline)
+                        .text_xs()
+                        .text_color(c.warning)
+                        .child("部分持仓在某日拿不到收盘价，已按成本价估算，该日收益仅供参考"),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_pnl_calendar(
+        &self,
+        points: &[Value],
+        trading_dates: &HashSet<String>,
+        from: &str,
+        to: &str,
+        today: &str,
+        c: crate::theme::Palette,
+    ) -> AnyElement {
+        let year: i32 = self
+            .pnl_month
+            .get(..4)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2024);
+        let month: u32 = self
+            .pnl_month
+            .get(5..7)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+            return div().into_any_element();
+        };
+        let first_weekday = first.weekday().num_days_from_sunday() as usize;
+        let days = last_day_of_month(year, month as i32);
+        let by_date: HashMap<String, Value> = points
+            .iter()
+            .filter_map(|p| {
+                let date = p.get("date").and_then(Value::as_str)?;
+                Some((date.to_string(), p.clone()))
+            })
+            .collect();
+        let mut cells: Vec<Option<(String, u32)>> = Vec::new();
+        for _ in 0..first_weekday {
+            cells.push(None);
+        }
+        for day in 1..=days {
+            cells.push(Some((format!("{year:04}-{month:02}-{day:02}"), day)));
+        }
+        while cells.len() % 7 != 0 {
+            cells.push(None);
+        }
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            h_flex()
+                .w_full()
+                .gap(px(4.))
+                .children(
+                    ["日", "一", "二", "三", "四", "五", "六"]
+                        .into_iter()
+                        .map(|w| {
+                            div()
+                                .flex_1()
+                                .text_center()
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child(w)
+                                .into_any_element()
+                        }),
+                )
+                .into_any_element(),
+        );
+        for chunk in cells.chunks(7) {
+            let mut row = h_flex().w_full().gap(px(4.));
+            for cell in chunk {
+                let Some((date, day)) = cell else {
+                    row = row.child(div().flex_1().h(px(52.)));
+                    continue;
+                };
+                let in_range = date.as_str() >= from && date.as_str() <= to;
+                let is_today = date == today;
+                let is_future = date.as_str() > today;
+                let point = by_date.get(date);
+                let day_label = if is_today {
+                    div()
+                        .size(px(20.))
+                        .rounded_full()
+                        .bg(c.primary)
+                        .text_color(c.primary_fg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .child("今")
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(day.to_string())
+                        .into_any_element()
+                };
+                let mut cell = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(52.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(2.))
+                    .child(day_label);
+                if !in_range || is_future {
+                    cell = cell.opacity(0.4);
+                } else if let Some(point) = point {
+                    let value = pnl_metric_value(point, self.pnl_metric, false);
+                    let color = if self.pnl_metric == PnlMetric::Equity {
+                        c.fg
+                    } else if value > 0. {
+                        c.up
+                    } else if value < 0. {
+                        c.down
+                    } else {
+                        c.muted_fg
+                    };
+                    cell = cell.child(
+                        div()
+                            .text_xs()
+                            .text_color(color)
+                            .child(pnl_calendar_value(value, self.pnl_metric)),
+                    );
+                } else if trading_dates.contains(date) {
+                    cell = cell.child(div().text_xs().text_color(c.muted_fg).child("0"));
+                } else {
+                    cell = cell.child(div().text_xs().text_color(c.warning).child("休"));
+                }
+                row = row.child(cell);
+            }
+            rows.push(row.into_any_element());
+        }
+        v_flex()
+            .w_full()
+            .gap(px(4.))
+            .p(px(16.))
+            .children(rows)
             .into_any_element()
     }
 
@@ -1585,4 +2578,53 @@ fn section_title(title: &'static str, c: crate::theme::Palette) -> AnyElement {
         .text_color(c.fg)
         .child(title)
         .into_any_element()
+}
+
+fn kv_block(
+    label: &'static str,
+    value: String,
+    color: gpui::Hsla,
+    c: crate::theme::Palette,
+) -> AnyElement {
+    v_flex()
+        .gap(px(1.))
+        .child(div().text_xs().text_color(c.muted_fg).child(label))
+        .child(div().text_sm().text_color(color).child(value))
+        .into_any_element()
+}
+
+fn pnl_metric_value(point: &Value, metric: PnlMetric, cumulative: bool) -> f64 {
+    match metric {
+        PnlMetric::Pct => point
+            .get(if cumulative { "cum_pct" } else { "pct" })
+            .and_then(Value::as_f64)
+            .unwrap_or(0.),
+        PnlMetric::Amount => point
+            .get(if cumulative { "cum_pnl" } else { "pnl" })
+            .and_then(Value::as_f64)
+            .unwrap_or(0.),
+        PnlMetric::Equity => point.get("equity").and_then(Value::as_f64).unwrap_or(0.),
+    }
+}
+
+fn pnl_tick_format(value: f64, metric: PnlMetric) -> String {
+    match metric {
+        PnlMetric::Pct => format!("{value:.1}%"),
+        PnlMetric::Amount | PnlMetric::Equity => format::fmt_compact(Some(value)),
+    }
+}
+
+fn pnl_value_text(value: f64, metric: PnlMetric) -> String {
+    match metric {
+        PnlMetric::Pct => format!("{}{:.2}%", if value > 0. { "+" } else { "" }, value),
+        PnlMetric::Amount => format::fmt_signed_money(value),
+        PnlMetric::Equity => format!("¥{}", format::fmt_money(value)),
+    }
+}
+
+fn pnl_calendar_value(value: f64, metric: PnlMetric) -> String {
+    match metric {
+        PnlMetric::Pct => format!("{value:.2}"),
+        PnlMetric::Amount | PnlMetric::Equity => format::fmt_compact(Some(value)),
+    }
 }

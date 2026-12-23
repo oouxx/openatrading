@@ -3,19 +3,23 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, Context, Entity, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Render, SharedString, Styled, Subscription, Window,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, DropdownButton},
     h_flex,
+    input::{Input, InputEvent, InputState},
     menu::{PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel, v_resizable},
     v_flex, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
+
+use gpui_kit::base::TestSupportExt as _;
 
 use crate::backend::Backend;
 use crate::chat_store::ChatStore;
@@ -28,6 +32,7 @@ use crate::ui::chat::ChatView;
 use crate::ui::market::MarketView;
 use crate::ui::roles::RolesView;
 use crate::ui::stock_detail::{DetailSection, StockDetailView};
+use crate::ui::streams::normalize_symbol;
 use crate::ui::watchlist::WatchlistView;
 
 #[derive(Clone)]
@@ -45,6 +50,13 @@ struct PaneEntry {
     stock: Option<Entity<ActiveStockState>>,
 }
 
+#[derive(Clone)]
+struct StockHit {
+    code: String,
+    name: String,
+    symbol: String,
+}
+
 pub struct WorkspaceView {
     backend: Arc<Backend>,
     chat_store: Entity<ChatStore>,
@@ -52,6 +64,11 @@ pub struct WorkspaceView {
     layout_model: Entity<LayoutModel>,
     chat_view: Entity<ChatView>,
     panes: HashMap<String, PaneEntry>,
+    stock_search_leaf: Option<String>,
+    stock_search_input: Entity<InputState>,
+    stock_search_results: Vec<StockHit>,
+    stock_search_error: Option<String>,
+    stock_search_gen: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -65,8 +82,26 @@ impl WorkspaceView {
         layout_model: Entity<LayoutModel>,
     ) -> Self {
         let chat_view = cx.new(|cx| ChatView::new(window, cx, chat_store.clone()));
-        let layout_sub = cx.observe(&layout_model, |_, _, cx| cx.notify());
-        let stock_sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
+        let layout_sub = cx.observe_in(&layout_model, window, |this, _, window, cx| {
+            this.sync_panes(window, cx);
+            cx.notify();
+        });
+        let stock_sub = cx.observe_in(&active_stock, window, |this, _, window, cx| {
+            this.sync_panes(window, cx);
+            cx.notify();
+        });
+        let stock_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码或名称"));
+        let search_sub = cx.subscribe_in(
+            &stock_search_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = state.read(cx).value().to_string();
+                    this.search_stock_for_pane(query, cx);
+                }
+            },
+        );
         let mut view = Self {
             backend,
             chat_store,
@@ -74,7 +109,12 @@ impl WorkspaceView {
             layout_model,
             chat_view,
             panes: HashMap::new(),
-            _subs: vec![layout_sub, stock_sub],
+            stock_search_leaf: None,
+            stock_search_input,
+            stock_search_results: Vec::new(),
+            stock_search_error: None,
+            stock_search_gen: 0,
+            _subs: vec![layout_sub, stock_sub, search_sub],
         };
         view.sync_panes(window, cx);
         view
@@ -83,6 +123,123 @@ impl WorkspaceView {
     pub fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_view
             .update(cx, |view, cx| view.focus_input(window, cx));
+    }
+
+    fn toggle_stock_search(
+        &mut self,
+        leaf_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.stock_search_leaf.as_deref() == Some(leaf_id.as_str()) {
+            self.stock_search_leaf = None;
+            self.stock_search_results.clear();
+            self.stock_search_error = None;
+        } else {
+            self.stock_search_leaf = Some(leaf_id);
+            self.stock_search_results.clear();
+            self.stock_search_error = None;
+            self.stock_search_gen = self.stock_search_gen.wrapping_add(1);
+            self.stock_search_input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn search_stock_for_pane(&mut self, query: String, cx: &mut Context<Self>) {
+        self.stock_search_gen = self.stock_search_gen.wrapping_add(1);
+        let gen = self.stock_search_gen;
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            self.stock_search_results.clear();
+            self.stock_search_error = None;
+            cx.notify();
+            return;
+        }
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.search_stocks(q).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.stock_search_gen != gen {
+                    return;
+                }
+                match res {
+                    Ok(value) => {
+                        view.stock_search_results = value
+                            .as_array()
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        let code = item.get("code")?.as_str()?.to_string();
+                                        let name = item
+                                            .get("name")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let symbol = item
+                                            .get("symbol")
+                                            .and_then(serde_json::Value::as_str)
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| normalize_symbol(&code));
+                                        Some(StockHit { code, name, symbol })
+                                    })
+                                    .take(8)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        view.stock_search_error = None;
+                    }
+                    Err(e) => {
+                        view.stock_search_results.clear();
+                        view.stock_search_error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn pick_stock_for_pane(
+        &mut self,
+        leaf_id: String,
+        hit: StockHit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let layout_id = self.layout_model.read(cx).active_id.clone();
+        let pinned = self
+            .layout_model
+            .read(cx)
+            .active_leaves()
+            .into_iter()
+            .find(|leaf| leaf.id == leaf_id)
+            .is_some_and(|leaf| leaf.symbol.is_some());
+        let symbol = normalize_symbol(&hit.symbol);
+        if pinned {
+            self.layout_model.update(cx, |model, cx| {
+                model.set_leaf_symbol(
+                    &layout_id,
+                    &leaf_id,
+                    Some((symbol.clone(), hit.name.clone())),
+                    cx,
+                );
+            });
+        }
+        self.active_stock.update(cx, |state, cx| {
+            state.set(symbol, hit.name.clone(), cx);
+        });
+        self.stock_search_leaf = None;
+        self.stock_search_results.clear();
+        self.stock_search_error = None;
+        self.stock_search_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        cx.notify();
     }
 
     fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -94,6 +251,15 @@ impl WorkspaceView {
         }
         let keep: HashSet<String> = leaves.iter().map(|leaf| leaf.id.clone()).collect();
         self.panes.retain(|id, _| keep.contains(id));
+        if self
+            .stock_search_leaf
+            .as_ref()
+            .is_some_and(|id| !keep.contains(id))
+        {
+            self.stock_search_leaf = None;
+            self.stock_search_results.clear();
+            self.stock_search_error = None;
+        }
 
         let backend = self.backend.clone();
         let active_stock = self.active_stock.clone();
@@ -156,13 +322,23 @@ impl WorkspaceView {
                     }
                 }
                 PaneKind::Trade => {
+                    let initial = if let Some(code) = &leaf.symbol {
+                        Some(ActiveStock {
+                            code: code.clone(),
+                            name: leaf.symbol_name.clone().unwrap_or_else(|| code.clone()),
+                        })
+                    } else {
+                        self.active_stock.read(cx).stock.clone()
+                    };
+                    let pane_stock = cx.new(|_| ActiveStockState { stock: initial });
                     let backend = backend.clone();
-                    let active_stock = active_stock.clone();
-                    let view = cx.new(|cx| RolesView::new_trade(window, cx, backend, active_stock));
+                    let pane_stock_for_view = pane_stock.clone();
+                    let view =
+                        cx.new(|cx| RolesView::new_trade(window, cx, backend, pane_stock_for_view));
                     PaneEntry {
                         kind: leaf.kind,
                         entity: PaneEntity::Roles(view),
-                        stock: None,
+                        stock: Some(pane_stock),
                     }
                 }
                 kind if kind.is_stock_pane() => {
@@ -242,14 +418,13 @@ impl WorkspaceView {
         DropdownButton::new(SharedString::from(format!("pane-kind-{leaf_id}")))
             .xsmall()
             .dropdown_menu(move |mut menu, _, _| {
-                let mut push_items = |mut menu: PopupMenu, market: bool| -> PopupMenu {
+                let push_items = |mut menu: PopupMenu, market: bool| -> PopupMenu {
                     for kind in PaneKind::SWITCHABLE {
                         if kind.is_market() != market {
                             continue;
                         }
-                        let disabled = kind == PaneKind::Chat
-                            && chat_taken
-                            && current != PaneKind::Chat;
+                        let disabled =
+                            kind == PaneKind::Chat && chat_taken && current != PaneKind::Chat;
                         let weak = weak.clone();
                         let layout_id = layout_id.clone();
                         let leaf_id = leaf_id.clone();
@@ -262,12 +437,7 @@ impl WorkspaceView {
                                     if let Some(view) = weak.upgrade() {
                                         view.update(cx, |this, cx| {
                                             this.layout_model.update(cx, |model, cx| {
-                                                model.set_leaf_kind(
-                                                    &layout_id,
-                                                    &leaf_id,
-                                                    kind,
-                                                    cx,
-                                                );
+                                                model.set_leaf_kind(&layout_id, &leaf_id, kind, cx);
                                             });
                                         });
                                     }
@@ -334,6 +504,27 @@ impl WorkspaceView {
                     .child(title),
             );
 
+        if leaf.kind.is_stock_pane() || leaf.kind == PaneKind::Trade {
+            let weak = cx.weak_entity();
+            let leaf_id_search = leaf.id.clone();
+            let active = self.stock_search_leaf.as_deref() == Some(leaf.id.as_str());
+            header = header.child(
+                Button::new(SharedString::from(format!("pane-search-{}", leaf.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Search)
+                    .tooltip("搜索换股")
+                    .when(active, |button| button.text_color(c.primary))
+                    .on_click(move |_, window, cx| {
+                        if let Some(view) = weak.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.toggle_stock_search(leaf_id_search.clone(), window, cx);
+                            });
+                        }
+                    }),
+            );
+        }
+
         if leaf.kind.is_stock_pane() {
             let weak = cx.weak_entity();
             let layout_id_pin = layout_id.clone();
@@ -396,13 +587,7 @@ impl WorkspaceView {
             .active_leaves()
             .iter()
             .any(|item| item.id != leaf.id && item.kind == PaneKind::Chat);
-        header = header.child(self.kind_switcher(
-            &leaf.id,
-            &layout.id,
-            leaf.kind,
-            chat_taken,
-            cx,
-        ));
+        header = header.child(self.kind_switcher(&leaf.id, &layout.id, leaf.kind, chat_taken, cx));
 
         {
             let weak = cx.weak_entity();
@@ -513,6 +698,77 @@ impl WorkspaceView {
                 );
         }
 
+        let search_bar = if self.stock_search_leaf.as_deref() == Some(leaf.id.as_str()) {
+            let hits = self.stock_search_results.clone();
+            let error = self.stock_search_error.clone();
+            let weak = cx.weak_entity();
+            let leaf_for_pick = leaf.id.clone();
+            let rows: Vec<AnyElement> = hits
+                .into_iter()
+                .take(6)
+                .enumerate()
+                .map(|(idx, hit)| {
+                    let weak = weak.clone();
+                    let leaf_id = leaf_for_pick.clone();
+                    let hit_for_click = hit.clone();
+                    h_flex()
+                        .id(SharedString::from(format!("pane-search-hit-{idx}")))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("选择 {}", hit.name))
+                        .w_full()
+                        .gap(px(8.))
+                        .items_center()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(c.hover))
+                        .on_click(move |_, window, cx| {
+                            if let Some(view) = weak.upgrade() {
+                                view.update(cx, |this, cx| {
+                                    this.pick_stock_for_pane(
+                                        leaf_id.clone(),
+                                        hit_for_click.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child(hit.code.clone()),
+                        )
+                        .child(div().text_sm().child(hit.name.clone()))
+                        .test_support()
+                        .into_any_element()
+                })
+                .collect();
+            Some(
+                v_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(c.border)
+                    .bg(c.elevated)
+                    .child(Input::new(&self.stock_search_input).small().cleanable(true))
+                    .when_some(error, |this, err| {
+                        this.child(div().text_xs().text_color(c.danger).child(err))
+                    })
+                    .when(!rows.is_empty(), |this| {
+                        this.child(v_flex().w_full().gap(px(2.)).children(rows))
+                    })
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
         let body: AnyElement = match leaf.kind {
             PaneKind::Chat => self.chat_view.clone().into_any_element(),
             _ => match self.panes.get(&leaf.id).map(|entry| entry.entity.clone()) {
@@ -551,6 +807,7 @@ impl WorkspaceView {
             .bg(c.bg)
             .text_color(c.fg)
             .child(header)
+            .when_some(search_bar, |this, bar| this.child(bar))
             .child(
                 v_flex()
                     .flex_1()
@@ -650,9 +907,8 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
-        self.sync_panes(window, cx);
         let layout = self.layout_model.read(cx).active_layout().clone();
         let editing_id = self.layout_model.read(cx).editing_id.clone();
         let maximized = self.layout_model.read(cx).maximized_pane.clone();

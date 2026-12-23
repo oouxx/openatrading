@@ -9,11 +9,11 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    button::{Button, Toggle, ToggleGroup, ToggleVariants as _},
+    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
-    v_flex, Sizable as _, StyledExt as _,
+    v_flex, Disableable as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
 use serde_json::Value;
@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::backend::{Backend, StreamMsg, SubscriptionGuard};
 use crate::format;
 use crate::state::ActiveStockState;
-use crate::theme::palette;
+use crate::theme::{alpha, palette};
 use crate::ui::common;
 use crate::ui::kline_chart::{parse_kline_candles, KlineCandle, KlineChartView};
 use crate::ui::streams::{normalize_symbol, pick_symbol_payload};
@@ -50,6 +50,10 @@ pub struct StockDetailView {
     sectors: Vec<Value>,
     fund_daily: Vec<Value>,
     period: String,
+    in_watchlist: bool,
+    watchlist_busy: bool,
+    watchlist_error: Option<String>,
+    watchlist_gen: u64,
     stream_error: Option<String>,
     gen: u64,
     guards: Vec<SubscriptionGuard>,
@@ -90,6 +94,10 @@ impl StockDetailView {
             sectors: Vec::new(),
             fund_daily: Vec::new(),
             period: "day".into(),
+            in_watchlist: false,
+            watchlist_busy: false,
+            watchlist_error: None,
+            watchlist_gen: 0,
             stream_error: None,
             gen: 0,
             guards: Vec::new(),
@@ -124,6 +132,10 @@ impl StockDetailView {
         self.fund_daily.clear();
         self.kline_error = None;
         self.stream_error = None;
+        self.in_watchlist = false;
+        self.watchlist_busy = false;
+        self.watchlist_error = None;
+        self.watchlist_gen = self.watchlist_gen.wrapping_add(1);
         self.kline_guard = None;
         self.guards.clear();
         self.gen += 1;
@@ -131,9 +143,75 @@ impl StockDetailView {
         if let Some(symbol) = symbol {
             self.load_snapshot(symbol.clone(), self.gen, cx);
             self.load_kline(symbol.clone(), self.period.clone(), self.gen, cx);
-            self.subscribe_streams(symbol, self.gen, cx);
+            self.subscribe_streams(symbol.clone(), self.gen, cx);
+            self.load_watchlist_status(symbol, cx);
         }
         self.sync_chart(cx);
+        cx.notify();
+    }
+
+    fn load_watchlist_status(&mut self, symbol: String, cx: &mut Context<Self>) {
+        self.watchlist_gen = self.watchlist_gen.wrapping_add(1);
+        let gen = self.watchlist_gen;
+        let target = normalize_symbol(&symbol);
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.watchlist().await;
+            let _ = this.update(cx, |view, cx| {
+                if view.watchlist_gen != gen {
+                    return;
+                }
+                if let Ok(value) = res {
+                    view.in_watchlist = watchlist_contains(&value, &target);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_watchlist(&mut self, cx: &mut Context<Self>) {
+        if self.watchlist_busy {
+            return;
+        }
+        let Some(symbol) = self.symbol.clone() else {
+            return;
+        };
+        let target = normalize_symbol(&symbol);
+        let name = if self.name.trim().is_empty() {
+            symbol.clone()
+        } else {
+            self.name.clone()
+        };
+        let remove = self.in_watchlist;
+        self.watchlist_busy = true;
+        self.watchlist_error = None;
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = if remove {
+                backend.delete_watchlist(target.clone()).await
+            } else {
+                backend.add_watchlist(target.clone(), name).await
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.watchlist_busy = false;
+                match res {
+                    Ok(value) => {
+                        view.in_watchlist = watchlist_contains(&value, &target);
+                        view.watchlist_error = None;
+                    }
+                    Err(e) => {
+                        view.watchlist_error = Some(if e == "already exists" {
+                            "已经在自选里了".into()
+                        } else {
+                            format!("自选操作失败：{e}")
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -245,8 +323,7 @@ impl StockDetailView {
                     && view.candles.is_empty()
                 {
                     view.kline_loading = false;
-                    view.kline_error =
-                        Some("K 线加载超时（可能行情接口不可用）".into());
+                    view.kline_error = Some("K 线加载超时（可能行情接口不可用）".into());
                     cx.notify();
                 }
             });
@@ -443,10 +520,33 @@ impl StockDetailView {
                     .w_full()
                     .gap(px(10.))
                     .items_center()
-                    .child(div().text_xl().font_semibold().child(display_name))
+                    .child(div().text_xl().font_semibold().child(display_name.clone()))
                     .child(div().text_xs().text_color(c.muted_fg).child(symbol.clone()))
+                    .child(
+                        Button::new("detail-watchlist")
+                            .ghost()
+                            .xsmall()
+                            .icon(if self.in_watchlist {
+                                IconName::StarFill
+                            } else {
+                                IconName::Star
+                            })
+                            .tooltip(if self.in_watchlist {
+                                "取消自选"
+                            } else {
+                                "添加自选"
+                            })
+                            .disabled(self.watchlist_busy)
+                            .when(self.in_watchlist, |button| button.text_color(c.primary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_watchlist(cx);
+                            })),
+                    )
                     .when_some(self.stream_error.clone(), |this, _err| {
                         this.child(common::chip("行情流异常", c.warning, c.muted))
+                    })
+                    .when_some(self.watchlist_error.clone(), |this, err| {
+                        this.child(div().text_xs().text_color(c.danger).child(err))
                     }),
             )
             .child(
@@ -488,6 +588,54 @@ impl StockDetailView {
                         },
                     ),
             );
+
+        let compact_header = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(8.))
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_semibold()
+                    .child(display_name.clone()),
+            )
+            .child(
+                Button::new("detail-watchlist-compact")
+                    .ghost()
+                    .xsmall()
+                    .icon(if self.in_watchlist {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    })
+                    .tooltip(if self.in_watchlist {
+                        "取消自选"
+                    } else {
+                        "添加自选"
+                    })
+                    .disabled(self.watchlist_busy)
+                    .when(self.in_watchlist, |button| button.text_color(c.primary))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_watchlist(cx);
+                    })),
+            )
+            .when_some(self.stream_error.clone(), |this, _err| {
+                this.child(common::chip("行情流异常", c.warning, c.muted))
+            })
+            .when_some(self.watchlist_error.clone(), |this, err| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(c.danger)
+                        .child(err),
+                )
+            });
 
         let book = self.orderbook.as_ref();
         let prev_close = quote
@@ -563,12 +711,19 @@ impl StockDetailView {
                 .gap(px(0.))
                 .children(metrics.into_iter().map(|(label, value, trend)| {
                     v_flex()
-                        .w(px(130.))
+                        .w(px(72.))
+                        .min_w_0()
                         .gap(px(2.))
-                        .px(px(8.))
-                        .py(px(6.))
+                        .px(px(6.))
+                        .py(px(5.))
                         .child(div().text_xs().text_color(c.muted_fg).child(label))
-                        .child(div().text_sm().text_color(c.pct(trend)).child(value))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(c.pct(trend))
+                                .child(value),
+                        )
                 }));
 
         let kline_title = h_flex()
@@ -752,20 +907,21 @@ impl StockDetailView {
                 }))
         };
 
+        let is_all = self.section == DetailSection::All;
         v_flex()
             .id("stock-detail-scroll")
             .size_full()
+            .min_w_0()
             .overflow_y_scrollbar()
             .p(px(16.))
             .gap(px(12.))
-            .child(header)
+            .when(is_all, |this| this.child(header))
+            .when(!is_all, |this| this.child(compact_header))
             .when(
                 matches!(self.section, DetailSection::All | DetailSection::Metrics),
                 |this| this.child(metrics_grid),
             )
-            .when(self.section == DetailSection::All, |this| {
-                this.child(kline_section)
-            })
+            .when(is_all, |this| this.child(kline_section))
             .when(
                 matches!(self.section, DetailSection::All | DetailSection::Orderbook),
                 |this| this.child(orderbook_section),
@@ -774,9 +930,7 @@ impl StockDetailView {
                 matches!(self.section, DetailSection::All | DetailSection::Sectors),
                 |this| this.child(sectors_section),
             )
-            .when(self.section == DetailSection::All, |this| {
-                this.child(fund_section)
-            })
+            .when(is_all, |this| this.child(fund_section))
             .into_any_element()
     }
 }
@@ -815,6 +969,12 @@ fn render_orderbook(
     };
     let asks = levels("asks");
     let bids = levels("bids");
+    let has_depth = asks.iter().chain(bids.iter()).any(|(price, _)| *price > 0.);
+    let max_volume = asks
+        .iter()
+        .chain(bids.iter())
+        .map(|(_, volume)| *volume)
+        .fold(0.0_f64, f64::max);
     let color_for = |price: f64| -> gpui::Hsla {
         match prev_close {
             Some(pc) if price > pc => c.up,
@@ -822,36 +982,95 @@ fn render_orderbook(
             _ => c.fg,
         }
     };
-    let row = |label: String, price: f64, volume: f64| {
-        h_flex()
+    let row = |label: String, price: f64, volume: f64, side_up: bool| {
+        let empty = price <= 0.;
+        let bar_ratio = if max_volume > 0. {
+            (volume / max_volume).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let bar_color = if side_up {
+            alpha(c.up, 0.10)
+        } else {
+            alpha(c.down, 0.10)
+        };
+        let mut element = h_flex()
+            .relative()
             .w_full()
+            .min_h(px(18.))
             .text_xs()
             .items_center()
-            .child(div().w(px(42.)).text_color(c.muted_fg).child(label))
+            .px(px(2.))
+            .when(!empty && bar_ratio > 0.01, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(gpui::relative(bar_ratio))
+                        .bg(bar_color),
+                )
+            })
+            .child(div().w(px(32.)).text_color(c.muted_fg).child(label))
             .child(
                 div()
                     .flex_1()
-                    .text_color(color_for(price))
-                    .child(if price > 0. {
-                        format!("{price:.2}")
-                    } else {
+                    .min_w_0()
+                    .text_color(if empty { c.muted_fg } else { color_for(price) })
+                    .child(if empty {
                         "—".into()
+                    } else {
+                        format!("{price:.2}")
                     }),
             )
-            .child(div().w(px(84.)).text_right().child(if price > 0. {
-                format!("{volume:.0}")
-            } else {
-                "—".into()
-            }))
+            .child(
+                div()
+                    .w(px(56.))
+                    .text_right()
+                    .text_color(if empty { c.muted_fg } else { c.secondary_fg })
+                    .child(if empty {
+                        "—".into()
+                    } else {
+                        format!("{volume:.0}")
+                    }),
+            );
+        if empty {
+            element = element.opacity(0.8);
+        }
+        element
     };
+    let last = book.and_then(|b| b.get("last").and_then(Value::as_f64));
     let mut rows: Vec<AnyElement> = Vec::new();
     for i in (0..asks.len().min(5)).rev() {
         let (price, volume) = asks[i];
-        rows.push(row(format!("卖{}", i + 1), price, volume).into_any_element());
+        rows.push(row(format!("卖{}", i + 1), price, volume, false).into_any_element());
+    }
+    if has_depth {
+        let last_text = last
+            .filter(|v| *v > 0.)
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "—".into());
+        let last_color = last.map(|v| color_for(v)).unwrap_or(c.fg);
+        rows.push(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .px(px(4.))
+                .py(px(4.))
+                .my(px(2.))
+                .border_y_1()
+                .border_color(c.hairline)
+                .text_xs()
+                .child(div().text_color(c.muted_fg).child("现价"))
+                .child(div().font_medium().text_color(last_color).child(last_text))
+                .into_any_element(),
+        );
     }
     for i in 0..bids.len().min(5) {
         let (price, volume) = bids[i];
-        rows.push(row(format!("买{}", i + 1), price, volume).into_any_element());
+        rows.push(row(format!("买{}", i + 1), price, volume, true).into_any_element());
     }
     GroupBox::new()
         .outline()
@@ -874,8 +1093,17 @@ fn render_orderbook(
                         .child("价格 / 挂单量（手）"),
                 ),
         )
-        .when(rows.is_empty(), |this| {
-            this.child(div().text_xs().text_color(c.muted_fg).child("暂无盘口数据"))
+        .when(!has_depth, |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(if book.is_some() {
+                        "非交易时段或停牌，暂无挂单。"
+                    } else {
+                        "暂无盘口数据"
+                    }),
+            )
         })
         .children(rows)
         .into_any_element()
@@ -896,6 +1124,20 @@ fn parse_stream(msg: StreamMsg) -> Result<Option<Value>, String> {
         }
         Err(e) => Err(e),
     }
+}
+
+fn watchlist_contains(value: &Value, symbol: &str) -> bool {
+    value
+        .as_array()
+        .map(|items| {
+            items.iter().any(|item| {
+                item.get("code")
+                    .and_then(Value::as_str)
+                    .map(|code| normalize_symbol(code) == normalize_symbol(symbol))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn num_at(value: &Value, key: &str) -> Option<f64> {

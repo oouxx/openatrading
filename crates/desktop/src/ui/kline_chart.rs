@@ -8,16 +8,12 @@ use std::rc::Rc;
 use chrono::{Datelike, Local, TimeZone};
 use gpui::{
     canvas, div, fill, point, px, Bounds, Context, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent,
-    ScrollDelta, SharedString, Styled, TextAlign, Window,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, SharedString, Styled, TextAlign, Window,
 };
 use gpui_kit::component::{
     h_flex,
-    plot::{
-        label::Text as PlotText,
-        shape::Line,
-        Curve, PlotLabel,
-    },
+    plot::{label::Text as PlotText, shape::Line, Curve, PlotLabel},
     v_flex,
 };
 use gpui_kit::*;
@@ -41,10 +37,12 @@ impl KlineCandle {
         self.open.unwrap_or(self.close)
     }
     fn high_or_close(&self) -> f64 {
-        self.high.unwrap_or_else(|| self.close.max(self.open_or_close()))
+        self.high
+            .unwrap_or_else(|| self.close.max(self.open_or_close()))
     }
     fn low_or_close(&self) -> f64 {
-        self.low.unwrap_or_else(|| self.close.min(self.open_or_close()))
+        self.low
+            .unwrap_or_else(|| self.close.min(self.open_or_close()))
     }
     fn volume_or_zero(&self) -> f64 {
         self.volume.unwrap_or(0.).max(0.)
@@ -374,8 +372,8 @@ impl KlineChartView {
     }
 
     fn legend_time(&self, candle: &KlineCandle) -> String {
-        let Some(dt) = chrono::DateTime::from_timestamp(candle.time, 0)
-            .map(|dt| dt.with_timezone(&Local))
+        let Some(dt) =
+            chrono::DateTime::from_timestamp(candle.time, 0).map(|dt| dt.with_timezone(&Local))
         else {
             return "—".into();
         };
@@ -448,31 +446,30 @@ impl KlineChartView {
             })
             .unwrap_or(c.muted_fg);
 
-        v_flex()
-            .w_full()
-            .gap(px(2.))
-            .px(px(6.))
-            .pt(px(2.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(10.))
-                    .items_center()
-                    .flex_wrap()
-                    .text_xs()
-                    .child(div().text_color(c.muted_fg).child(time))
-                    .child(legend_pair("开", open, c.fg, c.muted_fg))
-                    .child(legend_pair("高", high, c.fg, c.muted_fg))
-                    .child(legend_pair("低", low, c.fg, c.muted_fg))
-                    .child(legend_pair("收", close, c.fg, c.muted_fg))
-                    .child(legend_pair("量", volume, c.fg, c.muted_fg))
-                    .child(div().text_color(change_color).child(change_text)),
-            )
+        v_flex().w_full().gap(px(2.)).px(px(6.)).pt(px(2.)).child(
+            h_flex()
+                .w_full()
+                .gap(px(10.))
+                .items_center()
+                .flex_wrap()
+                .text_xs()
+                .child(div().text_color(c.muted_fg).child(time))
+                .child(legend_pair("开", open, c.fg, c.muted_fg))
+                .child(legend_pair("高", high, c.fg, c.muted_fg))
+                .child(legend_pair("低", low, c.fg, c.muted_fg))
+                .child(legend_pair("收", close, c.fg, c.muted_fg))
+                .child(legend_pair("量", volume, c.fg, c.muted_fg))
+                .child(div().text_color(change_color).child(change_text)),
+        )
     }
 }
 
-
-fn legend_pair(label: &'static str, value: String, value_color: Hsla, label_color: Hsla) -> AnyElement {
+fn legend_pair(
+    label: &'static str,
+    value: String,
+    value_color: Hsla,
+    label_color: Hsla,
+) -> AnyElement {
     h_flex()
         .gap(px(3.))
         .items_center()
@@ -524,10 +521,7 @@ fn fmt_pct(value: f64) -> String {
 }
 
 fn is_index_symbol(symbol: &str) -> bool {
-    let code: String = symbol
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
+    let code: String = symbol.chars().take_while(|c| c.is_ascii_digit()).collect();
     let suffix = symbol.rsplit('.').next().unwrap_or("").to_ascii_uppercase();
     (suffix == "SS" && code.starts_with("000"))
         || (suffix == "SZ" && code.starts_with("399"))
@@ -543,7 +537,11 @@ fn limit_pct(symbol: &str) -> f64 {
     if code.len() != 6 {
         return 10.;
     }
-    if code.starts_with("83") || code.starts_with("87") || code.starts_with("88") || code.starts_with("92") {
+    if code.starts_with("83")
+        || code.starts_with("87")
+        || code.starts_with("88")
+        || code.starts_with("92")
+    {
         30.
     } else if code.starts_with("68") || code.starts_with("30") {
         20.
@@ -583,7 +581,8 @@ fn intraday_half_pct(symbol: &str, day: &[KlineCandle], preclose: Option<f64>) -
 }
 
 fn build_session_grid(last_time: i64) -> Vec<i64> {
-    let Some(dt) = chrono::DateTime::from_timestamp(last_time, 0).map(|dt| dt.with_timezone(&Local))
+    let Some(dt) =
+        chrono::DateTime::from_timestamp(last_time, 0).map(|dt| dt.with_timezone(&Local))
     else {
         return Vec::new();
     };
@@ -649,7 +648,11 @@ fn build_intraday(candles: &[KlineCandle], symbol: &str, preclose: Option<f64>) 
     let raw_up = preclose * (1. + half_pct / 100.);
     let raw_down = preclose * (1. - half_pct / 100.);
     let up = if snapped { round_tick(raw_up) } else { raw_up };
-    let down = if snapped { round_tick(raw_down) } else { raw_down };
+    let down = if snapped {
+        round_tick(raw_down)
+    } else {
+        raw_down
+    };
     let up_pct = if preclose > 0. {
         (up / preclose - 1.) * 100.
     } else {
@@ -662,11 +665,8 @@ fn build_intraday(candles: &[KlineCandle], symbol: &str, preclose: Option<f64>) 
     };
 
     let grid_times = build_session_grid(last.time);
-    let by_time: HashMap<i64, KlineCandle> = day_candles
-        .iter()
-        .cloned()
-        .map(|c| (c.time, c))
-        .collect();
+    let by_time: HashMap<i64, KlineCandle> =
+        day_candles.iter().cloned().map(|c| (c.time, c)).collect();
     let mut grid: Vec<IntradayPoint> = Vec::new();
     let mut cum_value = 0.;
     let mut cum_volume = 0.;
@@ -797,10 +797,7 @@ impl Render for KlineChartView {
             end_index: self.end_index,
         };
         let bounds_cell = self.bounds.clone();
-        let chart_id = SharedString::from(format!(
-            "kline-chart-{}-{}",
-            self.symbol, self.period
-        ));
+        let chart_id = SharedString::from(format!("kline-chart-{}-{}", self.symbol, self.period));
         let canvas_element = canvas(
             move |bounds, _window, _cx| {
                 bounds_cell.set(bounds);
@@ -888,12 +885,9 @@ impl KlineChartView {
                         h_flex()
                             .gap(px(4.))
                             .child(div().text_xs().text_color(c.warning).child("均价"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c.warning)
-                                    .child(avg.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into())),
-                            )
+                            .child(div().text_xs().text_color(c.warning).child(
+                                avg.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into()),
+                            ))
                             .into_any_element(),
                     );
                 }
@@ -911,7 +905,12 @@ impl KlineChartView {
     }
 }
 
-fn paint_chart(bounds: Bounds<Pixels>, snapshot: &PaintSnapshot, window: &mut Window, cx: &mut App) {
+fn paint_chart(
+    bounds: Bounds<Pixels>,
+    snapshot: &PaintSnapshot,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let c = palette(cx);
     let dark = theme::is_dark(cx);
     let width = bounds.size.width.as_f32();
@@ -925,8 +924,24 @@ fn paint_chart(bounds: Bounds<Pixels>, snapshot: &PaintSnapshot, window: &mut Wi
     let abs = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
 
     // Main/volume separator and x-axis line.
-    paint_hline(window, origin, geom.left, geom.left + geom.plot_w, geom.plot_h, c.border, false);
-    paint_hline(window, origin, geom.left, geom.left + geom.plot_w, geom.vol_top - 2., c.hairline, false);
+    paint_hline(
+        window,
+        origin,
+        geom.left,
+        geom.left + geom.plot_w,
+        geom.plot_h,
+        c.border,
+        false,
+    );
+    paint_hline(
+        window,
+        origin,
+        geom.left,
+        geom.left + geom.plot_w,
+        geom.vol_top - 2.,
+        c.hairline,
+        false,
+    );
 
     match &snapshot.derived {
         Derived::Empty => {
@@ -939,12 +954,10 @@ fn paint_chart(bounds: Bounds<Pixels>, snapshot: &PaintSnapshot, window: &mut Wi
             .align(TextAlign::Center)]);
             label.paint(&bounds, window, cx);
         }
-        Derived::Kline(data) => paint_kline(
-            bounds, snapshot, data, &geom, c, dark, window, cx,
-        ),
-        Derived::Intraday(data) => paint_intraday(
-            bounds, snapshot, data, &geom, c, dark, window, cx,
-        ),
+        Derived::Kline(data) => paint_kline(bounds, snapshot, data, &geom, c, dark, window, cx),
+        Derived::Intraday(data) => {
+            paint_intraday(bounds, snapshot, data, &geom, c, dark, window, cx)
+        }
     }
     let _ = abs;
 }
@@ -1028,7 +1041,12 @@ fn paint_kline(
             c.hairline,
         );
     }
+    let last_close = data.candles[end].close;
+    let last_y = y_price(last_close);
     for (i, y) in grid_lines.iter().enumerate() {
+        if (*y - last_y).abs() < 12. {
+            continue;
+        }
         let value = max_price - (max_price - min_price) * i as f64 / 4.;
         labels.push(
             PlotText::new(
@@ -1052,7 +1070,9 @@ fn paint_kline(
     );
 
     // X labels.
-    let tick_count = ((geom.plot_w / 90.).floor() as usize).clamp(2, 7).min(count);
+    let tick_count = ((geom.plot_w / 90.).floor() as usize)
+        .clamp(2, 7)
+        .min(count);
     let mut last_label = String::new();
     if tick_count >= 2 {
         for t in 0..tick_count {
@@ -1062,8 +1082,8 @@ fn paint_kline(
                 start + ((count - 1) * t) / (tick_count - 1)
             };
             let candle = &data.candles[idx];
-            let Some(dt) = chrono::DateTime::from_timestamp(candle.time, 0)
-                .map(|dt| dt.with_timezone(&Local))
+            let Some(dt) =
+                chrono::DateTime::from_timestamp(candle.time, 0).map(|dt| dt.with_timezone(&Local))
             else {
                 continue;
             };
@@ -1104,8 +1124,14 @@ fn paint_kline(
         let wick_bottom = high_y.max(low_y);
         if wick_bottom - wick_top >= 0.5 {
             let wick = Bounds::from_corners(
-                point(bounds.origin.x + px(x - 0.5), bounds.origin.y + px(wick_top)),
-                point(bounds.origin.x + px(x + 0.5), bounds.origin.y + px(wick_bottom)),
+                point(
+                    bounds.origin.x + px(x - 0.5),
+                    bounds.origin.y + px(wick_top),
+                ),
+                point(
+                    bounds.origin.x + px(x + 0.5),
+                    bounds.origin.y + px(wick_bottom),
+                ),
             );
             window.paint_quad(fill(wick, color));
         }
@@ -1154,8 +1180,6 @@ fn paint_kline(
     }
 
     // Last close dashed line.
-    let last_close = data.candles[end].close;
-    let last_y = y_price(last_close);
     paint_dashed_hline(
         window,
         bounds.origin,
@@ -1164,10 +1188,11 @@ fn paint_kline(
         last_y,
         c.warning,
     );
+    let last_label_y = (last_y - 5.).clamp(0., (geom.plot_h - 12.).max(0.));
     labels.push(
         PlotText::new(
             format!("{last_close:.2}"),
-            point(px(geom.left + geom.plot_w + 4.), px(last_y - 5.)),
+            point(px(geom.left + geom.plot_w + 4.), px(last_label_y)),
             c.warning,
         )
         .font_size(px(10.)),
@@ -1245,8 +1270,7 @@ fn paint_intraday(
         main_top + ratio as f32 * (main_bottom - main_top)
     };
     let y_pct = |pct: f64| -> f32 {
-        let ratio =
-            ((data.up_pct - pct) / (data.up_pct - data.down_pct).max(1e-6)).clamp(0., 1.);
+        let ratio = ((data.up_pct - pct) / (data.up_pct - data.down_pct).max(1e-6)).clamp(0., 1.);
         main_top + ratio as f32 * (main_bottom - main_top)
     };
     let y_volume = |value: f64| -> f32 {
@@ -1299,8 +1323,12 @@ fn paint_intraday(
     // X labels: 09:30 / 11:30 / 15:00.
     let mid = len.saturating_sub(1) / 2;
     labels.push(
-        PlotText::new("09:30", point(px(geom.left + 2.), px(geom.plot_h + 3.)), c.muted_fg)
-            .font_size(px(10.)),
+        PlotText::new(
+            "09:30",
+            point(px(geom.left + 2.), px(geom.plot_h + 3.)),
+            c.muted_fg,
+        )
+        .font_size(px(10.)),
     );
     labels.push(
         PlotText::new(
@@ -1436,14 +1464,7 @@ fn paint_hline(
     window.paint_quad(fill(rect, color));
 }
 
-fn paint_vline(
-    window: &mut Window,
-    origin: Point<Pixels>,
-    x: f32,
-    y0: f32,
-    y1: f32,
-    color: Hsla,
-) {
+fn paint_vline(window: &mut Window, origin: Point<Pixels>, x: f32, y0: f32, y1: f32, color: Hsla) {
     let rect = Bounds::from_corners(
         point(origin.x + px(x - 0.5), origin.y + px(y0)),
         point(origin.x + px(x + 0.5), origin.y + px(y1)),
