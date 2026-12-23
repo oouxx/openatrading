@@ -6,8 +6,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, App, ClickEvent, Context, Entity, Hsla, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity,
-    Window,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    WeakEntity, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -111,6 +111,7 @@ pub struct MarketView {
     stock_rank_market: &'static str,
     stock_rank_exclude_st: bool,
     stock_rank_loading_more: bool,
+    stock_rank_scroll: ScrollHandle,
     stock_flow_order: &'static str,
     replay_date: Option<String>,
     replay_cursor: i32,
@@ -141,6 +142,7 @@ pub struct MarketView {
     stock_flow_detail_gen: u64,
     news_loading_more: bool,
     news_exhausted: bool,
+    news_scroll: ScrollHandle,
     plate_detail_code: Option<String>,
     plate_detail_name: String,
     plate_detail: Option<Value>,
@@ -216,6 +218,7 @@ impl MarketView {
             stock_rank_market: "all",
             stock_rank_exclude_st: false,
             stock_rank_loading_more: false,
+            stock_rank_scroll: ScrollHandle::new(),
             stock_flow_order: "inflow",
             replay_date: None,
             replay_cursor: 240,
@@ -246,6 +249,7 @@ impl MarketView {
             stock_flow_detail_gen: 0,
             news_loading_more: false,
             news_exhausted: false,
+            news_scroll: ScrollHandle::new(),
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -325,6 +329,7 @@ impl MarketView {
             stock_rank_market: "all",
             stock_rank_exclude_st: false,
             stock_rank_loading_more: false,
+            stock_rank_scroll: ScrollHandle::new(),
             stock_flow_order: "inflow",
             replay_date: None,
             replay_cursor: 240,
@@ -355,6 +360,7 @@ impl MarketView {
             stock_flow_detail_gen: 0,
             news_loading_more: false,
             news_exhausted: false,
+            news_scroll: ScrollHandle::new(),
             plate_detail_code: None,
             plate_detail_name: String::new(),
             plate_detail: None,
@@ -417,9 +423,14 @@ impl MarketView {
         self.gen = self.gen.wrapping_add(1);
         let gen = self.gen;
         self.stock_rank_loading_more = false;
+        if tab == TabKey::StockRanking {
+            self.stock_rank_scroll
+                .set_offset(gpui::point(px(0.), px(0.)));
+        }
         if tab == TabKey::News {
             self.news_loading_more = false;
             self.news_exhausted = false;
+            self.news_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         let backend = self.backend.clone();
         self.loading = Some(tab);
@@ -735,9 +746,9 @@ impl MarketView {
             let symbol = s(item, "symbol").to_string();
             let name = s(item, "stock_chi_name").to_string();
             let price = num(item, "price");
-            let pct = num(item, "change_percent");
+            let pct = num(item, "change_percent").map(|v| v * 100.0);
             let days = num(item, "limit_up_days");
-            let turnover = num(item, "turnover_ratio");
+            let turnover = num(item, "turnover_ratio").map(|v| v * 100.0);
             let capital = num(item, "total_capital");
             let breaks = num(item, "break_limit_up_times");
             let reason = item
@@ -1992,6 +2003,18 @@ impl MarketView {
             .into_any_element()
     }
 
+    fn maybe_load_more_stock_ranking(&mut self, cx: &mut Context<Self>) {
+        if scroll_near_bottom(&self.stock_rank_scroll) {
+            self.load_more_stock_ranking(cx);
+        }
+    }
+
+    fn maybe_load_more_news(&mut self, cx: &mut Context<Self>) {
+        if scroll_near_bottom(&self.news_scroll) {
+            self.load_more_news(cx);
+        }
+    }
+
     fn load_more_stock_ranking(&mut self, cx: &mut Context<Self>) {
         if self.stock_rank_loading_more {
             return;
@@ -2200,41 +2223,52 @@ impl MarketView {
                 this.child(empty_hint("暂无排行数据"))
             })
             .when(!items.is_empty(), |this| {
-                this.child(scroll_table(
-                    v_flex()
+                let footer_text = if loading_more {
+                    "加载中…"
+                } else if next_offset.is_some() {
+                    "向下滚动加载更多"
+                } else {
+                    "已加载全部"
+                };
+                this.child(
+                    div()
+                        .id("stock-rank-scroll")
+                        .relative()
                         .w_full()
-                        .child(table_view(
-                            "stock-rank-table",
-                            &[
-                                ("名称 / 代码", 0.0),
-                                ("现价", 74.),
-                                ("涨跌幅", 78.),
-                                ("换手", 68.),
-                                ("总市值", 88.),
-                                ("流通市值", 92.),
-                            ],
-                            rows,
-                        ))
-                        .when(next_offset.is_some(), |this| {
-                            this.child(
-                                h_flex().w_full().justify_center().py(px(10.)).child(
-                                    Button::new("stock-rank-more")
-                                        .outline()
-                                        .small()
-                                        .label(if loading_more {
-                                            "加载中…"
-                                        } else {
-                                            "加载更多"
-                                        })
-                                        .disabled(loading_more)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.load_more_stock_ranking(cx);
-                                        })),
+                        .flex_1()
+                        .min_h_0()
+                        .track_scroll(&self.stock_rank_scroll)
+                        .overflow_y_scroll()
+                        .on_scroll(cx.listener(|this, _, _, cx| {
+                            this.maybe_load_more_stock_ranking(cx);
+                        }))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .child(table_view(
+                                    "stock-rank-table",
+                                    &[
+                                        ("名称 / 代码", 0.0),
+                                        ("现价", 74.),
+                                        ("涨跌幅", 78.),
+                                        ("换手", 68.),
+                                        ("总市值", 88.),
+                                        ("流通市值", 92.),
+                                    ],
+                                    rows,
+                                ))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_center()
+                                        .py(px(10.))
+                                        .text_xs()
+                                        .text_color(c.muted_fg)
+                                        .child(footer_text),
                                 ),
-                            )
-                        })
-                        .into_any_element(),
-                ))
+                        )
+                        .vertical_scrollbar(&self.stock_rank_scroll),
+                )
             })
             .into_any_element()
     }
@@ -3871,30 +3905,36 @@ impl MarketView {
                     )
                     .into_any_element()
             }))
-            .when(!self.news_exhausted, |this| {
+            .when(!items.is_empty(), |this| {
+                let footer = if self.news_loading_more {
+                    "加载中…"
+                } else if self.news_exhausted {
+                    "已加载全部"
+                } else {
+                    "向下滚动加载更多"
+                };
                 this.child(
-                    h_flex().w_full().justify_center().child(
-                        Button::new("news-load-more")
-                            .outline()
-                            .small()
-                            .label(if self.news_loading_more {
-                                "加载中…"
-                            } else {
-                                "加载更多"
-                            })
-                            .disabled(self.news_loading_more)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_more_news(cx);
-                            })),
-                    ),
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .py(px(8.))
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(footer),
                 )
             })
             .into_any_element();
         div()
             .id("news-scroll")
+            .relative()
             .size_full()
-            .overflow_y_scrollbar()
+            .track_scroll(&self.news_scroll)
+            .overflow_y_scroll()
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.maybe_load_more_news(cx);
+            }))
             .child(rows)
+            .vertical_scrollbar(&self.news_scroll)
             .into_any_element()
     }
 
@@ -5391,9 +5431,9 @@ fn build_promotion_items(today: &[Value], yesterday: &[Value]) -> Vec<PromotionI
             yesterday_days,
             today_days,
             status,
-            turnover: num(item, "turnover_ratio"),
+            turnover: num(item, "turnover_ratio").map(|v| v * 100.0),
             capital: num(item, "total_capital"),
-            pct: num(item, "change_percent"),
+            pct: num(item, "change_percent").map(|v| v * 100.0),
             reason: promotion_reason(item),
         });
     }
@@ -5410,7 +5450,7 @@ fn build_promotion_items(today: &[Value], yesterday: &[Value]) -> Vec<PromotionI
                     .clamp(0., 99.) as u8,
                 today_days: 0,
                 status: "broken",
-                turnover: num(&item, "turnover_ratio"),
+                turnover: num(&item, "turnover_ratio").map(|v| v * 100.0),
                 capital: num(&item, "total_capital"),
                 pct: Some(0.),
                 reason: String::new(),
@@ -5930,6 +5970,15 @@ fn stock_row(
         c.hover,
         table_cells,
     )
+}
+
+fn scroll_near_bottom(handle: &ScrollHandle) -> bool {
+    let max = handle.max_offset().y;
+    if max <= px(0.) {
+        return false;
+    }
+    let offset = handle.offset().y;
+    max + offset <= px(160.)
 }
 
 fn first_replay_day(value: &Value) -> Option<String> {
