@@ -110,6 +110,7 @@ pub struct MarketView {
     stock_rank_order: &'static str,
     stock_rank_market: &'static str,
     stock_rank_exclude_st: bool,
+    stock_rank_loading_more: bool,
     stock_flow_order: &'static str,
     replay_date: Option<String>,
     replay_cursor: i32,
@@ -212,6 +213,7 @@ impl MarketView {
             stock_rank_order: "gainers",
             stock_rank_market: "all",
             stock_rank_exclude_st: false,
+            stock_rank_loading_more: false,
             stock_flow_order: "inflow",
             replay_date: None,
             replay_cursor: 240,
@@ -318,6 +320,7 @@ impl MarketView {
             stock_rank_order: "gainers",
             stock_rank_market: "all",
             stock_rank_exclude_st: false,
+            stock_rank_loading_more: false,
             stock_flow_order: "inflow",
             replay_date: None,
             replay_cursor: 240,
@@ -407,6 +410,7 @@ impl MarketView {
     fn load_tab(&mut self, tab: TabKey, cx: &mut Context<Self>) {
         self.gen = self.gen.wrapping_add(1);
         let gen = self.gen;
+        self.stock_rank_loading_more = false;
         let backend = self.backend.clone();
         self.loading = Some(tab);
         self.errors.remove(&tab);
@@ -433,19 +437,19 @@ impl MarketView {
                 }
                 TabKey::BoardFundFlow => (
                     vec!["data"],
-                    vec![backend.board_fund_flow(board_kind, board_order, 20).await],
+                    vec![backend.board_fund_flow(board_kind, board_order, 30).await],
                 ),
                 TabKey::StockRanking => (
                     vec!["data"],
                     vec![
                         backend
-                            .stock_rankings(rank_order, rank_market, exclude_st, 0, 50)
+                            .stock_rankings(rank_order, rank_market, exclude_st, 0, 30)
                             .await,
                     ],
                 ),
                 TabKey::StockFundFlow => (
                     vec!["data"],
-                    vec![backend.stock_fund_flow(flow_order, 20).await],
+                    vec![backend.stock_fund_flow(flow_order, 30).await],
                 ),
                 TabKey::DragonTiger => (
                     vec!["data"],
@@ -1978,6 +1982,63 @@ impl MarketView {
             .into_any_element()
     }
 
+    fn load_more_stock_ranking(&mut self, cx: &mut Context<Self>) {
+        if self.stock_rank_loading_more {
+            return;
+        }
+        let Some(next_offset) = self
+            .data
+            .get(&TabKey::StockRanking)
+            .and_then(|v| v.get("next_offset"))
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+        else {
+            return;
+        };
+        self.stock_rank_loading_more = true;
+        let backend = self.backend.clone();
+        let order = self.stock_rank_order.to_string();
+        let market = self.stock_rank_market.to_string();
+        let exclude_st = self.stock_rank_exclude_st;
+        cx.spawn(async move |this, cx| {
+            let res = backend
+                .stock_rankings(order, market, exclude_st, next_offset, 100)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.stock_rank_loading_more = false;
+                if let Ok(value) = res {
+                    let new_items = value
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(existing) = view.data.get_mut(&TabKey::StockRanking) {
+                        if let Some(obj) = existing.as_object_mut() {
+                            if let Some(items) = obj.get_mut("items").and_then(Value::as_array_mut)
+                            {
+                                items.extend(new_items);
+                            }
+                            obj.insert(
+                                "next_offset".into(),
+                                value.get("next_offset").cloned().unwrap_or(Value::Null),
+                            );
+                            obj.insert(
+                                "stale".into(),
+                                value.get("stale").cloned().unwrap_or(Value::Bool(false)),
+                            );
+                            if let Some(generated) = value.get("generated_at") {
+                                obj.insert("generated_at".into(), generated.clone());
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn render_stock_ranking(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let order = self.stock_rank_order;
@@ -2116,6 +2177,12 @@ impl MarketView {
                 c,
             ));
         }
+        let next_offset = self
+            .data
+            .get(&TabKey::StockRanking)
+            .and_then(|v| v.get("next_offset"))
+            .and_then(Value::as_u64);
+        let loading_more = self.stock_rank_loading_more;
         v_flex()
             .size_full()
             .child(controls)
@@ -2123,18 +2190,41 @@ impl MarketView {
                 this.child(empty_hint("暂无排行数据"))
             })
             .when(!items.is_empty(), |this| {
-                this.child(scroll_table(table_view(
-                    "stock-rank-table",
-                    &[
-                        ("名称 / 代码", 0.0),
-                        ("现价", 74.),
-                        ("涨跌幅", 78.),
-                        ("换手", 68.),
-                        ("总市值", 88.),
-                        ("流通市值", 92.),
-                    ],
-                    rows,
-                )))
+                this.child(scroll_table(
+                    v_flex()
+                        .w_full()
+                        .child(table_view(
+                            "stock-rank-table",
+                            &[
+                                ("名称 / 代码", 0.0),
+                                ("现价", 74.),
+                                ("涨跌幅", 78.),
+                                ("换手", 68.),
+                                ("总市值", 88.),
+                                ("流通市值", 92.),
+                            ],
+                            rows,
+                        ))
+                        .when(next_offset.is_some(), |this| {
+                            this.child(
+                                h_flex().w_full().justify_center().py(px(10.)).child(
+                                    Button::new("stock-rank-more")
+                                        .outline()
+                                        .small()
+                                        .label(if loading_more {
+                                            "加载中…"
+                                        } else {
+                                            "加载更多"
+                                        })
+                                        .disabled(loading_more)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.load_more_stock_ranking(cx);
+                                        })),
+                                ),
+                            )
+                        })
+                        .into_any_element(),
+                ))
             })
             .into_any_element()
     }
