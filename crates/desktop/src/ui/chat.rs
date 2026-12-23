@@ -27,6 +27,7 @@ use gpui_kit::component::{
     input::{InputEvent, Textarea, TextareaState},
     message::MessageAlignment,
     message_scroller::{MessageScroller, MessageScrollerState},
+    spinner::Spinner,
     text::TextView,
     v_flex, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
@@ -34,7 +35,7 @@ use gpui_kit::*;
 use openatrading_core::utils::attachment_store;
 use openatrading_core::utils::attachments::{FileAttachment, ImageAttachment, MAX_ATTACHMENTS};
 
-use crate::chat_model::{Block, NoticeBlock, Role, ToolCallBlock, ToolStatus, Turn};
+use crate::chat_model::{Block, NoticeBlock, Role, ToolCallBlock, ToolStatus, Turn, TurnStatus};
 use crate::chat_store::{ChatStore, SlashCommand};
 use crate::ui::common;
 
@@ -944,6 +945,36 @@ impl Render for ChatView {
                         ),
                 );
 
+        let last_turn = turns.last();
+        let agent_phase = if turns.is_empty() {
+            "idle"
+        } else if last_turn.is_some_and(|turn| turn.is_error) {
+            "error"
+        } else if last_turn.is_some_and(|turn| turn.status == TurnStatus::InProgress) {
+            if streaming {
+                let has_running_tool = last_turn
+                    .map(|turn| {
+                        turn.blocks.iter().any(|block| {
+                            matches!(
+                                block,
+                                Block::ToolCall(tc)
+                                    if matches!(tc.status, ToolStatus::Running | ToolStatus::Streaming)
+                            )
+                        })
+                    })
+                    .unwrap_or(false);
+                if has_running_tool {
+                    "processing"
+                } else {
+                    "starting"
+                }
+            } else {
+                "settled"
+            }
+        } else {
+            "settled"
+        };
+
         let weak = cx.weak_entity();
         let turns_snapshot = Rc::new(turns);
         let active_snapshot = active_id.clone();
@@ -1002,16 +1033,84 @@ impl Render for ChatView {
             )
             .when(empty, |this| this.child(hero))
             .when(!empty, |this| {
-                this.child(message_scroller).child(
-                    v_flex()
-                        .w_full()
-                        .flex_shrink_0()
-                        .items_center()
-                        .px(px(24.))
-                        .pt(px(8.))
-                        .pb(px(16.))
-                        .child(self.render_composer(cx)),
-                )
+                let status_bar = match agent_phase {
+                    "starting" | "processing" => {
+                        let label = if agent_phase == "processing" {
+                            "处理中"
+                        } else {
+                            "开始处理"
+                        };
+                        Some(
+                            h_flex()
+                                .w_full()
+                                .max_w(px(840.))
+                                .mx_auto()
+                                .px(px(24.))
+                                .py(px(4.))
+                                .gap(px(8.))
+                                .items_center()
+                                .child(Spinner::new().small().color(c.primary))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(c.primary)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h(px(2.))
+                                        .rounded_full()
+                                        .bg(c.hairline)
+                                        .child(
+                                            div()
+                                                .w(gpui::relative(0.5))
+                                                .h(px(2.))
+                                                .rounded_full()
+                                                .bg(c.primary),
+                                        ),
+                                )
+                                .into_any_element(),
+                        )
+                    }
+                    "error" => Some(
+                        h_flex()
+                            .w_full()
+                            .max_w(px(840.))
+                            .mx_auto()
+                            .px(px(24.))
+                            .py(px(4.))
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::CircleX)
+                                    .size(px(13.))
+                                    .text_color(c.danger),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(c.danger)
+                                    .child("处理出错"),
+                            )
+                            .into_any_element(),
+                    ),
+                    _ => None,
+                };
+                this.child(message_scroller)
+                    .when_some(status_bar, |this, bar| this.child(bar))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .flex_shrink_0()
+                            .items_center()
+                            .px(px(24.))
+                            .pt(px(8.))
+                            .pb(px(16.))
+                            .child(self.render_composer(cx)),
+                    )
             })
     }
 }
