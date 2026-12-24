@@ -828,7 +828,7 @@ impl StockDetailView {
                 .gap(px(0.))
                 .children(metrics.into_iter().map(|(label, value, trend)| {
                     v_flex()
-                        .w(px(72.))
+                        .w(px(84.))
                         .min_w_0()
                         .gap(px(2.))
                         .px(px(6.))

@@ -79,16 +79,31 @@ pub fn table_body(rows: Vec<TableRow>) -> TableBody {
     TableBody::new().children(rows)
 }
 
-/// 普通文本单元格。
+/// 普通文本单元格；弹性列（宽度 0）内文字按列宽截断，避免溢出到相邻列。
 pub fn cell_text(text: impl Into<SharedString>, color: Hsla, width: f32, right: bool) -> TableCell {
     let mut cell = TableCell::new();
     if width > 0. {
         cell = cell.w(px(width));
+    } else {
+        cell = cell.min_w_0();
     }
     if right {
         cell = cell.text_right();
     }
-    cell.text_sm().text_color(color).child(text.into())
+    let text = text.into();
+    if width > 0. {
+        cell.text_sm().text_color(color).child(text)
+    } else {
+        cell.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .text_color(color)
+                .child(text),
+        )
+    }
 }
 
 /// 可点击单元格：内容铺满单元格，整列区域都能点。
