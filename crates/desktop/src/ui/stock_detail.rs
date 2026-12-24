@@ -912,26 +912,12 @@ impl StockDetailView {
                         .unwrap_or("—")
                         .to_string();
                     let pct = num_at(&item, "change_percent");
-                    let leader = item
-                        .get("leading_stock")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
                     h_flex()
                         .w_full()
                         .gap(px(8.))
                         .items_center()
                         .text_sm()
                         .child(div().flex_1().min_w_0().truncate().child(name))
-                        .when(!leader.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(c.muted_fg)
-                                    .child(format!("领涨 {leader}")),
-                            )
-                        })
                         .child(
                             div()
                                 .w(px(72.))
