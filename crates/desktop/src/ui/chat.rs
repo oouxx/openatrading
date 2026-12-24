@@ -22,7 +22,7 @@ use gpui_kit::component::{
     },
     bubble::{Bubble, BubbleVariant},
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
+    empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
     message::MessageAlignment,
@@ -41,13 +41,6 @@ use crate::chat_model::{Block, NoticeBlock, Role, ToolCallBlock, ToolStatus, Tur
 use crate::chat_store::{ChatStore, SlashCommand};
 use crate::theme::{palette, Palette};
 use crate::ui::common;
-
-const SUGGESTIONS: [&str; 4] = [
-    "复盘今日大盘",
-    "资金流向了哪里",
-    "整理首板晋级梯队",
-    "看看我的自选",
-];
 
 struct ComposerAttachment {
     id: u64,
@@ -87,7 +80,7 @@ impl ChatView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, store: Entity<ChatStore>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("问点什么，比如「复盘今天的市场」")
+                .placeholder("问点什么…")
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
         });
@@ -470,13 +463,7 @@ impl ChatView {
                                         this.pick_files(window, cx);
                                     })),
                             )
-                            .child(div().flex_1().text_xs().text_color(c.muted_fg).child(
-                                if streaming {
-                                    "Enter 可引导当前回答 · Shift+Enter 换行"
-                                } else {
-                                    "Enter 发送 · Shift+Enter 换行 · 支持拖入文件 / 粘贴图片"
-                                },
-                            ))
+                            .child(div().flex_1())
                             .when(streaming, |this| {
                                 this.child(
                                     Button::new("stop-stream")
@@ -2090,49 +2077,29 @@ impl Render for ChatView {
             }
         }
 
-        let hero =
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .px(px(24.))
-                .child(
-                    Empty::new()
-                        .w_full()
-                        .max_w(px(780.))
-                        .pb(px(40.))
-                        .header(
-                            EmptyHeader::new()
-                                .media(
-                                    EmptyMedia::new()
-                                        .with_variant(EmptyMediaVariant::Icon)
-                                        .child(Icon::new(IconName::ChartCandlestick).size(px(22.))),
-                                )
-                                .title(EmptyTitle::new().child("今天想复盘什么？"))
-                                .description(EmptyDescription::new().child(
-                                    "说一句就行。行情、资金、涨停与自选，我会自己去找数据。",
-                                )),
-                        )
-                        .child(div().h(px(8.)))
-                        .child(self.render_composer(cx))
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .flex_wrap()
-                                .justify_center()
-                                .mt(px(6.))
-                                .children(SUGGESTIONS.iter().copied().map(|s| {
-                                    Button::new(SharedString::from(format!("suggest-{s}")))
-                                        .outline()
-                                        .small()
-                                        .label(s)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.set_input(s.to_string(), window, cx);
-                                        }))
-                                })),
-                        ),
-                );
+        let hero = v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .px(px(24.))
+            .child(
+                Empty::new()
+                    .w_full()
+                    .max_w(px(780.))
+                    .pb(px(40.))
+                    .header(
+                        EmptyHeader::new()
+                            .media(
+                                EmptyMedia::new()
+                                    .with_variant(EmptyMediaVariant::Icon)
+                                    .child(Icon::new(IconName::ChartCandlestick).size(px(22.))),
+                            )
+                            .title(EmptyTitle::new().child("今天想复盘什么？")),
+                    )
+                    .child(div().h(px(8.)))
+                    .child(self.render_composer(cx)),
+            );
 
         let last_turn = turns.last();
         let agent_phase = if turns.is_empty() {
