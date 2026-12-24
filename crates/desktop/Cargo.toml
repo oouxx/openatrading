@@ -23,6 +23,13 @@ futures = { workspace = true }
 reqwest = { workspace = true }
 axum = "0.7"
 base64 = "0.22"
+tray-icon = { version = "0.25", default-features = false, features = ["libappindicator"] }
+raw-window-handle = "0.6"
+png = "0.18"
+minisign-verify = "0.3"
+flate2 = "1"
+tar = "0.4"
+tempfile = "3"
 
 toml = "0.8"
 dotenvy = { workspace = true }
@@ -35,3 +42,7 @@ driver = ["gpui-kit/driver"]
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSView", "NSWindow"] }

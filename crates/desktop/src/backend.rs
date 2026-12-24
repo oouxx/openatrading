@@ -968,47 +968,25 @@ impl Backend {
     }
 
     /// 检查 GitHub Releases 的 `latest.json`（与 Web/Tauri 更新清单同一来源）。
-    /// 只做检查与提示，不自动替换安装包。
+    /// 同时返回当前平台对应的下载地址与 minisign 签名，供应用内更新使用。
     pub fn check_update(
         &self,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move {
-            let current = env!("CARGO_PKG_VERSION").to_string();
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .map_err(|e| format!("检查更新失败：{e}"))?;
-            let resp = client
-                .get("https://github.com/oouxx/openatrading/releases/latest/download/latest.json")
-                .header("User-Agent", "openatrading-desktop")
-                .send()
-                .await
-                .map_err(|e| format!("检查更新失败：{e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("检查更新失败：HTTP {}", resp.status()));
-            }
-            let value: Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("解析更新清单失败：{e}"))?;
-            let latest = value
-                .get("version")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim_start_matches('v')
-                .to_string();
-            if latest.is_empty() {
-                return Err("更新清单缺少版本号".into());
-            }
-            let has_update = version_greater(&latest, &current);
-            Ok(json!({
-                "current": current,
-                "latest": latest,
-                "has_update": has_update,
-                "notes": value.get("notes").and_then(Value::as_str).unwrap_or(""),
-                "url": "https://github.com/oouxx/openatrading/releases/latest",
-            }))
-        })
+        self.run_future(async move { crate::updater::check_for_update().await })
+    }
+
+    /// 在后台下载、校验并安装更新，通过通道回报进度与结果。
+    pub fn download_and_install_update(
+        &self,
+        version: String,
+        url: String,
+        signature: String,
+    ) -> mpsc::UnboundedReceiver<crate::updater::UpdateEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.rt.spawn(async move {
+            crate::updater::download_and_install(version, url, signature, tx).await;
+        });
+        rx
     }
 
     // ── 配置 / 桌面服务 ───────────────────────────────────────────────────
@@ -1509,29 +1487,4 @@ async fn bootstrap_gateway() -> Result<Arc<AppState>> {
         automation: automation_hub,
         app_secret: None,
     }))
-}
-
-fn version_greater(candidate: &str, current: &str) -> bool {
-    let parse = |value: &str| -> Vec<u64> {
-        value
-            .split('.')
-            .map(|part| {
-                part.chars()
-                    .take_while(|ch| ch.is_ascii_digit())
-                    .collect::<String>()
-                    .parse::<u64>()
-                    .unwrap_or(0)
-            })
-            .collect()
-    };
-    let a = parse(candidate);
-    let b = parse(current);
-    for index in 0..a.len().max(b.len()) {
-        let x = a.get(index).copied().unwrap_or(0);
-        let y = b.get(index).copied().unwrap_or(0);
-        if x != y {
-            return x > y;
-        }
-    }
-    false
 }

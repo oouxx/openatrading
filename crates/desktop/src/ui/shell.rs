@@ -35,6 +35,7 @@ use crate::ui::settings::{OpenWorkspace, SettingsView};
 use crate::ui::stock_detail::StockDetailView;
 use crate::ui::watchlist::WatchlistView;
 use crate::ui::workspace::WorkspaceView;
+use crate::update_store::UpdateController;
 
 actions!(
     openatrading,
@@ -112,6 +113,7 @@ pub struct AppRoot {
     watchlist_view: Option<Entity<WatchlistView>>,
     roles_view: Option<Entity<RolesView>>,
     settings_view: Option<Entity<SettingsView>>,
+    updates: Entity<UpdateController>,
     mode: AppMode,
     collapsed: bool,
     thread_search: Entity<InputState>,
@@ -126,6 +128,7 @@ impl AppRoot {
         cx: &mut Context<Self>,
         backend: Arc<Backend>,
         prefs: UiPrefs,
+        updates: Entity<UpdateController>,
     ) -> Self {
         let chat_store = cx.new(|cx| ChatStore::new(cx, backend.clone()));
         let active_stock = cx.new(|_| ActiveStockState::default());
@@ -174,6 +177,7 @@ impl AppRoot {
             watchlist_view: None,
             roles_view: None,
             settings_view: None,
+            updates,
             mode,
             collapsed: false,
             thread_search,
@@ -181,6 +185,15 @@ impl AppRoot {
             prefs,
             _subs: vec![search_sub, store_sub, shortcut_sub],
         };
+        crate::tray::register_window(window.window_handle());
+        window.on_window_should_close(cx, move |window, cx| {
+            if crate::tray::should_hide_on_close() {
+                crate::tray::hide_window(window, cx);
+                false
+            } else {
+                true
+            }
+        });
         app.ensure_mode_view(mode, window, cx);
         app.start_polling(cx);
         app
@@ -271,8 +284,10 @@ impl AppRoot {
                     let backend = self.backend.clone();
                     let layout = self.layout_model.clone();
                     let shortcuts = self.shortcuts.clone();
-                    let view =
-                        cx.new(|cx| SettingsView::new(window, cx, backend, layout, shortcuts));
+                    let updates = self.updates.clone();
+                    let view = cx.new(|cx| {
+                        SettingsView::new(window, cx, backend, layout, shortcuts, updates)
+                    });
                     let sub =
                         cx.subscribe_in(&view, window, |this, _, _: &OpenWorkspace, window, cx| {
                             this.set_mode(AppMode::Workspace, window, cx);

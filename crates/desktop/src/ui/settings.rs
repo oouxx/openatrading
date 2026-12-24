@@ -18,6 +18,7 @@ use gpui_kit::component::{
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    progress::Progress,
     scroll::ScrollableElement as _,
     sidebar::{
         Sidebar, SidebarCollapsible, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
@@ -34,6 +35,7 @@ use crate::layout::{format_combo, LayoutModel, ShortcutModel};
 use crate::prefs::UiPrefs;
 use crate::theme::{self, palette};
 use crate::ui::common;
+use crate::update_store::{UpdateController, UpdatePhase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsTab {
@@ -96,6 +98,14 @@ enum LayoutTransferMode {
     Export,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateAction {
+    Check,
+    Install,
+    OpenRelease,
+    Restart,
+}
+
 /// 请求主窗口切到「工作台」页（设置里点使用/编辑/新建布局时发出）。
 pub struct OpenWorkspace;
 
@@ -135,6 +145,7 @@ pub struct SettingsView {
     active_tab: SettingsTab,
     layout: Entity<LayoutModel>,
     shortcuts: Entity<ShortcutModel>,
+    updates: Entity<UpdateController>,
     layout_rename: Entity<InputState>,
     layout_renaming: Option<String>,
     layout_transfer: Option<LayoutTransferMode>,
@@ -210,9 +221,6 @@ pub struct SettingsView {
     // About
     about: Option<Value>,
     about_error: Option<String>,
-    update_check: Option<Value>,
-    update_checking: bool,
-    update_error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -225,7 +233,9 @@ impl SettingsView {
         backend: Arc<Backend>,
         layout: Entity<LayoutModel>,
         shortcuts: Entity<ShortcutModel>,
+        updates: Entity<UpdateController>,
     ) -> Self {
+        let updates_sub = cx.observe(&updates, |_, _, cx| cx.notify());
         let mk = |cx: &mut Context<InputState>, window: &mut Window, ph: &'static str| {
             InputState::new(window, cx).placeholder(ph)
         };
@@ -291,6 +301,7 @@ impl SettingsView {
             active_tab: SettingsTab::Appearance,
             layout,
             shortcuts,
+            updates,
             layout_rename,
             layout_renaming: None,
             layout_transfer: None,
@@ -359,10 +370,13 @@ impl SettingsView {
             cache_message: None,
             about: None,
             about_error: None,
-            update_check: None,
-            update_checking: false,
-            update_error: None,
-            _subs: vec![layout_sub, shortcut_sub, skills_search_sub, mcp_search_sub],
+            _subs: vec![
+                layout_sub,
+                shortcut_sub,
+                skills_search_sub,
+                mcp_search_sub,
+                updates_sub,
+            ],
         };
         view.apply_config(config);
         view
@@ -424,9 +438,12 @@ impl SettingsView {
             SettingsTab::Cache => self.load_cache(cx),
             SettingsTab::About => {
                 self.load_about(cx);
-                if self.update_check.is_none() && !self.update_checking {
-                    self.check_update(cx);
-                }
+                let updates = self.updates.clone();
+                updates.update(cx, |controller, cx| {
+                    if matches!(controller.phase, UpdatePhase::Idle) {
+                        controller.check_now(cx);
+                    }
+                });
             }
             SettingsTab::Social => {
                 let config = self.backend.app_config().unwrap_or(Value::Null);
@@ -1602,31 +1619,6 @@ impl SettingsView {
             });
         })
         .detach();
-    }
-
-    fn check_update(&mut self, cx: &mut Context<Self>) {
-        if self.update_checking {
-            return;
-        }
-        self.update_checking = true;
-        self.update_error = None;
-        let backend = self.backend.clone();
-        cx.spawn(async move |this, cx| {
-            let res = backend.check_update().await;
-            let _ = this.update(cx, |view, cx| {
-                view.update_checking = false;
-                match res {
-                    Ok(value) => {
-                        view.update_check = Some(value);
-                        view.update_error = None;
-                    }
-                    Err(e) => view.update_error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn load_about(&mut self, cx: &mut Context<Self>) {
@@ -4677,6 +4669,202 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn render_update_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        let updates = self.updates.clone();
+        let (phase, latest, notes, can_install, current) = {
+            let controller = updates.read(cx);
+            (
+                controller.phase.clone(),
+                controller.latest.clone().unwrap_or_default(),
+                controller.notes.clone(),
+                controller.can_install,
+                controller.current.clone(),
+            )
+        };
+        let action = match &phase {
+            UpdatePhase::Checking
+            | UpdatePhase::Downloading { .. }
+            | UpdatePhase::Verifying
+            | UpdatePhase::Installing => None,
+            UpdatePhase::Available if can_install => Some(UpdateAction::Install),
+            UpdatePhase::Available => Some(UpdateAction::OpenRelease),
+            UpdatePhase::Ready => Some(UpdateAction::Restart),
+            UpdatePhase::Error(_) => Some(UpdateAction::Check),
+            UpdatePhase::Latest | UpdatePhase::Idle => Some(UpdateAction::Check),
+        };
+        let label = match &phase {
+            UpdatePhase::Checking => "检查中…",
+            UpdatePhase::Available if can_install => "下载并安装",
+            UpdatePhase::Available => "打开下载页",
+            UpdatePhase::Downloading { .. } => "下载中…",
+            UpdatePhase::Verifying => "校验中…",
+            UpdatePhase::Installing => "安装中…",
+            UpdatePhase::Ready => "重启应用",
+            UpdatePhase::Error(_) => "重试",
+            UpdatePhase::Latest => "重新检查",
+            UpdatePhase::Idle => "检查更新",
+        };
+        let button_id = match action {
+            Some(UpdateAction::Install) => "install-update",
+            Some(UpdateAction::OpenRelease) => "open-release",
+            Some(UpdateAction::Restart) => "restart-update",
+            _ => "check-update",
+        };
+        let base_button = match action {
+            Some(UpdateAction::Install) | Some(UpdateAction::Restart) => {
+                Button::new(button_id).primary().small()
+            }
+            _ => Button::new(button_id).outline().small(),
+        };
+        let button = match action {
+            Some(UpdateAction::Install) | Some(UpdateAction::OpenRelease) => base_button
+                .icon(IconName::Download)
+                .label(label)
+                .on_click(move |_, _, cx| {
+                    let action = action;
+                    match action {
+                        Some(UpdateAction::Install) => updates.update(cx, |controller, cx| {
+                            controller.download_and_install(cx);
+                        }),
+                        Some(UpdateAction::OpenRelease) => {
+                            cx.open_url(crate::updater::RELEASES_PAGE);
+                        }
+                        _ => {}
+                    }
+                }),
+            Some(UpdateAction::Restart) => base_button
+                .icon(IconName::RefreshCw)
+                .label(label)
+                .on_click(move |_, _, cx| {
+                    updates.update(cx, |controller, cx| controller.restart_app(cx));
+                }),
+            _ => {
+                let disabled = action.is_none();
+                base_button
+                    .icon(IconName::RefreshCw)
+                    .label(label)
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        updates.update(cx, |controller, cx| controller.check_now(cx));
+                    })
+            }
+        };
+
+        let mut content = v_flex().w_full().gap(px(8.)).child(
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child(format!("当前版本 v{current}")),
+                )
+                .child(div().flex_1())
+                .child(button),
+        );
+        match phase {
+            UpdatePhase::Checking => {
+                content = content.child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("正在检查更新…"),
+                );
+            }
+            UpdatePhase::Latest => {
+                content = content.child(Alert::success("update-latest", "已是最新版本").small());
+            }
+            UpdatePhase::Available => {
+                content = content.child(
+                    Alert::info(
+                        "update-available",
+                        format!("新版本 v{latest} 可用；当前版本 v{current}"),
+                    )
+                    .small(),
+                );
+                if !notes.trim().is_empty() {
+                    content = content.child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .line_clamp(4)
+                            .child(notes.clone()),
+                    );
+                }
+                if !can_install {
+                    content = content.child(
+                        Alert::warning(
+                            "update-no-package",
+                            "当前平台没有可自动安装的更新包，请打开下载页手动下载",
+                        )
+                        .small(),
+                    );
+                }
+            }
+            UpdatePhase::Downloading { received, total } => {
+                let percent = total
+                    .filter(|total| *total > 0)
+                    .map(|total| (received as f32 / total as f32 * 100.).clamp(0., 100.));
+                let hint = match (percent, total) {
+                    (Some(percent), Some(total)) => format!(
+                        "正在下载更新 v{latest}：{}%（{} / {}）",
+                        percent.round(),
+                        format::format_file_size(received),
+                        format::format_file_size(total)
+                    ),
+                    _ => "正在下载更新…".to_string(),
+                };
+                content = content
+                    .child(div().text_xs().text_color(c.muted_fg).child(hint))
+                    .child(
+                        Progress::new("update-progress")
+                            .small()
+                            .loading(total.is_none())
+                            .value(percent.unwrap_or(0.))
+                            .accessibility_label("更新下载进度"),
+                    );
+            }
+            UpdatePhase::Verifying => {
+                content = content.child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("正在校验更新签名…"),
+                );
+            }
+            UpdatePhase::Installing => {
+                content = content.child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("正在安装更新…"),
+                );
+            }
+            UpdatePhase::Ready => {
+                content = content.child(
+                    Alert::success(
+                        "update-ready",
+                        format!("更新 v{latest} 已安装，重启应用后生效"),
+                    )
+                    .small(),
+                );
+            }
+            UpdatePhase::Error(message) => {
+                content = content.child(Alert::error("update-error", message).small());
+            }
+            UpdatePhase::Idle => {}
+        }
+        GroupBox::new()
+            .outline()
+            .title(div().text_sm().font_medium().child("应用更新"))
+            .content_style(StyleRefinement::default().p_3())
+            .child(content)
+            .into_any_element()
+    }
+
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         if let Some(err) = &self.about_error {
@@ -4728,88 +4916,7 @@ impl SettingsView {
                             ),
                     ),
             )
-            .child(
-                GroupBox::new()
-                    .outline()
-                    .title(div().text_sm().font_medium().child("应用更新"))
-                    .content_style(StyleRefinement::default().p_3())
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(8.))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(c.muted_fg)
-                                            .child(format!("当前版本 v{version}")),
-                                    )
-                                    .child(div().flex_1())
-                                    .child(
-                                        Button::new("check-update")
-                                            .outline()
-                                            .small()
-                                            .icon(IconName::RefreshCw)
-                                            .label(if self.update_checking {
-                                                "检查中…"
-                                            } else {
-                                                "检查更新"
-                                            })
-                                            .disabled(self.update_checking)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.check_update(cx);
-                                            })),
-                                    ),
-                            )
-                            .when_some(self.update_error.clone(), |this, err| {
-                                this.child(Alert::error("update-error", err).small())
-                            })
-                            .when_some(self.update_check.clone(), |this, info| {
-                                let latest = info
-                                    .get("latest")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let has_update = info
-                                    .get("has_update")
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(false);
-                                if has_update {
-                                    this.child(
-                                        Alert::info(
-                                            "update-available",
-                                            format!(
-                                                "新版本 v{latest} 可用；当前版本 v{version}"
-                                            ),
-                                        )
-                                        .small(),
-                                    )
-                                    .child(
-                                        h_flex().gap(px(8.)).child(
-                                            Button::new("open-release")
-                                                .primary()
-                                                .small()
-                                                .icon(IconName::Download)
-                                                .label("打开下载页")
-                                                .on_click(cx.listener(|_, _, _, cx| {
-                                                    cx.open_url(
-                                                        "https://github.com/oouxx/openatrading/releases/latest",
-                                                    );
-                                                })),
-                                        ),
-                                    )
-                                } else {
-                                    this.child(
-                                        Alert::success("update-latest", "已是最新版本").small(),
-                                    )
-                                }
-                            }),
-                    ),
-            )
+            .child(self.render_update_section(cx))
             .into_any_element()
     }
 }
