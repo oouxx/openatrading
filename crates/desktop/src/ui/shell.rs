@@ -355,7 +355,7 @@ impl AppRoot {
     fn set_mode(&mut self, mode: AppMode, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = mode;
         self.prefs.mode = mode.key().to_string();
-        self.prefs.save();
+        self.save_prefs();
         self.ensure_mode_view(mode, window, cx);
         self.poll_visible(cx);
         cx.notify();
@@ -365,7 +365,7 @@ impl AppRoot {
         if self.mode != AppMode::Workspace {
             self.mode = AppMode::Chat;
             self.prefs.mode = AppMode::Chat.key().to_string();
-            self.prefs.save();
+            self.save_prefs();
             self.ensure_mode_view(AppMode::Chat, window, cx);
         }
         match id {
@@ -591,7 +591,7 @@ impl AppRoot {
                                 root.update(cx, |this, cx| {
                                     this.collapsed = !this.collapsed;
                                     this.prefs.collapsed = this.collapsed;
-                                    this.prefs.save();
+                                    this.save_prefs();
                                     cx.notify();
                                 });
                             }
@@ -686,6 +686,14 @@ impl AppRoot {
 }
 
 impl AppRoot {
+    fn save_prefs(&self) {
+        let mut prefs = UiPrefs::load();
+        prefs.theme = self.prefs.theme.clone();
+        prefs.mode = self.prefs.mode.clone();
+        prefs.collapsed = self.prefs.collapsed;
+        prefs.save();
+    }
+
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_open {
             self.close_palette(cx);
@@ -1290,7 +1298,7 @@ impl AppRoot {
                                 };
                                 theme::set_theme(next, cx);
                                 this.prefs.theme = if dark { "light" } else { "dark" }.into();
-                                this.prefs.save();
+                                this.save_prefs();
                             })),
                     ),
             )

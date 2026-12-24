@@ -1,4 +1,4 @@
-//! 桌面端界面偏好（主题 / 模式 / 侧栏状态）。存于 `{atrading_home}/desktop-ui.json`。
+//! 桌面端界面偏好（主题 / 模式 / 侧栏状态 / 行情页签）。存于 `{atrading_home}/desktop-ui.json`。
 
 use std::path::PathBuf;
 
@@ -10,6 +10,7 @@ pub struct UiPrefs {
     pub theme: String,
     pub mode: String,
     pub collapsed: bool,
+    pub market_tab: String,
 }
 
 impl Default for UiPrefs {
@@ -18,6 +19,7 @@ impl Default for UiPrefs {
             theme: "light".into(),
             mode: "workspace".into(),
             collapsed: false,
+            market_tab: "strong".into(),
         }
     }
 }

@@ -95,6 +95,38 @@ impl TabKey {
         Self::ALL.get(index).copied().unwrap_or(TabKey::Strong)
     }
 
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            TabKey::Strong => "strong",
+            TabKey::Promotion => "promotion",
+            TabKey::PlateRanking => "plate-ranking",
+            TabKey::BoardFundFlow => "board-fund-flow",
+            TabKey::StockRanking => "stock-ranking",
+            TabKey::StockFundFlow => "stock-fund-flow",
+            TabKey::DragonTiger => "dragon-tiger",
+            TabKey::Timeline => "timeline",
+            TabKey::Sentiment => "sentiment",
+            TabKey::News => "news",
+            TabKey::Replay => "replay",
+        }
+    }
+
+    pub(crate) fn from_key(value: &str) -> Self {
+        match value {
+            "promotion" => TabKey::Promotion,
+            "plate-ranking" => TabKey::PlateRanking,
+            "board-fund-flow" => TabKey::BoardFundFlow,
+            "stock-ranking" => TabKey::StockRanking,
+            "stock-fund-flow" => TabKey::StockFundFlow,
+            "dragon-tiger" => TabKey::DragonTiger,
+            "timeline" => TabKey::Timeline,
+            "sentiment" => TabKey::Sentiment,
+            "news" => TabKey::News,
+            "replay" => TabKey::Replay,
+            _ => TabKey::Strong,
+        }
+    }
+
     /// 各行情视图的自动刷新间隔（仅列表视图）。
     fn poll_interval(self) -> Option<Duration> {
         match self {
@@ -193,6 +225,7 @@ impl MarketView {
         active_stock: Entity<ActiveStockState>,
         detail: Entity<StockDetailView>,
     ) -> Self {
+        let initial_tab = TabKey::from_key(&crate::prefs::UiPrefs::load().market_tab);
         let sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
         let replay_slider = cx.new(|_| {
             SliderState::new()
@@ -235,7 +268,7 @@ impl MarketView {
             backend,
             active_stock,
             detail: Some(detail),
-            active_tab: TabKey::Strong,
+            active_tab: initial_tab,
             overview: None,
             overview_error: None,
             data: HashMap::new(),
@@ -301,7 +334,7 @@ impl MarketView {
             _subs: vec![sub, slider_sub, dragon_picker_sub, dragon_search_sub],
         };
         view.load_overview(cx);
-        view.load_tab(TabKey::Strong, cx);
+        view.load_tab(initial_tab, cx);
         view
     }
 
@@ -487,7 +520,13 @@ impl MarketView {
     }
 
     fn set_tab(&mut self, tab: TabKey, cx: &mut Context<Self>) {
+        let changed = self.active_tab != tab;
         self.active_tab = tab;
+        if changed && self.detail.is_some() {
+            let mut prefs = crate::prefs::UiPrefs::load();
+            prefs.market_tab = tab.key().to_string();
+            prefs.save();
+        }
         if tab == TabKey::Sentiment && self.overview.is_none() {
             self.load_overview(cx);
         }
