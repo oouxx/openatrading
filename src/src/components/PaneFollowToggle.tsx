@@ -4,16 +4,7 @@ import { usePaneStock } from "@/hooks/usePaneStock"
 import { cn } from "@/lib/utils"
 import type { PaneLeaf, WorkspaceLayout } from "@/stores/layoutStore"
 
-/**
- * 看盘格右上角的「跟随 / 解绑」开关。
- *
- * 以前这个位置是拖拽联动的把手：拖到另一格上成组，点那边的票就派发过来。跟随变成
- * 默认之后，那套手势只剩"这一格要不要跟着工作区标的走"一个语义——一个开关就够了，
- * 而且每格自己说了算，不需要先画一张关系图。
- *
- * 只挂在看盘格上（`FOLLOW_PANE_KINDS`）：榜单/自选/模拟盘/对话是"点票的地方"，
- * 不是"看票的地方"，没有标的可解绑。
- */
+/** 看盘格右上角的「跟随 / 解绑」开关，只挂在 FOLLOW_PANE_KINDS 上。 */
 export default function PaneFollowToggle({
   leaf,
   layout,
@@ -21,7 +12,7 @@ export default function PaneFollowToggle({
 }: {
   leaf: PaneLeaf
   layout: WorkspaceLayout
-  /** 放大态没有稳定的悬停区，开关必须常驻 */
+  /** 放大态没有稳定的悬停区，开关常驻显示。 */
   alwaysVisible?: boolean
 }) {
   const { stock, pinned, togglePinned } = usePaneStock({

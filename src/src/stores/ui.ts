@@ -19,18 +19,15 @@ interface UiState {
   theme: "dark" | "light"
   setTheme: (theme: "dark" | "light") => void
 
-  /** 当前应用模式 */
   mode: AppMode
   setMode: (mode: AppMode) => void
 
-  /** 设置页当前标签页 */
   settingsTab: SettingsTab
   setSettingsTab: (tab: SettingsTab) => void
 }
 
 function storedMode(): AppMode {
   const v = localStorage.getItem(`${PREFIX}mode`)
-  // 旧版的"技能"独立页面已并入设置，老用户直接落到设置的技能页
   if (v === "skill-editor") return "settings"
   if (v === "chat" || v === "watchlist" || v === "settings" || v === "roles") return v
   return "chat"

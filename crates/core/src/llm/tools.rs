@@ -1,9 +1,7 @@
 //! AppContext 级工具列表，供 Web `/api/tools` 展示。
 //!
-//! 工具元数据直接取 pi-rs [`ExtensionRegistry`] 的注册结果——会话内
-//! `ToolDefinition → DynTool` 的转换与派发已由 pi-rs 在装配/调用时完成，这里不再
-//! 维护一份平行的 `DynTool` 视图。外部 MCP 工具也不在此列出：它们由 pi-rs 的 MCP
-//! 客户端在会话装配时注入（见 `llm::mcp`）。
+//! 元数据取自 pi-rs `ExtensionRegistry`；工具调用由 pi-rs 装配执行，
+//! 外部 MCP 工具由 pi-rs 的 MCP 客户端在会话装配时注入。
 
 use pi_extension_api::ExtensionRegistry;
 

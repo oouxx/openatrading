@@ -1,7 +1,6 @@
 //! 腾讯行情客户端（板块排行 / 板块成分股 / 板块资金榜）。
 //!
-//! 选股宝 `flash-api` 下线、东财 push2 家族又经常被掐连接后，板块类数据改走腾讯
-//! 公开接口：这些接口不需要 token、字段稳定，适合做主源。
+//! 板块类数据走腾讯公开接口（无需 token、字段稳定）。
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};

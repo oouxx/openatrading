@@ -1,8 +1,3 @@
-// ── Transcript rendering data model ────────────────────────────────────────
-//
-// The frontend renders a conversation as a list of *turns*, each turn a list
-// of *blocks*. The WebSocket transport feeds transcript events into this model.
-
 /** A single renderable unit inside a turn. */
 export type TranscriptBlock =
   | { type: "text"; id: string; content: string; streaming: boolean }
@@ -26,14 +21,14 @@ export type TranscriptBlock =
       type: "tool_call"
       id: string
       name: string
-      /** Raw tool input — string for completed calls, accumulated deltas while streaming. */
+      /** 工具输入（完成态为完整 JSON 字符串，流式期间为累积增量）。 */
       input: string
       status: "streaming" | "running" | "done" | "error"
-      /** Tool result text once available. */
+      /** 工具结果文本。 */
       result?: string
-      /** Partial result streamed during execution. */
+      /** 执行期间的流式部分结果。 */
       partialResult?: string
-      /** Preview info for truncated tool results (§15). */
+      /** 截断后的工具结果预览信息。 */
       output?: { preview: string; truncated: boolean; fullLength: number }
     }
   | {
@@ -66,15 +61,7 @@ export interface TranscriptTurn {
   isError?: boolean
 }
 
-// ── Wire event envelope (matches backend `TranscriptEvent` serde tags) ──────
-//
-// Backend serializes all events as `TranscriptEvent::Session(SessionEventPayload)`:
-//   { "kind": "session", "type": "...", ... }
-// The `type` field discriminates all variants: AgentStart, MessageUpdate,
-// ToolExecutionStart, TurnStart, AgentSettled, CompactionStart, etc.
-// `assistant_message_event` is a nested `#[serde(tag = "type")]` enum with
-// snake_case variants: text_delta / text_end / thinking_delta / thinking_end /
-// toolcall_delta / toolcall_end / done / error.
+// 线事件与后端 `TranscriptEvent` 的 serde 形状对应。
 
 export interface AssistantMessageEvent {
   type: string
@@ -85,11 +72,7 @@ export interface AssistantMessageEvent {
   message?: { errorMessage?: string | null }
 }
 
-/** Unified session event payload — matches `SessionEventPayload` (snake_case).
- *
- * All events from the backend use `kind: "session"` with a `type` field that
- * discriminates the variant: AgentStart, MessageUpdate, ToolExecutionStart,
- * TurnStart, AgentSettled, CompactionStart, etc. */
+/** 会话事件载荷（snake_case，对应后端 `SessionEventPayload`）。 */
 export interface SessionEvent {
   kind: "session"
   type: string
@@ -118,7 +101,7 @@ export interface SessionEvent {
   final_error?: string | null
   /** Notice fields. */
   text?: string
-  /** Permission request fields (§11). */
+  /** Permission request fields. */
   id?: string
   tool_input?: unknown
 }
@@ -160,14 +143,14 @@ export type ClientCommand =
 
 // ── History message shape (GET /api/ai/sessions/:id/messages) ─────────────
 
-/** Tool result preview payload with truncation info (§15). */
+/** 工具结果预览（带截断信息）。 */
 export interface ToolResultPayload {
   preview: string
   truncated: boolean
   fullLength: number
 }
 
-/** Structured content block returned in history messages (finding #10). */
+/** 历史消息返回的结构化内容块。 */
 export type HistoryBlock =
   | { type: "thinking"; text: string }
   | {
@@ -183,7 +166,7 @@ export type HistoryBlock =
   | { type: "text"; text: string }
   | {
       type: "image"
-      /** 内联 base64；后端落盘成功后不再下发。 */
+      /** 内联 base64；后端落盘成功后不下发。 */
       data?: string
       /** Media type, e.g. `image/png`. */
       mimeType: string

@@ -366,7 +366,7 @@ pub fn spawn_session_actor(
                         // Local-future spawner: every spawned future (fan-out, turns,
                         // abort tasks) runs on this thread's LocalSet, so `!Send`
                         // futures are fine. JoinHandles are observed so a panicked
-                        // task is never silently swallowed (project rule).
+                        // task is never silently swallowed.
                         let spawn: Arc<dyn Fn(LocalBoxFuture<'static, ()>)> = Arc::new(|fut| {
                             let handle = tokio::task::spawn_local(fut);
                             tokio::task::spawn_local(async move {

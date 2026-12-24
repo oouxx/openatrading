@@ -141,7 +141,6 @@ pub struct SettingsView {
     layout_export_text: Entity<TextareaState>,
     layout_transfer_message: Option<(bool, String)>,
     layout_export_all: bool,
-    // Agent
     agent_loaded: bool,
     agent_settings: Value,
     agent_models: Value,
@@ -150,7 +149,6 @@ pub struct SettingsView {
     agent_message: Option<(bool, String)>,
     key_edit: Option<String>,
     key_input: Entity<InputState>,
-    // Skills
     skills: Vec<Value>,
     skills_loading: bool,
     skills_error: Option<String>,
@@ -160,14 +158,12 @@ pub struct SettingsView {
     skills_search: Entity<InputState>,
     skills_search_text: String,
     skill_tab: &'static str,
-    // Extensions
     extensions: Vec<Value>,
     ext_loaded: bool,
     ext_error: Option<String>,
     ext_message: Option<(bool, String)>,
     ext_setting_edit: Option<(String, String, String, String)>,
     ext_setting_input: Entity<InputState>,
-    // Social
     social_config: Value,
     social_message: Option<(bool, String)>,
     notify_channel: String,
@@ -183,7 +179,6 @@ pub struct SettingsView {
     desktop_mcp: bool,
     desktop_telegram: bool,
     mcp_bind: String,
-    // MCP
     mcp_servers: Vec<Value>,
     mcp_errors: Vec<String>,
     mcp_loaded: bool,
@@ -203,10 +198,8 @@ pub struct SettingsView {
     mcp_search: Entity<InputState>,
     mcp_search_text: String,
     mcp_test: Option<(String, bool, String)>,
-    // Cache
     cache_stats: Option<Value>,
     cache_message: Option<(bool, String)>,
-    // About
     about: Option<Value>,
     about_error: Option<String>,
     _subs: Vec<Subscription>,
@@ -2591,7 +2584,6 @@ impl SettingsView {
             );
         }
 
-        // Thinking levels
         let current_model_meta = providers
             .iter()
             .find(|p| p.get("name").and_then(Value::as_str) == Some(provider.as_str()))
@@ -2654,7 +2646,6 @@ impl SettingsView {
             );
         }
 
-        // API Keys
         let auth_providers = self
             .agent_auth
             .get("providers")
@@ -3788,7 +3779,6 @@ impl SettingsView {
                 )
                 .into_any_element(),
         );
-        // Telegram config
         children.push(
             GroupBox::new()
                 .outline()
@@ -3863,7 +3853,6 @@ impl SettingsView {
                 )
                 .into_any_element(),
         );
-        // Discord config
         children.push(
             GroupBox::new()
                 .outline()
@@ -3900,7 +3889,6 @@ impl SettingsView {
                 )
                 .into_any_element(),
         );
-        // Desktop settings
         let mcp_bind = self.mcp_bind.clone();
         children.push(
             GroupBox::new()

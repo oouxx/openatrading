@@ -31,7 +31,7 @@ pub struct RoleConfig {
 /// Path to the roles directory (`{atrading_home}/roles/`).
 ///
 /// Roles are pure trading-account labels (name + display_name + 初始资金);
-/// the AI persona they used to carry is now handled by pi-rs skills under
+/// AI persona handling lives in pi-rs skills under
 /// `$PI_RS_HOME/agent/skills`.
 pub fn default_roles_dir() -> PathBuf {
     crate::atrading_home().join("roles")

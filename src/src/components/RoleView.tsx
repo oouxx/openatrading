@@ -42,34 +42,25 @@ import { BuyTicketForm, SellTicketForm } from "@/components/TradeTicket"
 import { formatMoney, formatPct, pctClass } from "@/lib/format"
 import { extractStockCode } from "@/lib/trade"
 
-/** 行情不可用时的占位符 —— 后端返回 null 时用它，绝不能显示 0 */
+/** 行情不可用时的占位符。 */
 const DASH = "—"
 
-/**
- * 成交/平仓时间列：统一到分钟。
- *
- * 后端是 `YYYY-MM-DD HH:MM:SS`（SQLite localtime），到秒的精度在流水表里只是
- * 噪音；同一天的多笔成交看时分就够定位。
- */
+/** 成交/平仓时间统一到分钟。 */
 function formatTradeTime(value: string): string {
   return value.replace("T", " ").slice(0, 16)
 }
 
-/** 带正负号的金额，用于盈亏展示 */
+/** 带正负号的金额。 */
 function formatSignedMoney(v: number): string {
   return `${v >= 0 ? "+" : "-"}¥${formatMoney(Math.abs(v))}`
 }
 
-/**
- * 后端所有 `*_pct` 字段已经是百分数（`2.9` 表示 2.9%），不要再次乘 100。
- * 旧版 `pnl_pct` 是小数比例，字段已随接口改版一起换掉。
- */
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
   return error ? String(error) : "未知错误"
 }
 
-/** 表格区域的加载/错误状态，避免把请求失败渲染成「空仓 / 暂无数据」 */
+/** 表格区域的加载/错误状态。 */
 function TableStatus({
   kind,
   message,
@@ -85,7 +76,7 @@ function TableStatus({
   return <DataError size="table" title={message ?? "加载失败"} onRetry={onRetry} />
 }
 
-/** 表格空态：一句「现在没有」+ 一句「什么情况下会有」，避免空表格像坏了 */
+/** 表格空态：说明当前没有数据及何时会有。 */
 function TableEmpty({ message, hint }: { message: string; hint?: string }) {
   return <DataEmpty size="table" title={message} description={hint} />
 }
@@ -99,12 +90,8 @@ interface RoleStat {
 }
 
 // ── Role switcher ─────────────────────────────────────
-//
-// 角色是「账户选择器」，不是第二层导航：原来用 260px 固定侧栏，在全局导航
-// 之外又吃掉一条竖向空间，数据表只能横向挤。改成一行 chip——每个 chip 带
-// 该角色的盈亏%，比侧栏更适合并排比较，且不再占宽。
 
-/** 一个角色 chip 里的盈亏读数：加载/失败/空仓各有明确表示，不给假数字 */
+/** 角色 chip 的盈亏读数。 */
 function RolePnl({ stat }: { stat: RoleStat | undefined }) {
   if (!stat || stat.loading) return <span className="text-tertiary font-number">…</span>
   if (stat.error) return <span className="text-tertiary font-number">—</span>
@@ -301,11 +288,11 @@ function BuyDialog({
   onClose,
 }: {
   roleName: string
-  /** 账户显示名：多账户下用来确认订单记进哪个账，同时充当弹窗的可见描述 */
+  /** 账户显示名。 */
   accountLabel?: string
   onClose: () => void
 }) {
-  // 右侧五档要跟着表单里选中的票走：表单的标的状态在组件内部，这里只镜像代码
+  // 镜像表单中选中的标的，供右侧五档跟随。
   const [symbol, setSymbol] = useState("")
 
   return (
@@ -335,7 +322,7 @@ function SellDialog({
   onClose,
 }: {
   roleName: string
-  /** 账户显示名：与买入弹窗同一处上下文，避免多账户下记错账 */
+  /** 账户显示名。 */
   accountLabel?: string
   position: RolePosition
   onClose: () => void
@@ -368,7 +355,7 @@ const TABS: { id: RoleTab; label: string }[] = [
   { id: "performance", label: "盈利分析" },
 ]
 
-/** 每个视图的表格副标题：说清这份数据的新鲜度，而不是复述 tab 名 */
+/** 表格副标题：说明数据新鲜度。 */
 const TAB_HINTS: Record<Exclude<RoleTab, "performance">, string> = {
   current: `行情每 ${ROLE_LIVE_REFRESH_MS / 1000} 秒自动刷新`,
   trades: "仅显示最近 100 笔成交",

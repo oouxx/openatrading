@@ -4,9 +4,6 @@
 //! 但不依赖 `DynTool`/`pi-coding-agent`：它持有一份 `Arc<ExtensionRegistry>`，
 //! `call_tool` 经 pi-extension-api 的 `HookRunner::dispatch_tool_call` 派发——
 //! 与 agent 会话内调用同一套工具的路径完全一致。
-//!
-//! 这同时修复了旧实现中 `openatrading mcp serve` 因基于空的
-//! `ToolRegistry` 而对外暴露 0 个工具的问题。
 
 use std::net::SocketAddr;
 use std::sync::Arc;

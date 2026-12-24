@@ -87,7 +87,6 @@ mod tests {
     use super::*;
 
     /// 布局契约：品牌根里必须能找到 pi-rs 的 `agent/`（技能与会话都在它下面）。
-    /// 曾经断言的是迁移前的 `skills/`，那会让 doctor 对正确的布局报"子目录缺失"。
     #[tokio::test]
     async fn missing_agent_dir_is_reported_and_created_by_fix() {
         let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
@@ -108,7 +107,6 @@ mod tests {
             "应点名缺失的 agent 目录: {:?}",
             result.details
         );
-        // 不再把迁移前的 skills/ 当作必需要求。
         assert!(
             !result.details.iter().any(|d| d.contains("skills")),
             "不应再要求 skills/: {:?}",

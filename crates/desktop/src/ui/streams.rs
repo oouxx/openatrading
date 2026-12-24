@@ -142,7 +142,7 @@ pub fn normalize_symbol(input: &str) -> String {
     };
     format!("{code}.{suffix}")
 }
-/// 与旧前端 `classifySymbol` 对齐的指数判断（只依赖 Yahoo 代码/带前后缀的代码）。
+/// 与 Web 前端 `classifySymbol` 对齐的指数判断（只依赖 Yahoo 代码/带前后缀的代码）。
 /// 裸码 `000001` 按个股处理；`000001.SS` / `sh000001` 是指数。
 pub fn is_index_symbol(input: &str) -> bool {
     let trimmed = input.trim();

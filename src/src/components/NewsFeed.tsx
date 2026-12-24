@@ -51,7 +51,6 @@ export default function NewsFeed() {
   const { data, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage, error, refetch } =
     useTelegraphInfinite()
 
-  // 资讯只有财联社一个源（/api/telegraph 后端固定走 cls），不再做来源筛选。
   const items: NewsItem[] = data ? data.pages.flat().map((item, idx) => toNewsItem(item, idx)) : []
   const majorCount = items.filter((n) => n.severity === "major").length
 

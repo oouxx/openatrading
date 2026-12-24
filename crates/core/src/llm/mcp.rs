@@ -1,10 +1,8 @@
-//! MCP 客户端：配置读写 + pi-rs SDK 的再导出。
+//! MCP 客户端配置读写与 pi-rs SDK 再导出。
 //!
-//! **协议实现与连接完全由 pi-rs SDK 负责**，本项目不再持有任何 MCP 客户端代码。
-//! 会话工厂走的 `create_agent_session_from_services` 最终调到
-//! `pi_coding_agent::core::sdk::create_agent_session`，后者在每次建会话时读
-//! `{agent_dir}/mcp.json` + `{cwd}/.pi-rs/mcp.json` 并连接（见 pi-rs
-//! `core/sdk.rs` 的 MCP 段），因此配置变更对新会话立即生效，无需重启。
+//! 协议实现与连接由 pi-rs SDK 负责：建会话时读取
+//! `{agent_dir}/mcp.json` + `{cwd}/.pi-rs/mcp.json` 并建立连接，
+//! 配置变更对新会话立即生效。
 //!
 //! 本模块只提供三件事：
 //!

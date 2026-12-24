@@ -176,7 +176,7 @@ async fn forward_events(
                                         .await;
                                     });
                                     // Observe the spawned task so a panic is never silently
-                                    // swallowed (project rule: no fire-and-forget JoinHandles).
+                                    // swallowed.
                                     let watch_sid = session_id.to_string();
                                     tokio::spawn(async move {
                                         if let Err(e) = slash_worker.await {
@@ -253,7 +253,7 @@ async fn forward_events(
                                     }
                                 });
                                 // Observe the spawned task so a panic is never silently
-                                // swallowed (project rule: no fire-and-forget JoinHandles).
+                                // swallowed.
                                 let watch_sid = session_id.to_string();
                                 tokio::spawn(async move {
                                     if let Err(e) = worker.await {

@@ -1,9 +1,5 @@
-// Shared stock symbol and chart URL utilities
-
 import { fetchJson } from "@/stores/data"
 import type { StockSearchItem } from "@/stores/data"
-
-// ── Stock search ───────────────────────────────────────
 
 /**
  * 按名称或代码搜索 A 股（后端 `/api/search-stocks`，数据源为东方财富 suggest 接口）。
@@ -14,8 +10,6 @@ export async function searchStocks(keyword: string): Promise<StockSearchItem[]> 
   if (!q) return []
   return fetchJson<StockSearchItem[]>(`/api/search-stocks?q=${encodeURIComponent(q)}`)
 }
-
-// ── Symbol normalization (mirrors backend crates/api/src/utils.rs to_yahoo_symbol) ──
 
 const YAHOO_SUFFIXES = ["SS", "SZ", "BJ", "HK", "TW"]
 
@@ -101,7 +95,6 @@ function inferExchange(code: string): "SS" | "SZ" | "BJ" {
 export function toYahooSymbol(input: string): string {
   const trimmed = input.trim()
 
-  // 1. 已是 Yahoo 格式（含 .SS / .SZ / .BJ / .HK / .TW）
   const dotIdx = trimmed.indexOf(".")
   if (dotIdx !== -1) {
     const code = trimmed.slice(0, dotIdx)
@@ -111,13 +104,10 @@ export function toYahooSymbol(input: string): string {
     }
   }
 
-  // 2. 带交易所前缀，如 SH600000 / SZ000001 / sh.600000 / sz.000001
   const [exchange, rawCode] = parsePrefixed(trimmed)
 
-  // 3. 规范化为 6 位纯数字
   const code = normalizeCode(rawCode)
 
-  // 4. 确定交易所后缀
   let suffix: "SS" | "SZ" | "BJ"
   if (exchange) {
     const ex = exchange.toUpperCase()
@@ -222,7 +212,7 @@ export function getKlineImageUrl(symbol: string, period: string): string {
   }
 }
 
-// Fallback using Sina v5 format (newer, more reliable)
+// Sina v5 回退格式。
 export function getKlineImageUrlV5(symbol: string, period: string): string {
   const s = normalizeSymbol(symbol)
   switch (period) {

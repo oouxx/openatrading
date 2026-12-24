@@ -461,7 +461,6 @@ fn parse_sina_response(text: &str, codes: &[&str]) -> Vec<AuctionQuote> {
     let mut quotes = Vec::with_capacity(codes.len());
 
     for (line, code) in text.lines().zip(codes.iter()) {
-        // var hq_str_sz000001="平安银行,9.300,9.250,9.300,...";
         let (Some(start), Some(end)) = (line.find('"'), line.rfind('"')) else {
             continue;
         };

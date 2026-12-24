@@ -180,7 +180,6 @@ fn append_delta(turns: &mut Vec<Turn>, is_thinking: bool, delta: &str) {
         return;
     }
     let turn = ensure_active_turn(turns);
-    // Find last matching block scanning backwards.
     let found = turn.blocks.iter().rposition(|b| match (b, is_thinking) {
         (Block::Text { .. }, false) | (Block::Thinking { .. }, true) => true,
         _ => false,

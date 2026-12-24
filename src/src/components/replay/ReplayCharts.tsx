@@ -94,7 +94,6 @@ export function IndexMiniChart({
     const y = (pct: number) => pad.t + ((max - pct) / (max - min)) * ph
     const x = (minute: number) => pad.l + (minute / TRADING_MINUTES) * pw
 
-    // 零轴 + 网格
     ctx.strokeStyle = withAlpha(chartColors.tertiary(), 0.2)
     ctx.lineWidth = 1
     ctx.setLineDash([3, 4])
@@ -121,7 +120,6 @@ export function IndexMiniChart({
       ctx.stroke()
     }
 
-    // 当前回放时间
     const cursorX = x(cursor)
     ctx.strokeStyle = withAlpha(chartColors.brand(), 0.75)
     ctx.lineWidth = 1
@@ -132,7 +130,6 @@ export function IndexMiniChart({
     ctx.stroke()
     ctx.setLineDash([])
 
-    // 时间轴
     ctx.fillStyle = chartColors.tertiary()
     ctx.font = "9px 'Geist Variable', system-ui, sans-serif"
     for (const minute of AXIS_MINUTES) {
@@ -213,7 +210,6 @@ export function RotationHeatmap({
     ctx.font = "9px 'Geist Variable', system-ui, sans-serif"
     ctx.textBaseline = "middle"
 
-    // 每 30 分钟一条竖向参考线
     ctx.strokeStyle = withAlpha(chartColors.tertiary(), 0.12)
     ctx.lineWidth = 1
     for (const minute of [0, 30, 60, 90, 120, 150, 180, 210, 240]) {
@@ -252,7 +248,6 @@ export function RotationHeatmap({
       })
     })
 
-    // 当前时间游标
     const cursorX = xForMinute(cursor)
     ctx.strokeStyle = withAlpha(chartColors.brand(), 0.9)
     ctx.lineWidth = 1
@@ -263,7 +258,6 @@ export function RotationHeatmap({
     ctx.stroke()
     ctx.setLineDash([])
 
-    // 时间轴
     ctx.fillStyle = chartColors.tertiary()
     ctx.textBaseline = "alphabetic"
     for (const minute of AXIS_MINUTES) {

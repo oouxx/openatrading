@@ -4,17 +4,8 @@ import { MARKET_VIEW_ICONS } from "@/lib/marketViews"
 import { PANE_KIND_LABELS } from "@/stores/layoutStore"
 import type { MarketPaneKind } from "@/stores/layoutStore"
 
-/**
- * 行情格：一个格子只看一个榜。表头只显示当前榜名，**不**放切换器——换内容统一走
- * 右上角的 `PaneKindSwitcher`（14 种面板同一套控件、同一个位置），否则行情格有两个
- * 入口、其它格子只有角落那一个，位置还不一致。
- *
- * 点表格里的股票只是把这只票设为工作区当前标的（不盖住榜单）：跟随中的看盘格一起
- * 换票，解绑固定的格子不动。
- */
+/** 行情格：表头只显示当前榜名，切换面板统一走右上角 PaneKindSwitcher。 */
 export default function MarketPane({ leafId, kind }: { leafId: string; kind: MarketPaneKind }) {
-  // 表头只显示当前榜名；图标用查表而不是渲染期调函数（会被 fast-refresh 判成
-  // "render 期创建组件"）
   const Icon = MARKET_VIEW_ICONS[kind] ?? MARKET_VIEW_ICONS["strong-stocks"]
   const title = PANE_KIND_LABELS[kind] ?? kind
 

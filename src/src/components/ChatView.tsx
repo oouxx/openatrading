@@ -66,41 +66,31 @@ interface ImagePreview {
   name: string
 }
 
-/**
- * 一条消息最多带几个附件（图片与文件共用名额）。
- *
- * **没有字节上限**：非图片附件只是把路径交给 `read` 工具，图片由 pi-rs 按
- * 模型内联上限缩放；本地再设一道字节上限只会拒掉后端处理得了的文件。
- */
+/** 一条消息最多带的附件数（图片与文件共用；不设本地字节上限，交给后端处理）。 */
 const MAX_ATTACHMENTS = 10
-/** 输入框自动增高的上限，需与 textarea 上的 `max-h-[200px]` 保持一致。 */
+/** 输入框自动增高上限，与 textarea 的 max-h-[200px] 保持一致。 */
 const TEXTAREA_MAX_HEIGHT = 200
 
-/** 空会话的起手提示：只放进输入框，不直接发送，用户仍可改写。 */
 const SUGGESTIONS = ["复盘今日大盘", "资金流向了哪里", "整理首板晋级梯队", "看看我的自选"]
 
 function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilotProps) {
   const [input, setInput] = useState("")
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
-  // 异步读取完成时必须合并到最新附件列表，而不是创建读取任务时的旧快照。
+  // 读取回调合并到最新附件列表，避免基于旧快照覆盖。
   const attachmentsRef = useRef<ComposerAttachment[]>([])
   const pendingAttachmentReadsRef = useRef(0)
-  // state 更新不会同步反映到下一次事件回调，发送锁必须用 ref 防止连点重复发送。
+  // 用 ref 锁防止连点重复发送。
   const sendingRef = useRef(false)
   const [isReadingAttachments, setIsReadingAttachments] = useState(false)
-  /** 上传进度（0..1）；`null` 表示当前没有上传。 */
+  /** 上传进度（0..1）；null 表示未上传。 */
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
-  /** 取消上传用。上传开始前创建，结束后清空。 */
+  /** 取消当前上传。 */
   const uploadAbortRef = useRef<AbortController | null>(null)
   const [previewImage, setPreviewImage] = useState<ImagePreview | null>(null)
-  // 输入区的可见错误（发送失败 / 附件被拒）。输入框是唯一能重试的地方，
-  // 静默失败等于把消息吞掉。
+  // 输入区的可见错误（发送失败 / 附件被拒）。
   const [composerError, setComposerError] = useState<string | null>(null)
-  // 拖拽文件悬停在输入卡片上（给一个可放置的视觉反馈）。
   const [draggingFiles, setDraggingFiles] = useState(false)
-  // 输入卡片实测高度：消息列表的底部留白要跟着它走（输入变高时不能压住
-  // 最后一条消息）。用 ref 回调观测，卡片在「首屏居中 / 底部悬浮」之间
-  // 换位置时 observer 会重新绑定。
+  // 输入卡片实测高度，用于消息列表底部留白。
   const [composerHeight, setComposerHeight] = useState(0)
   const composerObserverRef = useRef<ResizeObserver | null>(null)
   const setComposerCard = useCallback((node: HTMLDivElement | null) => {
@@ -119,8 +109,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     attachmentsRef.current = next
     setAttachments(next)
   }, [])
-  // 组件卸载（切到设置页、窗口销毁）时预览 blob URL 没人回收，图片字节会一直
-  // 留在内存里；这里按 ref 拿最新的附件列表统一 revoke。
+  // 卸载时回收预览 blob URL。
   useEffect(
     () => () => {
       revokeAttachmentPreviews(attachmentsRef.current)
@@ -130,15 +119,10 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
   )
   const [commands, setCommands] = useState<SlashCommand[]>([])
   const [showSlash, setShowSlash] = useState(false)
-  // Per-thread transcript turns — the single source of truth for rendering.
   const [threadTurns, setThreadTurns] = useState<Map<string, TranscriptTurn[]>>(new Map())
-  // Sessions currently streaming. A Set, not a single id: several sessions can
-  // stream in the background at once.
   const [streamingThreads, setStreamingThreads] = useState<Set<string>>(() => new Set())
   const streamingThreadsRef = useRef<Set<string>>(streamingThreads)
 
-  /** Mark/unmark a session as streaming. Keeps a ref mirror because transport
-   *  callbacks run outside React's render cycle. */
   const setSessionStreaming = useCallback((sessionId: string, isStreaming: boolean) => {
     const current = streamingThreadsRef.current
     if (current.has(sessionId) === isStreaming) return
@@ -149,25 +133,19 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     setStreamingThreads(next)
   }, [])
 
-  // Keep a ref mirror so async transport callbacks read the latest turns.
   const threadTurnsRef = useRef<Map<string, TranscriptTurn[]>>(threadTurns)
   useEffect(() => {
     threadTurnsRef.current = threadTurns
   }, [threadTurns])
 
-  // Agent lifecycle phase — derived from the latest turn's status.
-  //
-  // 错误态只留一个尾部标记：错误原因由上方的红色 notice 卡承载，状态条再重复
-  // 一遍同一段文本只会在同一屏里出现两次。
+  // 错误原因由 notice 卡承载，状态条只显示 error 状态。
   const agentPhase = useMemo<AgentPhase>(() => {
     const turns = activeThreadId ? threadTurns.get(activeThreadId) : undefined
     if (!turns || turns.length === 0) return "idle"
     const lastTurn = turns[turns.length - 1]
     if (lastTurn.isError) return "error"
     if (lastTurn.status === "in_progress") {
-      // The user already pressed stop: the terminal event is still on its way
-      // (an in-flight model/tool call observes the abort asynchronously), but
-      // the status bar must not keep claiming the turn is running.
+      // 用户已点停止：终止事件可能仍在路上，状态条先不再显示运行中。
       if (!activeThreadId || !streamingThreads.has(activeThreadId)) return "settled"
       const hasRunningTool = lastTurn.blocks.some(
         (b) => b.type === "tool_call" && (b.status === "running" || b.status === "streaming")
@@ -180,15 +158,13 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
   const msgContainerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const slashMenuRef = useRef<HTMLDivElement | null>(null)
-  // Composer wrapper (textarea + attach + slash menu) for outside-click closing.
   const composerRef = useRef<HTMLDivElement | null>(null)
-  // Set when a command was inserted programmatically: the caret must land after
-  // the command name so the user can type arguments straight away.
+  // 代码插入斜杠命令后把光标移到末尾。
   const caretToEndRef = useRef(false)
 
-  const SCROLL_THRESHOLD = 60 // px — auto-scroll if user within this distance of bottom
+  const SCROLL_THRESHOLD = 60
 
-  /** Scroll to bottom only if the user is already near the bottom (§6.2). */
+  /** 仅在用户接近底部时滚动到底部。 */
   const scrollDown = useCallback(() => {
     requestAnimationFrame(() => {
       const el = msgContainerRef.current
@@ -200,16 +176,10 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     })
   }, [])
 
-  // ── Streaming 更新合帧 ─────────────────────────────────────────────────
-  //
-  // 一次流式回复每秒会推来几十个事件。原来每个事件都 setState 一次，整条消息
-  // 列表（包括每个历史 Markdown 块的重新解析）跟着重渲染，同时进行的过渡
-  // （侧栏展开、弹窗、面板拖拽）只能跟它抢主线程。reducer 仍然逐事件执行，
-  // 只把「通知 React」这一步合并成每帧一次。
+  // 流式更新按帧合并：reducer 逐事件执行，通知 React 合并到每帧一次。
   const flushRafRef = useRef<number | null>(null)
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const flushScrollRef = useRef(false)
-  // 交给 rAF/定时器调用的稳定入口，避免把每次渲染的新闭包塞进调度器。
   const flushTurnsRef = useRef<() => void>(() => {})
 
   const cancelScheduledFlush = useCallback(() => {
@@ -223,13 +193,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     }
   }, [])
 
-  /**
-   * 只保留最近打开的几个会话的转写。
-   *
-   * 每打开一个会话就会把它的历史（文本 + 工具结果 + 内联图片）放进
-   * `threadTurns`，而这张表以前只增不减：进程开得越久、切过的会话越多，
-   * 内存就越大。这里给个上限，淘汰最早的、且不是当前会话 / 正在流式的条目。
-   */
+  /** 只保留最近打开的几个会话的转写，淘汰非当前且未流式的条目。 */
   const MAX_CACHED_TRANSCRIPTS = 6
 
   const commitThreadTurns = useCallback(() => {
@@ -253,7 +217,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       scrollDown()
     }
   }, [cancelScheduledFlush, commitThreadTurns, scrollDown])
-  // 调度器里只持有这个 ref：每次渲染的新闭包不进入已排队的帧。
   useEffect(() => {
     flushTurnsRef.current = flushTurns
   }, [flushTurns])
@@ -268,13 +231,10 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
 
   useEffect(() => cancelScheduledFlush, [cancelScheduledFlush])
 
-  /** Unconditionally scroll to bottom — used after loading session history
-   *  (switching sessions, page refresh) where content is replaced and the
-   *  user's previous scroll position is no longer meaningful. */
+  /** 加载历史后无条件滚动到底部。 */
   const scrollToBottomForced = useCallback(() => {
     requestAnimationFrame(() => {
-      // Double rAF: React's async render may not have flushed the new turns
-      // into the DOM by the first frame, so scroll after the next paint.
+      // 等 React 完成新转写渲染后再滚动。
       requestAnimationFrame(() => {
         const el = msgContainerRef.current
         if (el) el.scrollTop = el.scrollHeight
@@ -288,13 +248,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       .catch((error) => console.warn("[chat] 加载 slash commands 失败", error))
   }, [])
 
-  // ── WebSocket transport (Web) — multi-session ────────────────────────
-  // Only open a live WebSocket for sessions that actually need one: the active
-  // session and any session currently streaming in the background. Opening a
-  // socket for every persisted session forced the backend to materialize every
-  // session into the pool (LRU pollution) and fetched history for all of them
-  // on connect. Idle sessions don't need a live socket — their history is
-  // loaded on demand when the user switches to them.
+  // 只为当前会话和仍在后台流式的会话建立 WebSocket，其余按需加载历史。
   const allSessionIds = [
     ...new Set([...(activeThreadId ? [activeThreadId] : []), ...streamingThreads]),
   ]
@@ -316,14 +270,10 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     ),
   })
 
-  // 历史消息是本进程内"按会话加载一次"的：记下已加载过的会话，切换时用它判断
-  // 该显示骨架（历史在路上）还是空态（真的没有消息）。这样不会先闪一屏"空会话"
-  // 的大标题再跳成消息列表——那是切会话观感最主要的来源。
+  // 已加载过历史的会话；用于区分历史加载中与真正的空会话。
   const [loadedHistory, setLoadedHistory] = useState<Set<string>>(() => new Set())
 
-  // Load history messages when switching to a different session.
-  // The WebSocket onopen only loads history once per connection, so
-  // switching to an already-connected session needs an explicit fetch.
+  // 切换会话时主动拉取历史（已连接会话的 onopen 不会再次触发）。
   useEffect(() => {
     if (!activeThreadId) return
     const threadId = activeThreadId
@@ -336,8 +286,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       .finally(markLoaded)
   }, [activeThreadId, wsAgent, scrollToBottomForced])
 
-  // 换会话时给消息列表一个 160ms 淡入：历史是异步到的，硬切会闪。只淡列表本体，
-  // 输入框不跟着闪（它在下方的相对容器里，不参与这次过渡）。
+  // 切换会话时让消息列表淡入，避免历史异步到达时闪跳。
   useEffect(() => {
     const el = msgContainerRef.current
     if (!el || !activeThreadId) return
@@ -350,8 +299,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     return () => cancelAnimationFrame(raf)
   }, [activeThreadId])
 
-  // 权限响应回调用稳定引用：它逐个传到渲染单元里，每次渲染都新建箭头函数会让
-  // `TurnRenderer` 的 memo 全部失效，整段历史 Markdown 又得重新解析一遍。
+  // 保持权限回调引用稳定，避免 TurnRenderer 的 memo 失效。
   const respondToPermissionActive = useCallback(
     (id: string, approved: boolean): Promise<void> => {
       if (!activeThreadId) return Promise.resolve()
@@ -360,7 +308,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     [activeThreadId, wsAgent]
   )
 
-  // ── Send ──────────────────────────────────────────────────────────────
   const send = useCallback(
     async (override?: string) => {
       if (pendingAttachmentReadsRef.current > 0) {
@@ -373,20 +320,16 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       if (sendingRef.current) return
       sendingRef.current = true
 
-      // 会话 id 必须先定下来：附件落盘目录是 `attachments/<session_id>/`，
-      // 上传要用它。没有活跃会话时先生成一个客户端 id，WS 端会按需建会话。
+      // 先确定会话 id（附件落盘目录依赖它）；新会话先生成客户端 id。
       let sessionId = activeThreadId
       if (!sessionId) {
         sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
         onActiveThreadChange(sessionId)
-        // Yield to React so the re-render triggers useMultiAgentWebSocket
-        // to create the WebSocket connection before we try to send.
+        // 让 React 先完成重渲染并建立 WebSocket 连接。
         await new Promise((resolve) => setTimeout(resolve, 0))
       }
 
-      // 图片与文件分开走两条通道：图片进 pi-rs 的 image blocks，
-      // 文件由后端按字节提取文本。附件在这里才上传（见
-      // `readComposerAttachments` 的注释），消息里只带落盘 id。
+      // 图片与文件分开上传：图片走 image blocks，文件由后端提取文本。
       let images: PromptImage[] = []
       let files: PromptFile[] = []
       if (attachments.length > 0) {
@@ -416,7 +359,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
           setUploadProgress(null)
           uploadAbortRef.current = null
           sendingRef.current = false
-          // 取消与失败分开说：取消是用户自己按的，不该显示成错误。
+          // 取消上传不显示为错误。
           if (cancelled) setComposerError("已取消上传，附件仍在输入框里")
           else {
             const reason = e instanceof Error && e.message ? e.message : "上传失败"
@@ -428,42 +371,32 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
         setUploadProgress(null)
         uploadAbortRef.current = null
       }
-      // 在第一个 await 之前清空输入，确保新会话的 React 重渲染期间也无法
-      // 再次发送同一份内容。发送失败时再从快照恢复。
+      // 发送前清空输入，失败时再恢复。
       setInput("")
       replaceAttachments([])
       revokeAttachmentPreviews(attachments)
       setShowSlash(false)
       setComposerError(null)
 
-      // 发送前是否已有回合在跑（steer）：失败回滚时要恢复这个状态，不能把
-      // 仍在运行的回合当成已结束。
+      // 记录发送前是否已有回合在跑，失败时恢复。
       const wasStreaming = streamingThreadsRef.current.has(sessionId)
       setSessionStreaming(sessionId, true)
 
-      // 发送失败时把内容还给用户，并在输入区说明原因：可能是连接超时，
-      // 也可能在 socket 关闭时静默丢弃——用户侧必须看到同一件事：
-      // 「没发出去，内容还在，可以重试」。
+      // 发送失败时恢复输入内容并说明原因。
       try {
-        // Use wsAgent directly with the resolved sessionId so we don't
-        // depend on wsAgent.sendPrompt being updated after onActiveThreadChange.
-        // The transport appends the optimistic user turn to its authoritative
-        // transcript so live assistant events cannot overwrite it.
+        // 用已确定的 sessionId 直接发送；传输层会先乐观追加用户回合。
         await wsAgent.sendPrompt(sessionId, text, images, files)
       } catch (e) {
         console.error("发送失败:", e)
-        // 发送期间用户可能已经输入了新内容或添加了新附件。只补回缺失的
-        // 部分，不能覆盖用户此刻正在编辑的状态。
+        // 只补回发送期间未新增的内容，不覆盖用户正在编辑的输入。
         setInput((current) => (current.length === 0 ? text : current))
-        // 以发送期间用户新加的附件为准，只把丢失的旧附件补到剩余容量里。
+        // 只补回丢失的附件到剩余容量。
         const restored = mergeComposerAttachments(
           attachmentsRef.current,
           attachments,
           MAX_ATTACHMENTS
         )
-        // 发送前已经 revoke 过这批图片的预览 URL，补回来的附件必须重建，
-        // 否则重试时缩略图是空白。只重建被退回的那批，发送期间用户新加的
-        // 附件预览仍然有效。
+        // 重建被退回图片的预览 URL。
         const sentIds = new Set(attachments.map((attachment) => attachment.id))
         replaceAttachments(
           restored.attachments.map((attachment) =>
@@ -483,21 +416,14 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
         sendingRef.current = false
       }
 
-      // 点「发送」按钮时焦点在按钮上，按钮随即消失；把焦点还给输入框，
-      // 用户可以直接接着打字。
+      // 发送后把焦点还给输入框。
       textareaRef.current?.focus()
     },
     [input, activeThreadId, onActiveThreadChange, setSessionStreaming, wsAgent, replaceAttachments]
   )
 
-  // ── Attachment handlers (multimodal) ─────────────────────────────────
-  /**
-   * 附件的唯一入口：文件选择、粘贴、拖拽都走这里。图片会被识别成图片块，
-   * 其余文件由后端按字节类型提取文本。
-   *
-   * 校验（类型 / 体积 / 数量）只写一遍，被拒的文件要给出可见原因——用户没法
-   * 从「什么都没发生」里推测出是文件太大还是格式不支持。
-   */
+  // ── Attachment handlers ─────────────────────────────────────────────
+  /** 附件唯一入口（选择、粘贴、拖拽），被拒文件返回可见原因。 */
   const addAttachments = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return
@@ -584,22 +510,17 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     [replaceAttachments]
   )
 
-  // ── Stop / interrupt the active stream ───────────────────────────────
+  // ── Stop / interrupt ──────────────────────────────────────────────────
   const stop = useCallback(async () => {
     if (!activeThreadId) return
     const sessionId = activeThreadId
-    // Cancellation is asynchronous on the backend (the running model/tool call
-    // has to observe the abort). Give immediate local feedback instead of
-    // waiting for the terminal event: the composer flips back to Send and the
-    // status bar settles right away. Late events still land in the transcript.
+    // 先给本地反馈，后端的终止事件到达后再更新转写。
     setSessionStreaming(sessionId, false)
     await wsAgent.interrupt(sessionId)
   }, [wsAgent, activeThreadId, setSessionStreaming])
 
   // ── Slash commands ────────────────────────────────────────────────────
-  // 匹配在父层算：菜单渲染什么、Enter 是「执行命令」还是「发送消息」必须是
-  // 同一份结果（cmdk 关闭自带过滤，见 SlashCommandMenu 的 shouldFilter）。
-  // 命令数量在几十条量级，每次输入重算一次过滤，不需要 memo。
+  // 父层负责过滤：菜单展示与 Enter 行为共用同一份结果。
   const slashFilter = input.startsWith("/") ? input.slice(1) : ""
   const slashMatches = showSlash
     ? commands.filter((cmd) => defaultFilter(cmd.name, slashFilter) > 0)
@@ -611,14 +532,13 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     setInput(value)
     setComposerError(null)
 
-    // 斜杠命令只在「整段输入仍然是一个命令名」时出现：一旦出现空格/换行，
-    // 说明用户已经在写参数或正文，菜单让位给输入。
+    // 输入包含空白后退出命令菜单。
     setShowSlash(value.startsWith("/") && !/\s/.test(value))
   }, [])
 
   const onInputKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      // 输入法组合中的 Enter 是「选词确认」，不是发送/执行（中文输入必踩）。
+      // 输入法组合中的 Enter 用于选词，不发送。
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
 
       if (showSlash) {
@@ -627,8 +547,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
           setShowSlash(false)
           return
         }
-        // 只有真的匹配到命令才接管方向键与回车。没有匹配时 Enter 必须落到
-        // 下面的发送分支，否则 `/` 开头的普通文本会卡住发不出去。
+        // 没有匹配命令时不接管 Enter，让内容可以正常发送。
         if (slashMatches.length > 0 && SLASH_MENU_KEYS.has(e.key)) {
           e.preventDefault()
           slashMenuRef.current?.dispatchEvent(
@@ -645,8 +564,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     [send, showSlash, slashMatches.length]
   )
 
-  // 输入框随内容增高：CSS `field-sizing: content` 在 Safari 18.4 之前不支持，
-  // 用 JS 兜底（两种机制结果一致，内联高度优先生效）。超过上限后内部滚动。
+  // 输入框随内容增高；超过上限后内部滚动。
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
@@ -654,7 +572,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`
   }, [input])
 
-  // 插入命令后把光标放到末尾（浏览器对受控 textarea 的光标位置不可靠）。
+  // 插入命令后把光标移到末尾。
   useEffect(() => {
     if (!caretToEndRef.current) return
     caretToEndRef.current = false
@@ -664,8 +582,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     el.setSelectionRange(el.value.length, el.value.length)
   }, [input])
 
-  // 文件被拖到输入卡片以外的地方时，浏览器默认会直接打开该文件（等于离开
-  // 应用、丢掉当前会话）。全局拦掉这个默认行为；真正的落点仍由输入卡片处理。
+  // 阻止浏览器在拖拽文件到输入卡片外时直接打开文件。
   useEffect(() => {
     const preventFileNavigation = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes("Files")) e.preventDefault()
@@ -678,7 +595,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     }
   }, [])
 
-  // 点击输入区之外收起斜杠菜单；点在菜单里不算「外面」，事件仍在容器内。
+  // 点击输入区外部时收起斜杠菜单。
   useEffect(() => {
     if (!showSlash) return
     const onPointerDown = (e: MouseEvent) => {
@@ -693,12 +610,8 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     () => (activeThreadId ? (threadTurns.get(activeThreadId) ?? []) : []),
     [activeThreadId, threadTurns]
   )
-  // pi-rs 每跑一次工具迭代就是一个 turn（turn_start/turn_end 包着每条 assistant
-  // 消息），一个提问会产出好几条 assistant turn。分开渲染就是好几枚胶囊、好几份
-  // "复制/重新生成"。这里把连续的 assistant turn 合成一个渲染单元。
+  // 把连续的 assistant turn 合成一个渲染单元（一轮提问只展示一枚活动胶囊）。
   const renderUnits = useMemo(() => mergeAssistantTurns(currentTurns), [currentTurns])
-  // True only when the *active* thread is streaming — controls the Stop
-  // button and disables Send for the active thread.
   const isStreamingActive = activeThreadId ? streamingThreads.has(activeThreadId) : false
   // 会话已选中、但历史还没回来：显示骨架而不是空态
   const historyPending =
@@ -707,13 +620,9 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     !isStreamingActive &&
     !loadedHistory.has(activeThreadId as string)
   const isEmpty = currentTurns.length === 0 && !isStreamingActive && !historyPending
-  // Show a "jump to latest" button when the user scrolls up during a stream.
   const [showJumpBottom, setShowJumpBottom] = useState(false)
 
-  // Force-scroll to bottom when switching sessions. History loads
-  // asynchronously, so keep scrolling until the new session's turns render.
-  // useLayoutEffect runs synchronously after the DOM update, so scrollHeight
-  // is already correct here — no rAF timing races.
+  // 切换会话后在新转写渲染完成时滚动到底部。
   const lastSessionRef = useRef<string | null>(null)
   const pendingScrollRef = useRef(false)
   useLayoutEffect(() => {
@@ -735,12 +644,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     setShowJumpBottom(!atBottom && el.scrollHeight > el.clientHeight)
   }, [])
 
-  // ── Input field (shared by the centered new-session hero and the docked
-  //    bottom bar) so the textarea keeps one identity per layout branch.
-  //
-  //    一张卡片装下所有输入物：附件预览、正文、底部工具行（附图 / 提示 / 发送）。
-  //    按钮不再绝对定位压在正文上——输入变高时按钮跟着卡片走，文字也不会被
-  //    padding 挤成窄条；附件、粘贴、拖拽落点也都在同一张卡里。
+  // 输入卡片（首屏居中与底部悬浮共用）。
   const hasPayload = input.trim().length > 0 || attachments.length > 0
 
   const renderInputField = () => (
@@ -886,7 +790,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
               <Square className="size-3.5" fill="currentColor" />
             </Button>
           ) : isReadingAttachments ? (
-            // 上传期间把发送键换成取消：大文件上传十几秒，没有出口等于卡死。
+            // 上传期间发送键变为取消。
             <Button
               size="icon"
               variant="secondary"
@@ -936,7 +840,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
         </div>
       )}
 
-      {/* Attachment picker — hidden input opened by the paperclip button. */}
+      {/* 隐藏的文件输入框，由附件按钮触发。 */}
       <input
         ref={fileInputRef}
         type="file"
@@ -950,9 +854,8 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
   // ── Render ────────────────────────────────────────────────────────────
   return (
     <div className="flex h-full flex-col">
-      {/* ── Body ────────────────────────────────────────────────────── */}
       {historyPending ? (
-        // 历史消息在路上：给三条骨架占位，避免"空态 → 消息"的两次跳变
+        // 历史加载中显示骨架，避免先闪空态再跳成消息。
         <div className="flex min-h-0 flex-1 flex-col gap-6 px-6 py-8">
           <div className="mx-auto w-full max-w-[48rem] space-y-3">
             <Skeleton className="ml-auto h-9 w-1/3 rounded-lg" />
@@ -962,7 +865,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
           </div>
         </div>
       ) : isEmpty ? (
-        // ── Centered new-session hero (Claude.ai 样式) ──────────
         <div className="flex min-h-0 flex-1 items-center justify-center px-6">
           <div className="w-full max-w-[44rem] pb-8">
             <div className="text-center">
@@ -1007,10 +909,8 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
             onScroll={onContainerScroll}
             className="flex flex-1 scrollbar-gutter-stable flex-col overflow-y-auto py-6"
           >
-            {/* Claude.ai 消息列宽：固定 48rem 居中（不随宽屏放大） */}
             <div
               className="mx-auto flex w-full max-w-[48rem] flex-col gap-6 px-6"
-              // 悬浮输入卡片（含渐变留白）盖住列表底部，留白按实测高度给足。
               style={{ paddingBottom: composerHeight + 80 }}
             >
               {renderUnits.map((unit, idx) => {
@@ -1020,7 +920,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
                 return (
                   <div key={unit.key}>
                     {unit.kind === "user" ? (
-                      // Claude 样式：用户消息右侧气泡（无头像）
                       <div className="flex w-full justify-end">
                         <div className="bg-hover text-primary max-w-[85%] rounded-lg px-4 py-2.5">
                           {blocks.some((b) => b.type === "file") && (
@@ -1073,7 +972,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
                         </div>
                       </div>
                     ) : (
-                      // 助手消息直排、无头像；角色靠左右版式区分，不再逐条打「AI 助手」标签
                       <div className="group/turn flex w-full flex-col">
                         <div className="text-body w-full min-w-0 leading-[1.7] break-words">
                           <TurnRenderer
@@ -1092,12 +990,10 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
                 )
               })}
 
-              {/* ── Agent status bar (follows the latest content) ──── */}
               <AgentStatusBar phase={agentPhase} />
             </div>
           </div>
 
-          {/* ── Jump to latest ──────────────────────────────────────────── */}
           {showJumpBottom && (
             <Button
               variant="outline"
@@ -1107,7 +1003,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
                 if (el) el.scrollTop = el.scrollHeight
                 setShowJumpBottom(false)
               }}
-              // 输入卡片会随内容长高，按钮位置跟着实测高度走，否则会被压住。
+              // 按钮位置跟随输入卡片高度。
               style={{ bottom: composerHeight + 72 }}
               className="bg-surface border-hairline shadow-modal hover:border-brand/40 hover:text-brand text-secondary absolute left-1/2 z-20 -translate-x-1/2 rounded-full"
             >
@@ -1116,7 +1012,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
             </Button>
           )}
 
-          {/* ── Floating input (Claude style) ─────────────────────────── */}
           <div className="from-canvas via-canvas/92 pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-linear-to-t to-transparent px-6 pt-14 pb-5">
             <div className="pointer-events-auto mx-auto flex w-full max-w-[48rem] items-end gap-2">
               {renderInputField()}
@@ -1161,20 +1056,20 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
   )
 }
 
-/** 一轮回答里的正文文本（跳过思考、工具调用、系统通知），供「复制」使用。 */
+/** 提取一轮回答里的正文文本，供复制使用。 */
 function answerText(block: TranscriptBlock): string {
   return block.type === "text" ? block.content : ""
 }
 
 // ── Slash command menu ─────────────────────────────────────────────────────
 
-/** 菜单容器 id：textarea 的 `aria-controls` 指向它。 */
+/** 菜单容器 id，供 textarea 的 aria-controls 引用。 */
 const SLASH_MENU_ID = "slash-command-menu"
 
-/** 菜单打开时由 textarea 转交给 cmdk 的按键（Escape 单独处理）。 */
+/** 菜单打开时转交给 cmdk 的按键。 */
 const SLASH_MENU_KEYS = new Set(["ArrowDown", "ArrowUp", "Enter"])
 
-/** 分组标题：后端 `command_type` 是 snake_case（slash / extension / skill）。 */
+/** 命令分组标题。 */
 const SLASH_GROUP_LABELS: Record<string, string> = {
   slash: "基础命令",
   extension: "扩展命令",
@@ -1192,12 +1087,7 @@ function groupByType(commands: SlashCommand[]): [string, SlashCommand[]][] {
   return [...map.entries()]
 }
 
-/**
- * 斜杠命令候选列表。
- *
- * `commands` 已经按输入过滤好（`shouldFilter={false}`）：父层要用同一份匹配
- * 结果决定 Enter 是执行命令还是发送消息，两边各筛一次必然出现分歧。
- */
+/** 斜杠命令候选列表（commands 已按输入过滤）。 */
 function SlashCommandMenu({
   commands,
   onSelect,
@@ -1208,12 +1098,8 @@ function SlashCommandMenu({
   ref?: React.Ref<HTMLDivElement>
 }) {
   const groups = useMemo(() => groupByType(commands), [commands])
-  // The menu is filtered outside cmdk, so cmdk never resets its highlighted
-  // item when the query narrows the list. Control it here: keep the current
-  // command if it is still a match, otherwise highlight the new first one.
+  // 菜单在 cmdk 外过滤，这里手动维持有效高亮项。
   const [selected, setSelected] = useState<string | null>(() => commands[0]?.name ?? null)
-  // Keep the highlight valid as the query narrows the list; without this,
-  // cmdk keeps a stale value and Enter has nothing to select.
   const highlighted = keepValidSelection(
     selected,
     commands.map((cmd) => cmd.name)
@@ -1228,11 +1114,7 @@ function SlashCommandMenu({
       onValueChange={(value) => setSelected(value)}
       className="bg-popover text-popover-foreground border-hairline shadow-modal overflow-hidden rounded-lg! border p-1"
     >
-      <CommandList
-        label="斜杠命令"
-        // 菜单向上弹出：矮窗口下别顶出可视区域
-        className="max-h-[min(18rem,50vh)] p-0"
-      >
+      <CommandList label="斜杠命令" className="max-h-[min(18rem,50vh)] p-0">
         {groups.length === 0 ? (
           <p className="text-tertiary text-caption px-2 py-3 text-center">
             没有匹配的命令，按 Enter 直接发送
@@ -1272,23 +1154,16 @@ function SlashCommandMenu({
 
 // ── Turn renderer ─────────────────────────────────────────────────────────
 
-/** 一个渲染单元：一条用户消息，或若干条连续 assistant turn 合成的一段回复。 */
+/** 一条用户消息，或若干条连续 assistant turn 合并的一段回复。 */
 type RenderUnit = {
   key: string
   kind: "user" | "assistant"
   blocks: TranscriptBlock[]
-  /** 这一段已经收尾（决定是否显示"复制/重新生成"）。 */
+
   complete: boolean
 }
 
-/**
- * 把连续的 assistant turn 合并成一个渲染单元。
- *
- * pi-rs 的 turn 边界是"每条 assistant 消息"，工具调用一迭代就结束一个 turn，
- * 于是一个提问会产出 `[tool, tool, tool, …]` 好几条 turn。分开渲染的表现是：
- * 一串互不相干的胶囊、以及每段回复各一组"复制/重新生成"。合并之后一轮提问只有
- * 一段回复，活动也能收进同一枚胶囊。
- */
+/** 把连续的 assistant turn 合并成一个渲染单元。 */
 function mergeAssistantTurns(turns: TranscriptTurn[]): RenderUnit[] {
   const units: RenderUnit[] = []
   for (const turn of turns) {
@@ -1310,13 +1185,13 @@ function mergeAssistantTurns(turns: TranscriptTurn[]): RenderUnit[] {
 
 interface TurnRendererProps {
   sessionId: string | null
-  /** 一个"渲染单元"的全部块（可能来自多个 assistant turn，见 `mergeAssistantTurns`）。 */
+  /** 渲染单元的全部块（可能来自多个 assistant turn）。 */
   blocks: TranscriptBlock[]
   isStreaming: boolean
   respondToPermission: (id: string, approved: boolean) => Promise<void>
 }
 
-/** block 逐个按引用比：内容没变就命中。 */
+/** 按引用比较块列表，内容未变则复用渲染。 */
 function sameBlocks(a: TranscriptBlock[], b: TranscriptBlock[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
@@ -1324,13 +1199,7 @@ function sameBlocks(a: TranscriptBlock[], b: TranscriptBlock[]): boolean {
   return true
 }
 
-/**
- * 只有真正变化的那一段才重渲染。
- *
- * 流式时 `mergeAssistantTurns` 每帧重建渲染单元和 blocks 数组：引用变了、内容
- * 却往往没变。默认的浅比较在这里会全部失效，整段历史 Markdown 跟着重新解析，
- * 主线程被拉满，同屏的任何过渡都会掉帧。
- */
+/** 逐块按引用比较，避免流式刷新时重解析整段 Markdown。 */
 function sameTurnProps(prev: TurnRendererProps, next: TurnRendererProps): boolean {
   return (
     prev.sessionId === next.sessionId &&
@@ -1346,8 +1215,7 @@ const TurnRenderer = memo(function TurnRenderer({
   isStreaming,
   respondToPermission,
 }: TurnRendererProps) {
-  // Claude.ai 活动时间线：thinking 与 tool call 按发生顺序串在一条垂直
-  // 时间线上；文字/系统通知/权限卡不在时间线内（flush 后独立渲染）。
+  // 活动时间线：thinking 与 tool call 按顺序展示，其它块在时间线结束后渲染。
   const nodes: React.ReactNode[] = []
   let activity: ActivityItem[] = []
   let idx = 0
@@ -1391,9 +1259,7 @@ const TurnRenderer = memo(function TurnRenderer({
       })
       continue
     }
-    // 不渲染任何东西的块不该切断活动分组：pi-rs 每次工具迭代都会补一条 "turn"
-    // 通知（工具结果预览，现在由每一步自己展开显示），留着它就会把一轮拆成
-    // 好几枚胶囊。空文本块同理。
+    // 空块与 turn 类型的工具结果预览不阻断活动分组。
     if (block.type === "system_notice" && block.kind === "turn") continue
     if (block.type === "text" && !block.content.trim()) continue
 
@@ -1406,9 +1272,6 @@ const TurnRenderer = memo(function TurnRenderer({
         </Suspense>
       )
     } else if (block.type === "system_notice" && block.kind !== "turn") {
-      // Only non-turn system notices (compaction / retry / error) render in
-      // the transcript. The "turn" kind is a concatenated tool-result preview
-      // — redundant now that each tool row expands to show its own result.
       nodes.push(
         <SystemNoticeBlock
           key={`t-${idx++}`}
@@ -1441,7 +1304,7 @@ const TurnRenderer = memo(function TurnRenderer({
   return <>{nodes}</>
 }, sameTurnProps)
 
-// ── Permission request card (§11.2) ──────────────────────────────────────
+// ── Permission request card ──────────────────────────────────────────────
 
 interface PermissionRequestCardProps {
   block: Extract<TranscriptBlock, { type: "permission_request" }>
@@ -1494,11 +1357,7 @@ function PermissionRequestCard({ block, respondToPermission }: PermissionRequest
   )
 }
 
-// ── Text segment with hover copy (#3) ─────────────────────────────────────
+// ── Copilot ──────────────────────────────────────────────────────────────
 
-/**
- * 会话面板整棵树很大（Markdown、工具卡、图表）。父组件任何状态变化（会话列表刷新、
- * 布局 toast、最大化切换…）都不应该带着它重渲染，所以这里用 memo 兜住——传入的三个
- * props 都是稳定引用。
- */
+/** 整个对话面板只在自身状态变化时重渲染。 */
 export default memo(AiCopilot)

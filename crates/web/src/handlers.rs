@@ -456,14 +456,12 @@ pub async fn get_sentiment_history_data(
     get_or_fetch_json_cached(
         &state.cache,
         "sentiment_history",
-        // 10 日历史是日频数据，用 60 秒快照就够；以前按 10 秒实时缓存，
-        // 交易时段开着这个 tab 会把 10 个上游请求每 10 秒打一轮。
+        // 10 日历史是日频数据，用 60 秒快照即可。
         CachePolicy::snapshot(),
         || async {
             let client = XuanguBaoClient::new();
             let trading_days = XuanguBaoClient::last_n_trading_days(SENTIMENT_HISTORY_DAYS);
-            // 以前按天串行请求：上游挂掉时每天等 10 秒超时，整个接口要 100 秒
-            // 才返回 `[]`，前端一直停在骨架屏。并行 + 单日超时，最坏 5 秒。
+            // 并行请求 + 单日超时，避免逐日串行把整个接口拖到上百秒。
             let results = futures::future::join_all(trading_days.iter().map(|date| {
                 let client = client.clone();
                 let date = date.clone();

@@ -1,24 +1,19 @@
 import { type ReactNode } from "react"
 import { Loader2, Sparkles, CheckCircle2, XCircle } from "lucide-react"
 
-// ── Types ────────────────────────────────────────────────
-
 export type AgentPhase = "idle" | "starting" | "processing" | "settled" | "error"
 
 interface AgentStatusBarProps {
-  /** Current agent lifecycle phase. */
   phase: AgentPhase
-  /** Optional error message when phase is "error". */
+
   errorMessage?: string
 }
-
-// ── Phase descriptors ────────────────────────────────────
 
 interface PhaseVisual {
   icon: ReactNode
   label: string
-  color: string /* Tailwind text color */
-  barColor: string /* Tailwind bg for progress bar */
+  color: string
+  barColor: string
   pulse: boolean
 }
 
@@ -67,30 +62,22 @@ function phaseVisual(phase: AgentPhase): PhaseVisual {
   }
 }
 
-// ── Main Component ───────────────────────────────────────
-
 export default function AgentStatusBar({ phase, errorMessage }: AgentStatusBarProps) {
   const vis = phaseVisual(phase)
 
-  // Only render while the agent is actively working or has errored. The
-  // completed assistant message itself signals success, so a lingering
-  // "处理完成" banner (like `idle`) is hidden — matching Claude/ChatGPT,
-  // which show no persistent status bar once a turn is done.
+  // 仅在处理中或出错时显示；完成状态由消息本身表达。
   if (phase === "idle" || phase === "settled") return null
 
   return (
     <div className="flex items-center gap-2 px-0 py-1">
-      {/* Phase indicator dot + label */}
       <div className={`flex items-center gap-2 ${vis.color} transition-colors duration-300`}>
         {vis.icon}
         <span className="font-number text-caption font-medium">{vis.label}</span>
       </div>
 
-      {/* Animated progress bar (during active phases) */}
       {(phase === "starting" || phase === "processing") && (
         <div className="bg-hairline h-[2px] flex-1 overflow-hidden rounded-full">
-          {/* 宽度固定、只动 transform：动 width 会让这条状态栏（及其所在的消息流）
-              每帧重排，同屏过渡跟着掉帧。 */}
+          {/* 固定宽度、只动 transform，避免每帧重排。 */}
           <div
             className={`h-full w-1/2 origin-left rounded-full transition-[background-color] duration-300 [will-change:transform] ${vis.barColor}`}
             style={{

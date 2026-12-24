@@ -40,13 +40,7 @@ function ViewFallback() {
   )
 }
 
-/**
- * 行情面板（九个视图共用一条 tab 条，可折叠成 48px 图标条）。
- *
- * 它自己就是一个 `Panel`：折叠成图标条要靠 react-resizable-panels 的 collapsible，
- * 外面再套一层 Panel 会变成嵌套面板。所以 AppShell 对 market-tabs 列直接渲染它，
- * 其余列才由 AppShell 统一包 Panel。
- */
+/** 行情面板（兼容旧布局的右侧多视图 tab 条，可折叠成图标条）。 */
 export default function RightPanel({
   panelId = "right",
   cornerActions,
@@ -76,11 +70,7 @@ export default function RightPanel({
     )
   }, [queryClient, stockRankingOrder, stockRankingMarket, stockRankingExcludeSt])
 
-  // The Panel's imperative API is only wired up after the Group registers
-  // itself in the Group's own layout effect. Layout effects run child-first, so
-  // reading getSize()/isCollapsed() here during mount throws "Group not found".
-  // Seed the UI from storage instead and keep it in sync via onResize, which
-  // the library also fires for the initial size.
+  // 挂载时 Panel API 尚未注册，先从存储初始化，再通过 onResize 同步。
   useEffect(() => {
     try {
       localStorage.setItem(PANEL_COLLAPSED_STORAGE_KEY, String(collapsed))
@@ -94,9 +84,7 @@ export default function RightPanel({
     setCollapsed(size.inPixels <= PANEL_COLLAPSED_WIDTH + 1)
   }, [])
 
-  // The strip holds nine tabs and is narrower than their total width. Track
-  // which edges still have hidden tabs so the fade affordance only appears
-  // where it means something.
+  // 跟踪是否还有隐藏的 tab，用于显示两侧渐隐提示。
   const syncTabEdges = useCallback(() => {
     const el = tabStripRef.current?.querySelector<HTMLElement>('[data-slot="tabs-list"]')
     if (!el) return
@@ -114,7 +102,7 @@ export default function RightPanel({
     return () => observer.disconnect()
   }, [syncTabEdges, collapsed])
 
-  // Keep the active tab visible when switching views from code or shortcuts.
+  // 切换视图时滚动到当前 tab。
   useEffect(() => {
     const active = tabStripRef.current?.querySelector<HTMLElement>('[data-state="active"]')
     active?.scrollIntoView({ inline: "nearest", block: "nearest" })

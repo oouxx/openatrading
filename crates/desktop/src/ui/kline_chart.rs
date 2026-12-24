@@ -1,5 +1,5 @@
 //! 桌面端 K 线组件：复用 gpui-kit 的 Plot 基础能力自绘蜡烛、成交量、均线、
-//! 分时、十字光标与图例（对应旧前端 `KlineChart` + `KlineDrawer` 的图表部分）。
+//! 分时、十字光标与图例。
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -918,7 +918,6 @@ fn paint_chart(
     let origin = bounds.origin;
     let abs = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
 
-    // Main/volume separator and x-axis line.
     paint_hline(
         window,
         origin,
@@ -1021,7 +1020,6 @@ fn paint_kline(
         geom.vol_bottom - ratio as f32 * geom.vol_h
     };
 
-    // Horizontal grid + right price labels.
     let mut labels: Vec<PlotText> = Vec::new();
     let grid_lines: Vec<f32> = (0..=4)
         .map(|i| main_top + (main_bottom - main_top) * i as f32 / 4.)
@@ -1053,7 +1051,6 @@ fn paint_kline(
         );
     }
 
-    // Volume pane baseline grid.
     paint_hline(
         window,
         bounds.origin,
@@ -1064,7 +1061,6 @@ fn paint_kline(
         false,
     );
 
-    // X labels.
     let tick_count = ((geom.plot_w / 90.).floor() as usize)
         .clamp(2, 7)
         .min(count);
@@ -1100,7 +1096,6 @@ fn paint_kline(
         }
     }
 
-    // Candles.
     let body_width = (band * 0.7).clamp(1., 14.);
     for idx in start..=end {
         let candle = &data.candles[idx];
@@ -1114,7 +1109,6 @@ fn paint_kline(
         let low_y = y_price(candle.low_or_close());
         let open_y = y_price(candle.open_or_close());
         let close_y = y_price(candle.close);
-        // Wick.
         let wick_top = high_y.min(low_y);
         let wick_bottom = high_y.max(low_y);
         if wick_bottom - wick_top >= 0.5 {
@@ -1130,7 +1124,6 @@ fn paint_kline(
             );
             window.paint_quad(fill(wick, color));
         }
-        // Body.
         let (top, bottom) = if close_y <= open_y {
             (close_y, open_y)
         } else {
@@ -1150,7 +1143,6 @@ fn paint_kline(
         window.paint_quad(fill(body, color));
     }
 
-    // MA lines.
     let ma_colors = ma_colors(dark);
     for (ma_idx, values) in data.ma.iter().enumerate() {
         let points: Vec<(f32, f32)> = (start..=end)
@@ -1174,7 +1166,6 @@ fn paint_kline(
             .paint(&bounds, window);
     }
 
-    // Last close dashed line.
     paint_dashed_hline(
         window,
         bounds.origin,
@@ -1193,7 +1184,6 @@ fn paint_kline(
         .font_size(px(10.)),
     );
 
-    // Volume bars.
     let bar_width = (band * 0.62).clamp(1., 10.);
     for idx in start..=end {
         let candle = &data.candles[idx];
@@ -1221,7 +1211,6 @@ fn paint_kline(
         window.paint_quad(fill(rect, color));
     }
 
-    // Crosshair.
     if let Some(hover) = snapshot.hover {
         if hover >= start && hover <= end {
             let x = center_x(hover);
@@ -1309,13 +1298,11 @@ fn paint_intraday(
         );
     }
 
-    // Vertical grid lines at session quarters.
     for ratio in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
         let x = geom.left + geom.plot_w * ratio;
         paint_vline(window, bounds.origin, x, 0., geom.vol_bottom, c.hairline);
     }
 
-    // X labels: 09:30 / 11:30 / 15:00.
     let mid = len.saturating_sub(1) / 2;
     labels.push(
         PlotText::new(
@@ -1344,7 +1331,6 @@ fn paint_intraday(
         .align(TextAlign::Right),
     );
 
-    // Price line and avg line.
     let mut price_points: Vec<(f32, f32)> = Vec::new();
     let mut avg_points: Vec<(f32, f32)> = Vec::new();
     for (idx, point_data) in data.grid.iter().enumerate() {
@@ -1385,7 +1371,6 @@ fn paint_intraday(
             .paint(&bounds, window);
     }
 
-    // Volume bars colored by minute direction.
     let bar_width = (band * 0.62).clamp(1., 8.);
     let mut prev_close: Option<f64> = None;
     for (idx, point_data) in data.grid.iter().enumerate() {
@@ -1416,7 +1401,6 @@ fn paint_intraday(
         window.paint_quad(fill(rect, color));
     }
 
-    // Crosshair.
     if let Some(hover) = snapshot.hover {
         if let Some(point_data) = data.grid.get(hover) {
             if let Some(candle) = &point_data.candle {

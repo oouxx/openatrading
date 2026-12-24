@@ -10,13 +10,7 @@ import {
 import { formatCompactNumber } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-/**
- * 龙虎榜个股详情（上榜指标 + 买卖席位），作为面板里的"下一层页面"。
- *
- * 之前它是整屏 Dialog：在 3×3 的一格里点开一个盖住全屏的弹窗，既跳出了格子的
- * 上下文，又得靠 Esc/点外面才能退出。现在和板块详情、K 线同一套：开在格子里、
- * 左上角返回、Esc 也能退。
- */
+/** 龙虎榜个股详情（上榜指标 + 买卖席位），作为面板内的下一层页面。 */
 export default function DragonTigerDetailView({
   item,
   onBack,

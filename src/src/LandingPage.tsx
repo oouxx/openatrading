@@ -20,18 +20,12 @@ import {
 
 import { Button } from "@/components/ui/button"
 
-// 安装包与 CLI 二进制统一走 GitHub Releases（自建下载目录已下线）。
 const RELEASES = "https://github.com/oouxx/openatrading/releases/latest"
 const INSTALL_SH = "https://raw.githubusercontent.com/oouxx/openatrading/main/install.sh"
 const HOMEBREW_TAP = "https://github.com/oouxx/homebrew-openatrading"
 const REPO = "https://github.com/oouxx/openatrading"
 
-/**
- * 落地页是营销面，标题字号比应用内的 6 档体系大一级。
- *
- * 集中定义在这里而不是逐元素写 inline style：全页只有一套字号关系，
- * 改版时只动这三个常量。
- */
+/** 落地页标题字号（集中定义，供页面统一使用）。 */
 const DISPLAY =
   "text-[clamp(2.35rem,5.2vw,3.6rem)] leading-[1.08] font-semibold tracking-[-0.022em]"
 const SECTION_TITLE = "text-[1.5rem] leading-[1.25] font-semibold tracking-[-0.01em]"

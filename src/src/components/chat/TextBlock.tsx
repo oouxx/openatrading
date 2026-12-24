@@ -22,12 +22,12 @@ type RehypePlugins = NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlu
 
 let highlightPluginPromise: Promise<HighlightPlugin> | null = null
 
-/** True when the message has a fenced block with a non-Mermaid language. */
+/** 是否包含需要语法高亮的代码块（排除 mermaid）。 */
 function hasHighlightableCode(content: string): boolean {
   return /(?:```|~~~)(?!mermaid\b)[\w.+#-]+/.test(content)
 }
 
-/** Load the syntax-highlighting plugin only when a message actually has code. */
+/** 按需加载语法高亮插件。 */
 function loadHighlightPlugin(): Promise<HighlightPlugin> {
   if (!highlightPluginPromise) {
     highlightPluginPromise = import("rehype-highlight")
@@ -40,12 +40,9 @@ function loadHighlightPlugin(): Promise<HighlightPlugin> {
   return highlightPluginPromise
 }
 
-// ── Code Block Component ──────────────────────────────
-
 function CodeBlock({ className, children, ...props }: React.ComponentPropsWithoutRef<"code">) {
   const [copied, setCopied] = useState(false)
-  // rehype-highlight adds `language-*` and `hljs` classes; pick only the
-  // language class so the header label never shows the stray `hljs` token.
+  // 只取 language-*，不要在标题里显示 hljs。
   const language =
     className
       ?.split(/\s+/)
@@ -62,14 +59,12 @@ function CodeBlock({ className, children, ...props }: React.ComponentPropsWithou
 
   return (
     <div className="bg-hover border-hairline group my-3 overflow-hidden rounded-lg border">
-      {/* Header bar */}
       <div className="border-hairline flex items-center justify-between border-b px-4 py-2">
         <span className="text-tertiary font-number text-caption">{language || "code"}</span>
         <Button
           variant="ghost"
           size="xs"
           onClick={handleCopy}
-          // 触摸设备没有 hover：按钮必须常驻，否则永远不可见。
           className="hover:text-secondary text-tertiary can-hover:opacity-0 can-hover:group-hover:opacity-100 can-hover:focus-visible:opacity-100 px-2 transition-opacity"
         >
           {copied ? (
@@ -85,7 +80,6 @@ function CodeBlock({ className, children, ...props }: React.ComponentPropsWithou
           )}
         </Button>
       </div>
-      {/* Code content */}
       <pre className="font-number text-caption overflow-x-auto p-3">
         <code className={className} {...props}>
           {children}
@@ -95,18 +89,11 @@ function CodeBlock({ className, children, ...props }: React.ComponentPropsWithou
   )
 }
 
-// ── Inline Code Component ────────────────────────────
-// 样式归 `.markdown-prose :not(pre) > code`（跟随正文尺寸），这里只保证
-// 行内代码不被当成代码块处理。
-
 function InlineCode({ children, ...props }: React.ComponentPropsWithoutRef<"code">) {
   return <code {...props}>{children}</code>
 }
 
-// ── Mermaid Diagram Component ─────────────────────────
-// Renders ```mermaid blocks as diagrams. During streaming the raw source is
-// shown (the diagram would be incomplete); once the block is complete the
-// diagram is rendered. Falls back to the code block on parse errors.
+// Mermaid 块：流式期间显示源码，完成后渲染图表，解析失败回退代码块。
 
 function MermaidBlock({ code, isStreaming }: { code: string; isStreaming?: boolean }) {
   const theme = useUiStore((s) => s.theme)
@@ -145,8 +132,6 @@ function MermaidBlock({ code, isStreaming }: { code: string; isStreaming?: boole
   return <div ref={containerRef} className="my-2 overflow-x-auto" />
 }
 
-// ── Markdown Components ──────────────────────────────
-
 const getMdComponents = (isStreaming: boolean): Components => ({
   code: ({ className, children, ...props }) => {
     const isInline = !className
@@ -175,14 +160,10 @@ const getMdComponents = (isStreaming: boolean): Components => ({
   ),
 })
 
-// 两套组件表在模块级固化：`getMdComponents()` 每次渲染调用都会造出一批新的组件
-// 引用，React 会把每个代码块/表格当成新类型卸载重挂，流式时每个 delta 都白重挂一次。
+// 组件表在模块级固化，避免流式渲染时反复卸载重挂代码块/表格。
 const MD_COMPONENTS = getMdComponents(false)
 const MD_COMPONENTS_STREAMING = getMdComponents(true)
 const MD_REMARK_PLUGINS = [remarkGfm]
-
-// ── Streaming Indicator ────────────────────────────────
-// A subtle pulsing cursor shown at the end of streaming text (Claude-style).
 
 function StreamingIndicator() {
   return (
@@ -194,9 +175,6 @@ function StreamingIndicator() {
     </span>
   )
 }
-
-// ── Pulsating Dots ────────────────────────────────────
-// Claude-style loading indicator: three dots that pulse in/out with opacity.
 
 function PulsatingDots() {
   return (
@@ -215,8 +193,6 @@ function PulsatingDots() {
   )
 }
 
-// ── Main Component ───────────────────────────────────
-
 interface TextBlockProps {
   content: string
   isStreaming?: boolean
@@ -225,9 +201,7 @@ interface TextBlockProps {
 export default memo(function TextBlock({ content, isStreaming }: TextBlockProps) {
   const [highlightPlugin, setHighlightPlugin] = useState<HighlightPlugin | null>(null)
 
-  // Highlighting pulls in highlight.js/lowlight (~200 kB). Defer that chunk
-  // until the message contains a fenced code block; plain chat replies never
-  // pay for it.
+  // 按需加载高亮插件，普通对话不加载 ~200 kB 的 highlight.js。
   useEffect(() => {
     if (highlightPlugin || !hasHighlightableCode(content)) return
     let cancelled = false
@@ -252,10 +226,7 @@ export default memo(function TextBlock({ content, isStreaming }: TextBlockProps)
 
   if (!content) return null
 
-  // Always render with ReactMarkdown, even during streaming (Claude-style
-  // progressive markdown rendering). The markdown parser handles partial
-  // content gracefully — incomplete constructs simply don't close until the
-  // final delta arrives.
+  // 流式期间也持续渲染 Markdown（未闭合结构会在后续 delta 补全）。
   return (
     <div className="markdown-prose">
       <ReactMarkdown

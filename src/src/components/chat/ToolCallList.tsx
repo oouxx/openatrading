@@ -13,8 +13,6 @@ import { Button } from "@/components/ui/button"
 import { fetchJson } from "@/stores/data"
 import { summarizeTool } from "@/lib/tool-summary"
 
-// ── Types ────────────────────────────────────────────────
-
 export interface ToolCall {
   id: string
   name: string
@@ -34,7 +32,7 @@ interface ToolCallListProps {
 /** 结果超过这个字符数才做客户端截断（低于此值直接全量渲染，减少一次点击）。 */
 const CLIENT_TRUNCATE_AT = 4000
 
-/** Coerce any tool result / partial-result payload to a renderable string. */
+/** 把任意工具结果转成可渲染字符串。 */
 function asText(v: unknown): string {
   if (v == null) return ""
   if (typeof v === "string") return v
@@ -58,7 +56,7 @@ function parseArgsObject(args?: string): Record<string, unknown> | null {
   }
 }
 
-/** pick 第一个存在的字符串字段，用于把 args 渲染成一行可读摘要 */
+/** 取第一个非空字符串字段。 */
 function pickString(obj: Record<string, unknown> | null, keys: string[]): string | null {
   if (!obj) return null
   for (const k of keys) {
@@ -70,16 +68,7 @@ function pickString(obj: Record<string, unknown> | null, keys: string[]): string
 
 // ── Main components ───────────────────────────────────────
 
-/**
- * 单条工具调用卡片：一行给「做了什么 + 现在什么状态」，点开才看细节。
- *
- * 信息层级约定（见 CLAUDE.md UI/UX 原则）：
- * - 收起态只放 3 件事：动作摘要、结果摘要（几行 / +a −b）、异常状态
- * - 原始工具名（`bash` / `read_file`）只在展开区出现一次；动作摘要里已经
- *   包含了它的中文语义，重复显示等于同一事实说两遍
- * - 成功是默认预期，不给文字、只用对勾；运行中与失败必须带文字，
- *   不允许只靠颜色区分
- */
+/** 单条工具调用卡片：收起态显示动作摘要、结果摘要和异常状态，展开看详情。 */
 export function ToolCallItem({
   toolCall: tc,
   isStreaming,
@@ -91,8 +80,7 @@ export function ToolCallItem({
   sessionId?: string | null
   showIcon?: boolean
 }) {
-  // 失败默认展开（用户必然要看原因），但保留用户手动折叠的权利：
-  // null = 未手动干预，跟随状态推导
+  // 失败默认展开；manualExpanded 为 null 时跟随状态推导。
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   const status = tc.status ?? (isStreaming ? "streaming" : "success")
   const isRunning = status === "streaming" || status === "running"
@@ -186,7 +174,7 @@ export function ToolCallItem({
   )
 }
 
-/** Stacked tool-call list (several invocations of one turn, standalone use). */
+/** 一组工具调用列表。 */
 export default function ToolCallList({ toolCalls, isStreaming, sessionId }: ToolCallListProps) {
   if (!toolCalls || toolCalls.length === 0) return null
   return (
@@ -205,8 +193,6 @@ export default function ToolCallList({ toolCalls, isStreaming, sessionId }: Tool
   )
 }
 
-// ── Tool icon by name ─────────────────────────────────
-
 export function ToolIcon({ name, className }: { name: string; className?: string }) {
   const cls = className ?? "size-3.5"
   if (
@@ -223,12 +209,7 @@ export function ToolIcon({ name, className }: { name: string; className?: string
   return <Wrench className={`${cls} text-secondary shrink-0`} />
 }
 
-// ── 结果摘要（收起态那一小段数字）───────────────────────
-
-/**
- * 结果摘要：只在能给出「扫一眼就懂」的量化信息时返回。
- * 宁可什么都不显示，也不显示无信息量的字（例如「完成」）。
- */
+/** 结果摘要：仅返回可量化的信息（如行数、增删行数），否则为空。 */
 function toolMeta(edit: ReturnType<typeof extractEdit>, resultText: string): string | null {
   if (edit) {
     const removed = edit.oldText ? edit.oldText.split("\n").length : 0
@@ -240,10 +221,7 @@ function toolMeta(edit: ReturnType<typeof extractEdit>, resultText: string): str
   return null
 }
 
-/**
- * 单个长文本字段（`content` / 多行 `command`）→ 原文 + 路径头。
- * 走 JSON 会把换行显示成 `\n`，比原文难读得多。
- */
+/** 提取长文本字段（原文 + 路径），避免 JSON 转义换行。 */
 function extractBody(parsed: Record<string, unknown> | null) {
   if (!parsed) return null
   const path = pickString(parsed, ["path", "file_path", "uri"])
@@ -261,7 +239,7 @@ function extractBody(parsed: Record<string, unknown> | null) {
   return { path, body }
 }
 
-/** 编辑类工具的 args → 前后文本，用于渲染成可读的 diff。 */
+/** 编辑类工具的前后文本（用于 diff）。 */
 function extractEdit(args: Record<string, unknown> | null) {
   if (!args) return null
   const path = pickString(args, ["path", "file_path", "uri"])
@@ -270,8 +248,6 @@ function extractEdit(args: Record<string, unknown> | null) {
   if (oldText == null && newText == null) return null
   return { path, oldText, newText }
 }
-
-// ── 参数 / 结果内容 ─────────────────────────────────────
 
 function ToolArgsContent({
   args,
@@ -300,7 +276,6 @@ function ToolArgsContent({
     )
   }
 
-  // 少量短字段：直接铺成「键 值」，比让用户读 JSON 花括号快
   const inline = inlineFields(parsed)
   if (inline) {
     return (
@@ -322,7 +297,7 @@ function ToolArgsContent({
   )
 }
 
-/** ≤3 个字段且值都是短标量时，返回可内联展示的键值对；否则 null。 */
+/** ≤3 个短标量字段时返回内联键值对，否则 null。 */
 function inlineFields(
   parsed: Record<string, unknown> | null
 ): { key: string; value: string }[] | null {
@@ -393,7 +368,7 @@ function ToolResultContent({
   )
 }
 
-/** 结果正文：超长时先给截断 + 展开，服务端截断则按需拉全量。 */
+/** 结果正文：客户端超长时截断展开，服务端截断时按需拉取全量。 */
 function ResultBlock({
   content,
   isError,
@@ -432,7 +407,7 @@ function ResultBlock({
       )
       setFullContent(data.content ?? content)
     } catch {
-      // 拉取失败就继续用已有的部分内容，不弹额外提示
+      // 拉取失败时继续显示已有部分内容。
     } finally {
       setLoading(false)
     }
@@ -473,12 +448,7 @@ function ResultBlock({
   )
 }
 
-// ── 状态与分组 ─────────────────────────────────────────
-
-/**
- * 状态标记：成功只用对勾（默认预期，不需要文字），
- * 运行中 / 失败必须带文字，不能只靠颜色区分。
- */
+/** 状态标记：成功仅用对勾，运行中和失败带文字。 */
 function StatusTag({ status }: { status: ToolCall["status"] }) {
   switch (status) {
     case "streaming":

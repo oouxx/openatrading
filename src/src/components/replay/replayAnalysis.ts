@@ -136,10 +136,8 @@ export function filterReplayEvents(events: ReplayEvent[], filters: ReplayFilters
 }
 
 /**
- * 5 分钟 × 板块的轮动矩阵。
- *
- * 同一板块在同一个桶内只保留幅度最大的一条事件，避免重复异动把颜色刷爆；
- * `count` 记录该桶内实际事件数，用来说明“持续异动”还是“一次性脉冲”。
+ * 5 分钟 × 板块的轮动矩阵：同一桶只保留幅度最大的一条事件，
+ * `count` 记录该桶实际事件数。
  */
 export function buildRotation(events: ReplayEvent[]): RotationData {
   const rows = new Map<
@@ -193,12 +191,7 @@ export function buildRotation(events: ReplayEvent[]): RotationData {
   return { rows: list, maxAbs }
 }
 
-/**
- * 事件质量评分：幅度、广度、新鲜度、时段共同决定排序。
- *
- * 权重只是可解释的起点，后续可以根据“事件后收益”做校准，不要把它当成
- * 已验证的 alpha 模型。
- */
+/** 事件质量评分：幅度、广度、新鲜度、时段共同决定排序。 */
 export function buildSignals(events: ReplayEvent[]): Signal[] {
   const sorted = [...events].sort((a, b) => a.event_timestamp - b.event_timestamp)
   const repeats = new Map<string, number>()

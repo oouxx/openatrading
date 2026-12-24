@@ -164,12 +164,8 @@ pub fn is_trading_hours() -> bool {
 
 /// 下一个开盘时刻的 epoch 秒（`now` 必须带北京时间偏移）。
 ///
-/// 收盘后要落到**下一个交易日**的 09:30。这里的日期+时刻是北京时间的墙上时间，
-/// 必须按 `now` 的偏移还原成 epoch 秒——之前用 `and_utc()` 把北京时间的 09:30
-/// 当成 UTC 的 09:30，实际算出来是北京时间 17:30，非交易时段的缓存于是多活了
-/// 8 小时：比如周三收盘写下的快照，周四一整个交易日都还被视为“新鲜”，一直开着
-/// 的那一栏（板块排行的「全部」）整天显示昨天的数据，而当天第一次点开的
-/// 「行业/概念/风格」是现拉的，看起来就是“只有「全部」不是最新的”。
+/// 收盘后要落到**下一个交易日**的 09:30。这里的日期与时刻是北京时间墙上时间，
+/// 必须按 `now` 的偏移还原成 epoch 秒。
 fn next_open_timestamp_at(now: chrono::DateTime<chrono::FixedOffset>) -> i64 {
     let offset = *now.offset();
     let time = now.time();
@@ -196,8 +192,7 @@ fn next_open_timestamp_at(now: chrono::DateTime<chrono::FixedOffset>) -> i64 {
                 let day = now.date_naive() + chrono::Duration::days(days_ahead);
                 if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
                     let open = day.and_time(AUCTION_OPEN);
-                    // 固定偏移没有夏令时，`single()` 必然命中；仍按 `LocalResult`
-                    // 分支处理，避免在生产代码里裸 unwrap。
+                    // 固定偏移没有夏令时；仍按 LocalResult 处理，避免裸 unwrap。
                     if let chrono::LocalResult::Single(open) = offset.from_local_datetime(&open) {
                         return open.timestamp();
                     }
@@ -657,9 +652,7 @@ mod tests {
 
     #[test]
     fn closed_session_cache_expires_at_next_auction_open_not_eight_hours_later() {
-        // 回归用例：以前 and_utc() 会把北京 09:30 当成 UTC 09:30，算出北京时间 17:30，
-        // 让收盘快照在下一个交易日整天都“新鲜”。另外 09:15 集合竞价开始行情就会动，
-        // 缓存必须在那之前过期。
+        // 收盘快照不能拖到下一个交易日；09:15 集合竞价开始行情就会动，缓存必须在那之前过期。
         let expires = CachePolicy::NonTradingUntilOpen
             .compute_expires_at_at(beijing(2026, 12, 9, 15, 5))
             .unwrap_or_else(|| panic!("非交易时段应给出过期时间"));

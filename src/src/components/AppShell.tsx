@@ -91,8 +91,7 @@ export default function AppShell() {
     [activeThreadId, deleteSession, reload, setActiveThreadId]
   )
 
-  // 切会话只改选中项：会话列表本身没变，原来这里的 reload() 会每点一次都拉一遍
-  // /api/ai/sessions 并 setState，把整棵树（含消息列表）再渲染一遍。
+  // 切会话只改选中项，不重新加载会话列表。
   const handleActiveChange = useCallback(
     (id: string | null) => {
       setActiveThreadId(id)
@@ -100,8 +99,7 @@ export default function AppShell() {
     [setActiveThreadId]
   )
 
-  // 面板类型 → 内容由注册表决定（lib/paneRegistry）。加一种新面板不用改这里，
-  // AppShell 只负责提供对话节点这份"外部句柄"。
+  // 面板内容由注册表决定，AppShell 只提供对话节点。
   const paneContext = {
     chat: (
       <ErrorBoundary name="AiCopilot">
@@ -136,9 +134,7 @@ export default function AppShell() {
         )}
         <SidebarInset className="overflow-hidden">
           {mode === "chat" ? (
-            // 换布局就换一棵面板树：面板 id 变了，必须整体重挂载才能拿到新的默认尺寸。
-            // 挂载时给一次 200ms 淡入——两套网格直接硬切会"啪"地跳一下，淡入把
-            // 这次重排收成一个动作（只动 opacity，走合成层，不引起重排）。
+            // 换布局时整体重挂载，并淡入避免硬切闪烁。
             <motion.div
               key={layout.id}
               initial={{ opacity: 0 }}

@@ -1,9 +1,4 @@
-// ── Pure transcript reducer ────────────────────────────────────────────────
-//
-// `applyEvent` is a pure function: (turns, event) -> turns. Transport events
-// feed through it so the rendering logic stays single-sourced.
-// Unknown event variants are silently ignored (forward-compat with future
-// pi-rs enum variants).
+// 纯函数 reducer：`applyEvent` 只根据 (turns, event) 返回新转写，未知事件静默忽略。
 
 import type {
   HistoryBlock,
@@ -21,10 +16,7 @@ export const newBlockId = () => `blk-${++blockSeq}`
 let turnSeq = 0
 export const newTurnId = () => `turn-${++turnSeq}`
 
-/** Coerce a tool result/partial-result value (which may arrive as a string,
- *  number, boolean, object, or array) into a displayable string. Objects and
- *  arrays are JSON-stringified so the render layer never receives a raw
- *  object (which React rejects as a child). */
+/** 把可能是字符串、数字、对象或数组的工具结果转成可渲染文本。 */
 function asResultString(v: unknown): string {
   if (v === null || v === undefined) return ""
   if (typeof v === "string") return v
@@ -45,8 +37,7 @@ function appendDelta(
   if (!delta) return turns
   const last = turns[turns.length - 1]
   if (!last || last.status === "complete") {
-    // No in-progress turn — TurnStart missed or not yet arrived. Auto-create a
-    // fallback assistant turn (§10.2 defensive ordering).
+    // 没收到 TurnStart 时自动补一个 assistant 回合。
     return [
       ...turns,
       {
@@ -58,10 +49,7 @@ function appendDelta(
     ]
   }
   const blocks = last.blocks
-  // Find the last block of the requested type. Keep scanning backwards past
-  // non-matching blocks (e.g. tool_call / thinking interleaved with text) so a
-  // delta reaches the right block instead of wrongly spawning a new one
-  // (finding #6).
+  // 向前找最后一个同类型块，跳过穿插的其它块。
   let idx = -1
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i]
@@ -81,7 +69,7 @@ function appendDelta(
     nextBlocks[idx] = updated
     return replaceLast(turns, { ...last, blocks: nextBlocks })
   }
-  // No active matching block — create a new one.
+  // 没有可追加的块时新建一个。
   return replaceLast(turns, {
     ...last,
     blocks: [
@@ -100,8 +88,7 @@ function finalizeBlock(
   const last = turns[turns.length - 1]
   if (!last || last.status === "complete") return turns
   const blocks = last.blocks
-  // Scan backwards past non-matching blocks to find the last block of the
-  // requested type (finding #6).
+
   let idx = -1
   for (let i = blocks.length - 1; i >= 0; i--) {
     if (blocks[i].type === blockType) {
@@ -127,8 +114,7 @@ function appendToolCallDelta(turns: TranscriptTurn[], delta: string): Transcript
   const last = turns[turns.length - 1]
   if (!last || last.status === "complete") return turns
   const blocks = last.blocks
-  // Scan backwards past non-matching blocks to find the last tool_call
-  // block (finding #6).
+
   let idx = -1
   for (let i = blocks.length - 1; i >= 0; i--) {
     if (blocks[i].type === "tool_call") {
@@ -138,7 +124,7 @@ function appendToolCallDelta(turns: TranscriptTurn[], delta: string): Transcript
   }
   if (idx >= 0 && blocks[idx].type === "tool_call") {
     const tc = blocks[idx] as Extract<TranscriptBlock, { type: "tool_call" }>
-    // Only append to streaming/running blocks; skip completed ones
+    // 已完成/出错的调用不再接收增量。
     if (tc.status === "streaming" || tc.status === "running") {
       const nextBlocks = blocks.slice()
       nextBlocks[idx] = { ...tc, input: tc.input + delta, status: "streaming" }
@@ -161,7 +147,7 @@ function finalizeToolCall(
   const last = turns[turns.length - 1]
   if (!last || last.status === "complete") return turns
   const blocks = last.blocks
-  // First, try to find a block with the matching toolCall.id
+  // 优先按 toolCall.id 匹配。
   let idx = blocks.findIndex(
     (b) =>
       b.type === "tool_call" &&
@@ -183,8 +169,7 @@ function finalizeToolCall(
     }
     return replaceLast(turns, { ...last, blocks: nextBlocks })
   }
-  // Not found by id — look for a placeholder block created by appendToolCallDelta
-  // (which uses newBlockId() and has an empty name). Update it with the real id.
+  // 没有按 id 命中时，找 appendToolCallDelta 占位块并补上真实 id。
   idx = blocks.findIndex(
     (b) => b.type === "tool_call" && !(b as Extract<TranscriptBlock, { type: "tool_call" }>).name
   )
@@ -229,18 +214,12 @@ function updateToolCall(
 }
 
 function replaceLast(turns: TranscriptTurn[], turn: TranscriptTurn): TranscriptTurn[] {
-  // NOTE: `Array.prototype.with` (ES2023) would avoid the O(n) shallow copy
-  // here (finding #14), but the project's TS `lib` targets ES2022. Bumping the
-  // lib is left as a follow-up; the slice+assign path below is functionally
-  // equivalent.
   const next = turns.slice()
   next[next.length - 1] = turn
   return next
 }
 
-/** Append the user's optimistic turn to the same transcript state consumed by
- *  live assistant events. Keeping this in the reducer prevents the transport
- *  from maintaining a second, divergent turn list. */
+/** 乐观追加用户回合到同一份转写状态，避免传输层再维护一份列表。 */
 export function appendUserTurn(
   turns: TranscriptTurn[],
   text: string,
@@ -379,8 +358,6 @@ function addToolCall(
       },
     ]
   }
-  // Check if a block with the same id already exists (e.g. from toolcall_end).
-  // If so, update it instead of adding a duplicate.
   const blocks = last.blocks
   const existing = blocks.findIndex(
     (b) =>
@@ -397,8 +374,7 @@ function addToolCall(
     }
     return replaceLast(turns, { ...last, blocks: nextBlocks })
   }
-  // Not found by id — look for a placeholder block created by appendToolCallDelta
-  // (which uses newBlockId() and has an empty name). Update it with the real id.
+  // 没有按 id 命中时，找 appendToolCallDelta 占位块并补上真实 id。
   const placeholder = blocks.findIndex(
     (b) => b.type === "tool_call" && !(b as Extract<TranscriptBlock, { type: "tool_call" }>).name
   )
@@ -509,8 +485,6 @@ export function applySessionEvent(
       }
     case "message_start":
     case "message_end":
-      // Message boundaries are handled via message_update sub-types; no
-      // separate rendering needed.
       return { turns, terminal: false }
 
     // ── Session-specific variants ──
@@ -529,12 +503,8 @@ export function applySessionEvent(
           .join("\n---\n")
         next = appendSystemNotice(next, "turn", text)
       }
-      // pi-rs emits TurnStart/TurnEnd around *every* assistant message — each
-      // tool-call iteration is its own turn. Mark the current turn complete
-      // here, otherwise the next `turn_start` finds an in-progress turn and
-      // stacks the next message's blocks into the same one, rendering a
-      // confusing [thinking, text, toolcall, thinking, …] blob for
-      // tool-calling turns (fix).
+      // 每个 assistant 消息（含每次工具迭代）都各自成 turn，这里先收尾，
+      // 避免下一次 turn_start 把新消息的块叠进同一个回合。
       return { turns: markAllComplete(next), terminal: false }
     }
     case "agent_settled":
@@ -623,12 +593,10 @@ export function applyEvent(
   if (event.kind === "session") {
     return applySessionEvent(turns, event as SessionEvent)
   }
-  // Unknown event kind — log but never break rendering (§16.1).
+  // 未知事件只记日志，不能中断渲染。
   console.warn("unknown event kind, ignored:", event)
   return { turns, terminal: false }
 }
-
-// ── History → turns (one-shot snapshot, §7.2) ─────────────────────────────
 
 /** Convert a persisted structured content block into a renderable block. */
 function historyBlockToTranscriptBlock(block: HistoryBlock): TranscriptBlock | null {
@@ -677,15 +645,7 @@ function historyBlockToTranscriptBlock(block: HistoryBlock): TranscriptBlock | n
   }
 }
 
-/**
- * Whether a persisted history snapshot may replace the in-memory transcript.
- *
- * While a session streams, its live turns are ahead of persisted history (the
- * in-flight turn is only persisted once it settles). Replacing them would
- * erase the reply the user is watching and make the session look idle. A
- * streaming session also has brief gaps between turns where no `in_progress`
- * turn exists, hence the explicit `streaming` flag.
- */
+/** 流式会话的实时转写优先于持久化历史快照。 */
 export function canReplaceWithHistory(turns: TranscriptTurn[], streaming: boolean): boolean {
   if (streaming) return false
   return !turns.some((turn) => turn.status === "in_progress")
@@ -694,9 +654,7 @@ export function canReplaceWithHistory(turns: TranscriptTurn[], streaming: boolea
 /** Convert persisted history messages into completed turns. */
 export function historyToTurns(messages: HistoryMessage[]): TranscriptTurn[] {
   return messages.map((m) => {
-    // Prefer structured blocks when present (assistant turns carry thinking /
-    // tool_use blocks); fall back to the flat text content for user turns
-    // (finding #10).
+    // 优先用结构化块；没有时退回扁平文本（用户回合通常只有文本）。
     const blocks: TranscriptBlock[] = m.blocks
       ? m.blocks.map(historyBlockToTranscriptBlock).filter((b): b is TranscriptBlock => b !== null)
       : m.content

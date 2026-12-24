@@ -1,14 +1,4 @@
-/**
- * 模拟盘「区间收益分析」面板，参考同花顺「资产分析」的交互：
- *
- * - 维度：当日 / 本月 / 近三月 / 今年 / 全部 / 自定义
- * - 视图：曲线 / 日历
- * - 指标：收益率 / 盈亏金额 / 总资产
- * - 汇总：区间累计收益 + 三大指数同期表现（跑赢/落后多少）
- *
- * 数据全部来自 `/api/roles/:name/pnl-calendar`，后端已用**当日收盘价**给历史
- * 持仓估值，所以每一天都是真实浮动盈亏，而不是只在成交日跳变的阶梯。
- */
+/** 模拟盘区间收益分析面板（曲线 / 日历），数据来自 `/api/roles/:name/pnl-calendar`。 */
 import { useEffect, useMemo, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight } from "lucide-react"
@@ -44,7 +34,6 @@ const METRICS: { key: Metric; label: string }[] = [
   { key: "equity", label: "总资产" },
 ]
 
-/** 日历展示的是每日数据，指标名称必须和曲线视图区分开。 */
 const CALENDAR_METRICS: { key: Metric; label: string }[] = [
   { key: "pct", label: "每日收益" },
   { key: "amount", label: "每日盈亏" },
@@ -71,7 +60,7 @@ function yearStart(date: string): string {
   return `${date.slice(0, 4)}-01-01`
 }
 
-/** `2026-10-22` 加/减月份，跨年自动进位；月末溢出的日子夹到目标月最后一天。 */
+/** 日期加/减月份，月末溢出夹到目标月最后一天。 */
 function addMonths(date: string, delta: number): string {
   const [y, m, d] = date.split("-").map(Number)
   const targetMonth = m - 1 + delta
@@ -80,21 +69,20 @@ function addMonths(date: string, delta: number): string {
   return shifted.toISOString().slice(0, 10)
 }
 
-/** 某月的最后一天（`2026-02` → `2026-02-28`）。 */
+/** 某月最后一天。 */
 function monthEnd(month: string): string {
   const [y, m] = month.split("-").map(Number)
   const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate()
   return `${month}-${String(lastDay).padStart(2, "0")}`
 }
 
-/** 某月的查询区间：月初到月末，但不超过今天。 */
+/** 某月查询区间（不超过今天）。 */
 function monthRange(month: string): { from: string; to: string } {
   const end = monthEnd(month)
   const today = todayStr()
   return { from: `${month}-01`, to: end > today ? today : end }
 }
 
-/** `2026-10-22` → `2026-10` */
 function monthOf(date: string): string {
   return date.slice(0, 7)
 }
@@ -108,7 +96,6 @@ function compactValue(value: number): string {
   return value === 0 ? "0" : formatCompactNumber(value)
 }
 
-/** 曲线点可能按日（`YYYY-MM-DD`）或按月（`YYYY-MM`）聚合。 */
 function chartDateValue(value: string): number {
   if (value.length === 7) {
     const [year, month] = value.split("-").map(Number)
@@ -139,7 +126,7 @@ function rangeOf(dim: Dimension, custom: { from: string; to: string }) {
     case "year":
       return { from: yearStart(to), to }
     case "all":
-      // 后端只从「首笔成交日」开始取数，所以这个起点不会被真的拉满
+      // 后端从首笔成交日开始取数，起点不会拉满。
       return { from: "2000-01-01", to }
     case "custom":
       return custom
@@ -154,7 +141,6 @@ function signedMoney(value: number): string {
   return `${value >= 0 ? "+" : "-"}¥${money(Math.abs(value))}`
 }
 
-/** 指标对应的数值与格式化。 */
 function metricValue(point: PnlCalendarPoint, metric: Metric): number {
   switch (metric) {
     case "pct":
@@ -166,7 +152,6 @@ function metricValue(point: PnlCalendarPoint, metric: Metric): number {
   }
 }
 
-/** 页面内统一的分段控件，避免维度、视图、指标出现三套选中态。 */
 function SegmentedControl<T extends string>({
   label,
   value,
@@ -203,10 +188,7 @@ function SegmentedControl<T extends string>({
   )
 }
 
-/**
- * 年/全部维度下按自然月聚合，避免几百个点挤在一条曲线里看不清趋势。
- * 取每月最后一个交易日，与后端 month 粒度的口径一致。
- */
+/** 年/全部维度按自然月聚合（取每月最后一个交易日）。 */
 function bucketPoints(points: PnlCalendarPoint[], dim: Dimension): PnlCalendarPoint[] {
   if (dim !== "year" && dim !== "all") return points
   const byMonth = new Map<string, PnlCalendarPoint>()
@@ -236,8 +218,7 @@ function CurveChart({
   const padT = 16
   const padB = 28
 
-  // 横轴属于所选时间区间，而不是数据点本身；这样无数据时也能提前画好，
-  // 数据到达后只需按日期落到固定位置，不会因为点数变化而整条轴伸缩。
+  // 横轴固定为所选时间区间，数据到达时按日期落位。
   const domainStart = chartDateValue(from)
   const domainEnd = Math.max(domainStart, chartDateValue(to))
   const spanDays = Math.round((domainEnd - domainStart) / 86_400_000)
@@ -428,7 +409,6 @@ function CurveChart({
   )
 }
 
-/** 月历：每格显示当日收益，休市日显示「休」，今天显示「今」。 */
 function CalendarGrid({
   month,
   points,
@@ -493,7 +473,7 @@ function CalendarGrid({
           }
 
           if (!point) {
-            // 开市但空仓：收益为 0（和同花顺一致）；只有真正的非交易日才显示「休」
+            // 开市但空仓显示 0，只有非交易日显示「休」。
             const isTradingDay = tradingSet.has(cell.date)
             return (
               <div
@@ -542,7 +522,7 @@ export function PnlPanel({ roleName }: { roleName: string }) {
   const [metric, setMetric] = useState<Metric>("pct")
   const [customFrom, setCustomFrom] = useState(() => monthStart(todayStr()))
   const [customTo, setCustomTo] = useState(() => todayStr())
-  // 日历按月独立取数；曲线和区间汇总仍由维度决定。
+
   const [browsedMonth, setBrowsedMonth] = useState(() => monthOf(todayStr()))
 
   const dimensionRange = rangeOf(dimension, { from: customFrom, to: customTo })
@@ -558,8 +538,7 @@ export function PnlPanel({ roleName }: { roleName: string }) {
     [calendar, dimension]
   )
 
-  // 往前翻到「首笔成交月」；账户还没有成交时给 11 个月的回看窗口，
-  // 否则箭头一开始就是灰的，看着像坏了。往后不越过当前月。
+  // 月历向前可翻到首笔成交月（无成交时回看 11 个月），不越过当前月。
   const currentMonth = monthOf(todayStr())
   const windowFloor = monthOf(addMonths(`${currentMonth}-01`, -11))
   const tradeFloor = calendar?.first_trade_date ? monthOf(calendar.first_trade_date) : windowFloor
@@ -567,8 +546,7 @@ export function PnlPanel({ roleName }: { roleName: string }) {
   const canGoPrev = browsedMonth > earliestMonth
   const canGoNext = browsedMonth < currentMonth
 
-  // 预取前后各一个月：切月时命中缓存，不会因为新 query key 的 isPending
-  // 把整个面板替换成骨架屏。月份边界与翻页按钮保持一致。
+  // 预取前后各一个月，切月时直接命中缓存。
   const queryClient = useQueryClient()
   const calendarReady = calendar != null
   const prefetchMonths = useMemo(() => {
@@ -585,7 +563,7 @@ export function PnlPanel({ roleName }: { roleName: string }) {
       void queryClient.prefetchQuery({
         ...pnlCalendarQueryOptions(roleName, range.from, range.to),
         staleTime: PNL_CALENDAR_STALE_MS,
-        // 面板常开时当前月会轮询，但相邻月无人观察；默认 5 分钟 GC 会让预取失效。
+        // 面板常开时延长预取缓存保留时间。
         gcTime: 30 * 60_000,
       })
     }
@@ -613,8 +591,7 @@ export function PnlPanel({ roleName }: { roleName: string }) {
         ? "当日收益"
         : "区间累计收益"
   const metricOptions = view === "calendar" ? CALENDAR_METRICS : METRICS
-  // “全部”的查询起点是 2000 年，只用于取数；横轴应从首笔成交日开始，
-  // 否则真实数据会被压缩到最右侧。无成交时用今年作为可读的默认区间。
+  // 全部维度的查询起点很早，横轴从首笔成交日开始。
   const curveRange = {
     from:
       dimension === "all"

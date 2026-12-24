@@ -431,8 +431,7 @@ pub async fn get_kline_stream(
     if symbols.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let subscription =
-        subscribe_kline_stream(&state, symbols, &q.period, q.count).await;
+    let subscription = subscribe_kline_stream(&state, symbols, &q.period, q.count).await;
     Ok(market_sse(subscription))
 }
 
@@ -612,9 +611,8 @@ pub async fn subscribe_realtime_stream(
     state: &Arc<AppState>,
     symbols: Vec<String>,
 ) -> StreamSubscription {
-    // 实时行情全站共用一条上游轮询（hub 按 kind 去重，符号进并集）：连接数、
-    // 自选分片数都不再放大上游调用量。fetch 同时回填逐票缓存，单发接口
-    // `/api/realtime/:symbol` 因此能读到流内新鲜数据。
+    // 实时行情全站共用一条上游轮询（hub 按 kind 去重，符号进并集），
+    // fetch 同时回填逐票缓存供单发接口读取。
     let cache = Arc::clone(&state.cache);
     let client = Arc::new(XuanguBaoClient::new());
     let fetch: FetchFn = Arc::new(move |syms: &[String]| {

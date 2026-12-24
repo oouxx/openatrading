@@ -554,7 +554,7 @@ pub(crate) fn messages_to_session_messages(
     convert_messages(messages, false)
 }
 
-/// 历史接口专用：图片落盘成 path/url，不再把 base64 塞进响应。
+/// 历史接口专用：图片落盘为 path/url。
 pub(crate) fn messages_to_session_messages_cached(
     messages: &[openatrading_core::llm::AgentMessage],
 ) -> Vec<SessionMessage> {
@@ -791,7 +791,7 @@ pub async fn rename_session(
     }
 }
 
-/// GET /api/ai/sessions/:id/tool-results/:tool_call_id — fetch full tool result content (§15)
+/// GET /api/ai/sessions/:id/tool-results/:tool_call_id — 获取完整工具结果。
 ///
 /// Returns the full tool result text for a given tool call. This is used by the
 /// frontend to expand truncated tool results that were sent as previews in the

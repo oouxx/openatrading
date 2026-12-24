@@ -60,22 +60,12 @@ import { formatFileSize } from "@/lib/composer-attachments"
 import { formatRelativeTime } from "@/lib/format"
 import type { SettingsTab } from "@/stores/ui"
 
-/**
- * 凭据类字段永远不写 localStorage。
- *
- * localStorage 是持久化的明文存储：同机其他用户、浏览器扩展、任何 XSS
- * 都能读到，而且退出登录后依然留在磁盘上。bot token / chat id / 密码这类
- * 东西只留在服务端配置（`~/.atrading/config.toml` + `.env`），前端只负责
- * 提交，不负责持久化。
- *
- * 读回来的路径同样跳过（见下方 loadConfig），因此这些输入框在刷新后是空的：
- * 拿不到值就不显示——留空即不修改，服务端现值保留。
- */
+/** 凭据类字段只提交到服务端配置，不写入 localStorage，也不从本地读回。 */
 const SENSITIVE_KEY_RE = /(token|secret|password|passwd|api[-_]?key|chat_id|channel_id|phone)/i
 
 async function setConfig(section: string, key: string, value: string) {
   if (SENSITIVE_KEY_RE.test(key)) return
-  // localStorage key 包含 section 信息避免冲突（social.telegram + bot_token → telegram_bot_token）
+  // 本地 key 带 section 前缀，避免字段冲突。
   const lsKey = section.includes(".") ? `${section.split(".").pop()}_${key}` : key
   localStorage.setItem(`openatrading-${lsKey}`, value)
 }
@@ -106,9 +96,7 @@ const NOTIFY_ITEMS: { key: NotifyKey; label: string }[] = [
   { key: "news", label: "新闻" },
 ]
 
-/* ── 主题选择卡片（Codex 外观页：带预览的明/暗卡片） ── */
-
-/** 固定明/暗预览图（不随当前主题变化，与 Codex 的 base theme 卡片一致） */
+/** 固定明/暗预览图。 */
 function ThemePreview({ dark }: { dark: boolean }) {
   return (
     <div className="border-hairline w-full overflow-hidden rounded-md border">
@@ -184,7 +172,6 @@ function ThemeCard({
   )
 }
 
-/* ── 右侧控件宽度常量 ── */
 const inputCls = "w-64 bg-surface font-number text-caption"
 
 /** `GET /api/cache/stats` 的返回形状：一个目录的用量。 */
@@ -220,7 +207,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
 
   const apiUrl = useSettingsStore((s) => s.apiUrl)
   const setApiUrl = useSettingsStore((s) => s.setApiUrl)
-  // Social notification state
   const [social, setSocial] = useState<SocialConfig>({
     notify_channel: "telegram",
     notify_on_collect: true,
@@ -235,15 +221,12 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
   const [editingOriginalName, setEditingOriginalName] = useState<string | null>(null)
   const [showNewForm, setShowNewForm] = useState(false)
   const [mcpSearch, setMcpSearch] = useState("")
-  // pi-rs settings.json 默认值（provider / model / thinkingLevel）
   const [agentSettings, setAgentSettings] = useState<AgentSettings>({
     defaultProvider: "",
     defaultModel: "",
     thinkingLevel: "medium",
   })
-  // About info
   const [aboutInfo, setAboutInfo] = useState<Record<string, string> | null>(null)
-  // 临时缓存（设置 → 缓存页）
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [cacheLoading, setCacheLoading] = useState(false)
   const [cacheClearing, setCacheClearing] = useState(false)
@@ -251,7 +234,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
   const [clearResult, setClearResult] = useState<CacheClearResult | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
 
-  // MCP 服务器列表 + 增删改切换（react-query 缓存，乐观更新）
   const mcpQuery = useMcpServers()
   const toggleMcp = useToggleMcpServer()
   const deleteMcp = useDeleteMcpServer()
@@ -260,7 +242,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
   const servers = mcpQuery.data?.servers ?? []
   const mcpErrors = mcpQuery.data?.errors ?? []
 
-  // 内置扩展（subagent / web_search）开关 + 设置
   const extensionsQuery = useExtensions()
   const toggleExtension = useToggleExtension()
   const saveExtensionSetting = useUpdateExtensionSetting()
@@ -307,7 +288,7 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
       const data = await fetchJson<Record<string, string>>("/api/about")
       setAboutInfo(data)
     } catch {
-      // API may not be available
+      // 接口不可用时忽略。
     }
   }, [])
 
@@ -320,12 +301,11 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
         thinkingLevel: data.thinkingLevel ?? "medium",
       })
     } catch {
-      // API 可能不可用（Web 端网关未启动等）
+      // 接口不可用时保留默认值。
     }
   }, [])
 
-  // 缓存页的统计与清理：结果不缓存，每次切到页签重新拉取——
-  // 这是「手动清理」的支点，展示一个过期数字没有意义。
+  // 每次进入缓存页都重新拉取，避免展示过期的占用统计。
   const loadCacheStats = useCallback(async () => {
     setCacheLoading(true)
     try {
@@ -375,27 +355,21 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
     [agentSettings]
   )
 
-  // 所选模型声明的思考级别：各模型差异极大（非推理模型只有 off，
-  // claude-opus-5-5 只有 low~max，还有一批推理模型不支持 off），
-  // 下拉只列真正支持的档位，避免把无效值写进 settings.json 后被 pi-rs 静默 clamp。
+  // 只展示所选模型支持的思考级别。
   const modelsQuery = useAgentModels()
   const selectedModel = modelsQuery.data?.providers
     .find((p) => p.name === agentSettings.defaultProvider)
     ?.models.find((m) => m.id === agentSettings.defaultModel)
   const supportedLevels = selectedModel?.thinkingLevels
   const thinkingOptions = thinkingLevelOptions(supportedLevels)
-  // 已存档位对新模型可能无效：这里只按 pi-rs 的规则收敛展示，不回写设置——
-  // 换回原模型时用户原来的偏好仍然在，会话侧 pi-rs 本来也会做同样的 clamp。
+  // 仅收敛展示，不把 clamp 后的值写回设置。
   const thinkingLevel = clampThinkingLevel(agentSettings.thinkingLevel, supportedLevels)
-
-  // Load on mount — initialization fetch outside React data flow
 
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect -- 初始化加载，不在 React 数据流内 */
     loadAbout()
     loadAgentSettings()
-    // 非敏感项从 localStorage 读回（由 setConfig 写入）。
-    // 凭据类（bot_token / chat_id）不读——它们不该有本地副本。
+    // 只从 localStorage 读回非敏感项。
     const keys = [
       "notify_channel",
       "notify_on_collect",
@@ -413,14 +387,13 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
     if (Object.keys(stored).length > 0) setSocial((s) => ({ ...s, ...stored }))
   }, [loadAbout, loadAgentSettings])
 
-  // 进入缓存页时拉一次用量：只在需要看的时候算，不让设置页启动时白白发请求。
+  // 只在进入缓存页时拉取用量统计。
   useEffect(() => {
     if (activeTab !== "cache") return
     void loadCacheStats()
   }, [activeTab, loadCacheStats])
 
-  // 一次性清除旧版本在浏览器里留下的凭据副本（旧版 setConfig 什么都往
-  // localStorage 写）。发现即删，不需要用户操作。
+  // 清理旧版遗留在 localStorage 的凭据字段。
   useEffect(() => {
     try {
       const prefix = "openatrading-"
@@ -428,7 +401,7 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
         .filter((k) => k.startsWith(prefix) && SENSITIVE_KEY_RE.test(k.slice(prefix.length)))
         .forEach((k) => localStorage.removeItem(k))
     } catch {
-      /* localStorage 被禁用时无需清理 */
+      /* localStorage 不可用 */
     }
   }, [])
 
@@ -447,8 +420,8 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
   const { label: pageTitle } = SETTINGS_TABS[activeTab]
   const isMcp = activeTab === "mcp"
 
-  // 技能页是一个"列表 + 编辑器"的双栏工作区，自带页头，塞进设置的窄容器会挤成一团，
-  // 所以这里整块让给它（仍是设置里的一个页签，只是不吃设置页的内边距与最大宽度）。
+  // 技能页自带双栏布局与页头，不使用设置页的窄容器。
+
   if (activeTab === "skills") {
     return (
       <div className="h-full min-h-0">
@@ -911,7 +884,7 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                             name: s.name,
                             enabled: s.enabled,
                             transport: s.transport,
-                            // codemode 与 deferred 在本应用里等价，统一成 deferred
+                            // codemode 与 deferred 等价，统一成 deferred。
                             exposure: s.exposure === "codemode" ? "deferred" : s.exposure,
                           })
                           setEditingOriginalName(s.name)

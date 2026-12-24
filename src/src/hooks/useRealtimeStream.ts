@@ -39,13 +39,7 @@ export interface RealtimeQuote {
   turnover_volume?: number
 }
 
-/**
- * Subscribe to realtime quotes, updated every 3 seconds.
- *
- * - uses EventSource (SSE) via /api/realtime/stream?symbols=...
- *
- * Returns a cleanup function — call it to unsubscribe.
- */
+/** 订阅单只股票的实时行情（SSE），返回取消订阅函数。 */
 export function subscribeRealtime<T = unknown>(
   symbol: string,
   onData: (data: T) => void,
@@ -63,7 +57,6 @@ export function subscribeRealtime<T = unknown>(
     if (parsed.error) {
       onError?.(String(parsed.error))
     } else {
-      // Backend returns { "symbol": {...}, ... } — extract the one we asked for
       const found = pickSymbolPayload(parsed, normalized)
       if (found) onData(found as T)
     }
@@ -77,15 +70,7 @@ export function subscribeRealtime<T = unknown>(
   return () => es.close()
 }
 
-/**
- * Subscribe to realtime quotes for MULTIPLE symbols via a single SSE connection.
- *
- * The response is a map `{ yahooSymbol: RealtimeQuote, ... }`.
- * `onData` is called with a `{ code, data }` pair for each symbol in `symbols`
- * (where `code` is the original raw symbol passed in).
- *
- * Returns a cleanup function.
- */
+/** 批量订阅实时行情（按连接分片），按原始代码回调 `{ code, data }`。 */
 export function subscribeRealtimeBatch<T = unknown>(
   symbols: string[],
   onData: (code: string, data: T) => void,
@@ -93,8 +78,7 @@ export function subscribeRealtimeBatch<T = unknown>(
 ): () => void {
   if (symbols.length === 0) return () => {}
 
-  // 一条连接带全部代码会把 URL 推过代理的长度上限（自选一多就是 414），
-  // 按批次拆成多条连接：每条约 1KB，几秒钟一轮也不会互相拖慢。
+  // 按批次拆分 SSE 连接，避免 URL 过长触发 414。
   const unique = [...new Set(symbols)]
   if (unique.length <= REALTIME_BATCH_SIZE) {
     return subscribeRealtimeBatchChunk(unique, onData, onError)
@@ -110,7 +94,7 @@ export function subscribeRealtimeBatch<T = unknown>(
   }
 }
 
-/** 一条连接承载的代码数上限（与服务端上游分片一致，别超过 60 太多）。 */
+/** 单条连接承载的代码数上限。 */
 const REALTIME_BATCH_SIZE = 60
 
 function subscribeRealtimeBatchChunk<T = unknown>(
@@ -172,12 +156,7 @@ function sseStream(
   return () => es.close()
 }
 
-/**
- * 订阅盘口五档，与 K 线用同一条通道（交易时段每 3 秒一帧）。
- * - EventSource at `/api/order-book/stream?symbols=X`
- *
- * 返回清理函数。
- */
+/** 订阅盘口五档（SSE），返回清理函数。 */
 export function subscribeOrderBook<T = unknown>(
   symbol: string,
   onData: (data: T) => void,
@@ -189,7 +168,7 @@ export function subscribeOrderBook<T = unknown>(
     `/api/order-book/stream?symbols=${encodeURIComponent(symbol)}`,
     (data) => {
       const map = data as Record<string, unknown>
-      // 并集 payload：只认自己这只，匹配不到就等下一帧（绝不退回第一条）
+
       const found = pickSymbolPayload(map, symbol)
       if (found) onData(found as T)
     },
@@ -197,12 +176,7 @@ export function subscribeOrderBook<T = unknown>(
   )
 }
 
-/**
- * Subscribe to kline data via SSE, updated every 3 seconds.
- * - EventSource at /api/kline/stream?symbols=X&period=X&count=256
- *
- * Returns a cleanup function.
- */
+/** 订阅 K 线数据（SSE），返回清理函数。 */
 export function subscribeKline<T = unknown>(
   symbol: string,
   period: string,
@@ -212,7 +186,6 @@ export function subscribeKline<T = unknown>(
 ): () => void {
   if (!symbol) return () => {}
 
-  // sseStream passes raw JSON — unwrap batch map to extract single symbol data
   const wrappedOnData = (data: unknown) => {
     const map = data as Record<string, unknown>
     const found = pickSymbolPayload(map, symbol)

@@ -184,7 +184,7 @@ pub struct ApiResponse<T> {
 /// 上游 `pool/detail` 有两套字段：不带 `date` 的「当日快照」带 `stock_type`，
 /// 带 `date` 的「历史快照」没有 `stock_type` 但多一个 `prev_close_price`。
 /// 因此除 `symbol`/`stock_chi_name` 外的字段一律 `#[serde(default)]`，
-/// 避免上游漏字段时整池反序列化失败（曾经直接表现为接口 500）。
+/// 避免上游漏字段时整池反序列化失败。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Stock {
     pub symbol: String,
@@ -4061,8 +4061,7 @@ mod tests {
         );
     }
 
-    /// 上游对空集合会返回 null 而不是 []（2026-11 的"电子鼻"题材就是这样），
-    /// 之前会 500："invalid type: null, expected a sequence"。
+    /// 上游对空集合可能返回 null 而不是 []。
     #[test]
     fn plate_detail_tolerates_null_collections() {
         let response = serde_json::json!({

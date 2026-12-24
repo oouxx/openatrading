@@ -30,7 +30,6 @@ const ALL_VIEWS: ReadonlySet<string> = new Set<string>(RIGHT_PANEL_VIEWS)
 function loadActiveView(): RightPanelView {
   try {
     const stored = localStorage.getItem(ACTIVE_VIEW_KEY)
-    // 旧版 breakout 入口合并后迁移到 promotion
     if (stored === "breakout") return "promotion"
     if (stored && ALL_VIEWS.has(stored as RightPanelView)) {
       return stored as RightPanelView

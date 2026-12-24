@@ -398,7 +398,7 @@ mod tests {
     }
 
     /// 回归：接上 `wire_auth_resolver` 后，`auth.json` 里的 key 才参与
-    /// `is_provider_configured` 判定——这正是模型列表整片置灰的根因。
+    /// `is_provider_configured` 判定。
     #[test]
     fn wired_registry_sees_stored_keys() {
         let dir = tempfile::tempdir().unwrap();

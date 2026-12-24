@@ -14,15 +14,8 @@ export interface PaneStock {
 }
 
 /**
- * 看盘格（个股详情 / 五档 / 下单 / 关键指标 / 所属板块）的标的来源。
- *
- * 模型只有两种状态，**默认跟随**：
- *
- * - 跟随：读 `activeStockStore`，榜单点票、任一格里搜索换票，所有跟随中的格子一起换
- * - 解绑：固定在这一只上，值写进布局（自定义布局写叶子，内置布局写 `presetSymbols`
- *   覆盖表），跟布局一起同步。看盘墙就是这么拼的：几格各解绑一只
- *
- * 没有第三种状态，也不再需要"拖拽建立联动"——格子要不要跟着走，它自己说了算。
+ * 看盘格的标的来源：默认跟随 activeStockStore；解绑后把固定标的写入布局
+ *（自定义布局写叶子，内置布局写 presetSymbols 覆盖表）。
  */
 export function usePaneStock({
   layoutId,
@@ -42,7 +35,7 @@ export function usePaneStock({
   const active = useActiveStockStore((s) => s.stock)
   const setActive = useActiveStockStore((s) => s.set)
 
-  // 内置布局的树是只读预设，固定值只能落在覆盖表里
+  // 内置布局固定值写入覆盖表。
   const pinnedCode = symbol ?? override?.code
   const pinnedName = symbol ? symbolName : override?.name
   const pinned = !!pinnedCode
@@ -54,8 +47,7 @@ export function usePaneStock({
 
   const select = useCallback(
     (code: string, name: string) => {
-      // 已解绑的格子：换票等于改这个固定值；跟随中的格子只是把工作区标的换掉，
-      // 它自己会跟着变，不因为"在这格里搜了一下"就悄悄解绑
+      // 已解绑格改自己的固定值；跟随格只更新工作区当前标的。
       if (pinned) setPaneSymbol(layoutId, leafId, code, name)
       setActive({ code, name })
     },

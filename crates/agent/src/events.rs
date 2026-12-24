@@ -1,14 +1,5 @@
-//! Unified agent-session event protocol.
-//!
-//! All session events are unified into a single [`TranscriptEvent`] enum via
-//! [`SessionEventPayload`] (AgentEvent passthrough variants + session-level
-//! events), wrapped in an [`EventEnvelope`] with a monotonic `seq` and schema
-//! version, and delivered to subscribers (WebSocket connections, desktop subscribers).
-//!
-//! This module used to live in the web crate; it moved here because the
-//! session actor (per-session task) is the single producer of numbered events
-//! and needs the protocol types without a web dependency. The web / desktop
-//! layers consume the already-serialized envelopes.
+//! Agent 会话事件协议：统一的 `TranscriptEvent` 包装在带 `seq` 与 schema 版本的
+//! `EventEnvelope` 中，供 WebSocket 与桌面端订阅。
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,17 +10,10 @@ use pi_agent_core::types::{AgentEvent, AgentMessage};
 use pi_coding_agent::core::agent_session::{AgentSessionEvent, AgentSessionEventListener};
 use serde::Serialize;
 
-// ── Schema version (§16.2) ────────────────────────────────────────────────
-
-/// Current schema version. Increment when making incompatible changes to the
-/// event wire format so the frontend can conditionally handle old/new shapes.
+/// 事件协议版本；不兼容变更时递增，供客户端兼容新旧格式。
 pub const SCHEMA_VERSION: u32 = 1;
 
-// ── Event envelope (§16.2) ───────────────────────────────────────────────
-
-/// Top-level envelope wrapping every event sent over the wire.
-///
-/// The frontend uses `schema_version` for conditional handling.
+/// 所有线上事件的外层信封。
 #[derive(Debug, Serialize)]
 pub struct EventEnvelope {
     pub schema_version: u32,
@@ -273,7 +257,7 @@ pub enum SessionEventPayload {
     SessionInfoChanged { name: Option<String> },
     /// Slash command result / error rendered as a system notice block.
     Notice { text: String, is_error: bool },
-    /// Permission request for human-in-the-loop approval (§11).
+    /// 人工审批请求。
     PermissionRequest {
         id: String,
         tool_name: String,
@@ -288,7 +272,7 @@ pub enum SessionEventPayload {
     Other,
 }
 
-/// Preview payload for tool results, with truncation for long content (§15).
+/// 工具结果预览（超长时截断）。
 #[derive(Debug, Serialize)]
 pub struct ToolResultPayload {
     pub preview: String,
@@ -296,13 +280,12 @@ pub struct ToolResultPayload {
     pub full_length: usize,
 }
 
-/// Truncation limit for tool result content in event stream (§15).
+/// 事件流中工具结果预览的最大字符数。
 const TOOL_RESULT_PREVIEW_LIMIT: usize = 2000;
 
 /// Convert a tool result text into a preview payload, truncating if too long.
 fn to_tool_result_payload(content: &str) -> ToolResultPayload {
-    // The UI renders this next to `content.length` on the same preview, so
-    // count UTF-16 code units (pi-rs `utf16_len`) rather than bytes.
+    // 与前端 content.length 对齐，按 UTF-16 码元计数。
     let full_length = pi_agent_core::pi_ai::utils::text::utf16_len(content);
     let len = content.chars().count();
     if len <= TOOL_RESULT_PREVIEW_LIMIT {

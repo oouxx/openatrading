@@ -8,21 +8,12 @@ import { formatCompactNumber, formatPct, pctClass } from "@/lib/format"
 import { classifySymbol, toUpstreamSymbol } from "@/lib/stock-utils"
 import type { ActiveStock } from "@/stores/activeStockStore"
 
-/**
- * 「关键指标」「所属板块」两个网格格子。
- *
- * 它们以前是 K 线详情底部的两段内容：K 线一格塞了三件事（图 + 12 个指标 + 板块
- * 卡片），想看指标就得先有 K 线格，窄格里还会挤成一坨。拆出来之后各自是一格，
- * 跟「五档行情」「下单」一样跟随工作区当前标的，摆在哪、给多大由布局决定。
- */
+/** 「关键指标」「所属板块」两个网格格子，跟随工作区当前标的。 */
 
-/**
- * 行情流只在有数据时推帧，上游失败不会给客户端任何事件。没有超时的话
- * 这一格会永远停在骨架屏（与 `useOrderBook` 的 8 秒超时同一口径）。
- */
+/** 行情流没有数据帧超时兜底，避免这一格永远停在骨架屏。 */
 const QUOTE_TIMEOUT_MS = 8_000
 
-/** 交易时段内的快照。切换标的时先清空，避免短暂显示上一只票的数字。 */
+/** 切换标的时先清空，避免短暂显示上一只票的报价。 */
 function useQuote(stock: ActiveStock | null): {
   quote: RealtimeQuote | null
   upstream: string
@@ -78,7 +69,7 @@ function useQuote(stock: ActiveStock | null): {
 
 type SymbolKindName = ReturnType<typeof classifySymbol>
 
-/** 个股与指数的指标集不同：指数量价齐全，但 PE / 市净率 / 市值上游恒 0。 */
+/** 指数没有有效的 PE / 市净率 / 市值字段。 */
 const TRADEABLE_LABELS = new Set([
   "今开",
   "昨收",
@@ -109,7 +100,6 @@ function metricsOf(quote: RealtimeQuote, isStock: boolean) {
         quote.turnover_volume != null ? `${formatCompactNumber(quote.turnover_volume)}股` : "-",
     },
   ]
-  // 非个股留着 PE / 市净率 / 市值只会是几格 "0" / "-"，去掉后剩 8 格正好四行
   return isStock ? rows : rows.filter((row) => TRADEABLE_LABELS.has(row.label))
 }
 
@@ -132,7 +122,6 @@ export function QuoteMetricsPane({
       <ActiveStockHeader stock={stock} onPick={select} />
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {!hasStock ? (
-          // 没有标的时不能一直挂骨架屏：那读起来像"正在加载"
           <p className="text-tertiary text-caption px-1 py-2">在自选/榜单里点一只股票。</p>
         ) : !quote && error ? (
           <DataError size="compact" title="行情加载失败" description={error} onRetry={retry} />
@@ -179,7 +168,6 @@ export function SectorsPane({
   const { stock, select } = usePaneStock({ layoutId, leafId, symbol, symbolName })
   const upstream = stock ? toUpstreamSymbol(stock.code) : ""
   const isStock = stock != null && classifySymbol(upstream) === "stock"
-  // 指数 / 基金没有所属板块：不请求，直接说明
   const { data, isLoading, error, refetch } = usePlatesByStock(isStock ? upstream : "")
   const plates = useMemo<PlateByStockItem[]>(() => (Array.isArray(data) ? data : []), [data])
 

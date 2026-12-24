@@ -50,17 +50,6 @@ pub struct TelegramInfo {
     pub assoc_fast_fact: Option<serde_json::Value>,
 }
 
-// pub enum Categories {
-//     Watch,
-//     Announcement ,
-//     Explain ,
-//     Red,
-//     Jpush,
-//     Remind,
-//     Fund ,
-//     Hk,
-// }
-
 impl ClsClient {
     /// Create a new `ClsClient`.
     ///

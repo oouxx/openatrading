@@ -224,7 +224,6 @@ pub struct RolesView {
     last_live_at: Instant,
     last_roles_at: Instant,
     role_tab: RoleTab,
-    // PnL analysis
     pnl: Option<Value>,
     pnl_loading: bool,
     pnl_error: Option<String>,
@@ -235,13 +234,11 @@ pub struct RolesView {
     pnl_from: Entity<DatePickerState>,
     pnl_to: Entity<DatePickerState>,
     pnl_gen: u64,
-    // Create form
     show_create: bool,
     new_name: Entity<InputState>,
     new_display: Entity<InputState>,
     new_capital: Entity<InputState>,
     create_error: Option<String>,
-    // Trade ticket
     trade_side: &'static str,
     trade_symbol: Entity<InputState>,
     trade_symbol_expected: Option<String>,
@@ -1288,7 +1285,6 @@ impl RolesView {
         let weak = cx.weak_entity();
 
         if self.role_tab == RoleTab::Positions {
-            // Positions
             let mut pos_rows: Vec<TableRow> = Vec::new();
             for (idx, p) in self.positions.iter().enumerate() {
                 let symbol = js(p, "symbol").to_string();
@@ -1421,7 +1417,6 @@ impl RolesView {
         }
 
         if self.role_tab == RoleTab::Trades {
-            // Trades
             let mut trade_rows: Vec<TableRow> = Vec::new();
             for (idx, t) in self.trades.iter().enumerate() {
                 let side = js(t, "side");
@@ -1516,7 +1511,6 @@ impl RolesView {
         }
 
         if self.role_tab == RoleTab::Closed {
-            // Closed positions
             let mut closed_rows: Vec<TableRow> = Vec::new();
             for (idx, h) in self.closed.iter().enumerate() {
                 let pnl = h.get("realized_pnl").and_then(Value::as_f64);
@@ -1735,7 +1729,6 @@ impl RolesView {
         let today = today_str();
         let (from, to) = self.pnl_range(cx);
 
-        // Header summary.
         let shanghai = benchmarks
             .iter()
             .find(|b| b.get("name").and_then(Value::as_str) == Some("上证"));
@@ -1824,7 +1817,6 @@ impl RolesView {
                     )
                 });
 
-        // Controls.
         let view_idx = if self.pnl_view == PnlView::Curve {
             0
         } else {
@@ -2024,7 +2016,6 @@ impl RolesView {
             );
         }
 
-        // Body.
         let body: AnyElement = if self.pnl_view == PnlView::Curve {
             let mut by_month: BTreeMap<String, Value> = BTreeMap::new();
             if matches!(self.pnl_dimension, PnlDimension::Year | PnlDimension::All) {
@@ -2107,7 +2098,6 @@ impl RolesView {
             self.render_pnl_calendar(&points, &trading_dates, &from, &to, &today, c)
         };
 
-        // Footer summary.
         let footer = h_flex()
             .w_full()
             .gap(px(18.))
@@ -2741,8 +2731,6 @@ impl Render for RolesView {
             )
     }
 }
-
-// ── 辅助 ────────────────────────────────────────────────────────────────────
 
 fn parse_roles(value: &Value) -> Vec<RoleEntry> {
     value

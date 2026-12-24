@@ -1,6 +1,4 @@
 //! 系统托盘与后台常驻：关闭主窗口时隐藏到托盘，托盘/ Dock 唤回，退出时释放。
-//!
-//! 托盘图标、菜单与点击事件使用 `tray-icon`。
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};

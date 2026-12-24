@@ -1,8 +1,4 @@
-// ── Multi-session WebSocket agent transport hook ─────────────────────────
-//
-// Manages multiple WebSocket connections simultaneously, one per active
-// session. Each connection independently processes events into its own turn
-// list. Connections are created/removed as the sessionIds array changes.
+// 每个活跃会话独立维护一条 WebSocket 连接与转写列表。
 
 import { useCallback, useEffect, useMemo, useRef } from "react"
 import { sendWithOptimisticUserTurn } from "./promptDispatch"
@@ -41,15 +37,11 @@ interface ConnectionState {
   reconnectCount: number
   reconnectTimer: ReturnType<typeof setTimeout> | null
   readyResolve: (() => void) | null
-  /** Highest event `seq` received from the server. 0 = cold start (no dedup).
-   *  Persisted across reconnects (the same `conn` is reused) so the WS URL
-   *  carries `lastSeq` on reconnect and the server replays the gap. */
+  /** 已收到的最大事件 seq；重连时通过 lastSeq 补发缺口。 */
   lastSeq: number
-  /** Monotonic revision of `turns`; stale REST history snapshots must not
-   *  overwrite optimistic user turns or newer live events. */
+  /** turns 的单调版本号，防止过期历史快照覆盖实时内容。 */
   turnRevision: number
-  /** Latest history request; older responses are ignored even when the turn
-   *  revision did not change between overlapping requests. */
+  /** 最新一次历史请求号，忽略重叠请求的旧响应。 */
   historyRequestSeq: number
 }
 
@@ -105,12 +97,10 @@ export function useMultiAgentWebSocket(
   const optionsRef = useRef(options)
   const mountedRef = useRef(true)
 
-  // Keep options ref current
   useEffect(() => {
     optionsRef.current = options
   }, [options])
 
-  // Track previous sessionIds to detect actual changes.
   const prevSessionIdsRef = useRef<string[]>([])
 
   // ── History loading ────────────────────────────────────────────────────
@@ -128,16 +118,11 @@ export function useMultiAgentWebSocket(
         if (requestSeq !== conn.historyRequestSeq || conn.turnRevision !== revisionAtRequest) {
           return
         }
-        // Never overwrite live turns with a stale history snapshot. This
-        // matters when switching to a session that is still streaming in the
-        // background: the in-memory transcript is authoritative until the turn
-        // ends, otherwise the reply the user was watching disappears.
+        // 流式会话的实时转写优先于历史快照，否则正在看的回复会消失。
         if (!canReplaceWithHistory(conn.turns, isStreaming)) return
         const turns = historyToTurns(msgs)
         conn.turns = turns
         conn.turnRevision++
-        // Only notify if the connection is still alive and hasn't been
-        // replaced by a newer connection.
         if (mountedRef.current) {
           optionsRef.current.onTurnsUpdate?.(sid, [...turns])
         }
@@ -148,8 +133,7 @@ export function useMultiAgentWebSocket(
     []
   )
 
-  // `connectSession` reconnects itself from inside `onclose`, so keep a ref to
-  // the latest stable callback instead of putting it in its own dependency list.
+  // onclose 内部会重连自身，用 ref 持有最新回调避免循环依赖。
   const connectSessionRef = useRef<(sid: string, conn: ConnectionState) => void>(() => {})
 
   const connectSession = useCallback(
@@ -169,9 +153,7 @@ export function useMultiAgentWebSocket(
         conn.reconnectCount = 0
         conn.readyResolve?.()
         conn.readyResolve = null
-        // Cold start (lastSeq===0): load full history via REST, then accept all
-        // live events (dedup off). Reconnect (lastSeq>0): the server replays
-        // the gap from its ring buffer, so skip fetchHistory and dedup by seq.
+        // 首次连接拉完整历史；重连由服务端按 lastSeq 补发缺口。
         if (conn.lastSeq === 0) {
           fetchHistory(sid, conn)
         }
@@ -181,32 +163,24 @@ export function useMultiAgentWebSocket(
         if (!mountedRef.current || ws !== conn.ws) return
         conn.readyState = ReadyState.CLOSED
 
-        // Auto-reconnect with exponential backoff
         const maxAttempts = 20
         if (conn.reconnectCount < maxAttempts) {
           const delay = Math.min(1000 * Math.pow(1.5, conn.reconnectCount), 30000)
           conn.reconnectCount++
-          // Clear any previous timer before setting a new one (prevents duplicate
-          // reconnects when onclose fires multiple times).
           if (conn.reconnectTimer) clearTimeout(conn.reconnectTimer)
           conn.reconnectTimer = setTimeout(() => {
-            // Check ws !== conn.ws: if the connection was torn down and recreated
-            // during the delay, this stale timer must not start a new connection.
             if (mountedRef.current && ws === conn.ws) connectSessionRef.current(sid, conn)
           }, delay)
         }
       }
 
-      ws.onerror = () => {
-        // onclose will fire after this
-      }
+      ws.onerror = () => {}
 
       ws.onmessage = (event: MessageEvent) => {
         if (!mountedRef.current || ws !== conn.ws) return
         try {
           const parsed = JSON.parse(event.data) as Record<string, unknown>
-          // Resync signal: gap too large to replay — reset and reload full
-          // history. Advance lastSeq past this signal and bail.
+          // 缺口过大无法补发时，清空转写并重新拉完整历史。
           if (parsed.kind === "session" && parsed.type === "resync_required") {
             conn.turns = []
             conn.turnRevision++
@@ -216,9 +190,7 @@ export function useMultiAgentWebSocket(
             if (Number.isFinite(seq) && seq > 0) conn.lastSeq = seq
             return
           }
-          // Dedup by seq: drop events already seen (overlap of replay + live,
-          // or a duplicate after reconnect). seq=0 (out-of-band, e.g. session
-          // create-failure) is always accepted — it bypasses dedup.
+          // 按 seq 去重；seq=0 是带外事件，总是接受。
           const seq = Number(parsed.seq)
           if (Number.isFinite(seq) && seq > 0) {
             if (seq <= conn.lastSeq) return
@@ -233,7 +205,7 @@ export function useMultiAgentWebSocket(
             optionsRef.current.onTerminal?.(sid)
           }
         } catch {
-          // Ignore parse errors for malformed messages
+          // 忽略无法解析的消息。
         }
       }
     },
@@ -244,15 +216,8 @@ export function useMultiAgentWebSocket(
     connectSessionRef.current = connectSession
   }, [connectSession])
 
-  // Sync connections when sessionIds actually change.
-  //
-  // IMPORTANT: This effect has NO cleanup function. The cleanup would run on
-  // every dependency change and tear down ALL connections before the new
-  // effect runs, even when the quick check below decides nothing changed.
-  // That caused mass disconnects of all sessions on every re-render where
-  // the sessionIds array reference changed but contents were identical.
-  //
-  // Unmount-only teardown is handled by a separate useEffect([]) below.
+  // 只在 sessionIds 内容变化时同步连接。这里不能有 cleanup，否则每次依赖变化都会
+  // 断掉全部连接；卸载清理放在下方单独的空依赖 effect 中。
   useEffect(() => {
     mountedRef.current = true
     const prev = prevSessionIdsRef.current
@@ -262,7 +227,6 @@ export function useMultiAgentWebSocket(
     const desired = new Set(sessionIds)
     const previous = new Set(prev)
 
-    // Quick check: if nothing changed, skip entirely.
     if (desired.size === previous.size) {
       let same = true
       for (const sid of desired) {
@@ -274,7 +238,6 @@ export function useMultiAgentWebSocket(
       if (same) return
     }
 
-    // Disconnect sessions no longer in the list
     for (const [sid, conn] of connections) {
       if (!desired.has(sid)) {
         teardownConnection(conn)
@@ -282,7 +245,6 @@ export function useMultiAgentWebSocket(
       }
     }
 
-    // Connect new sessions
     for (const sid of desired) {
       if (!connections.has(sid)) {
         const conn = createConnectionState()
@@ -292,12 +254,7 @@ export function useMultiAgentWebSocket(
     }
   }, [sessionIds, connectSession])
 
-  // Unmount-only cleanup: tear down all connections when the component
-  // unmounts. This is a separate effect with [] deps so it only runs once
-  // on mount and cleans up on unmount — never on intermediate re-renders.
   useEffect(() => {
-    // Capture the map once so the cleanup closes over the same instance even
-    // if the ref is reassigned during teardown.
     const connections = connectionsRef.current
     return () => {
       mountedRef.current = false
@@ -308,13 +265,9 @@ export function useMultiAgentWebSocket(
     }
   }, [])
 
-  // ── Connection lifecycle helpers ──────────────────────────────────────
-
   // ── Public API ────────────────────────────────────────────────────────
 
-  // Create the connection on demand if it's missing (e.g. sendPrompt raced
-  // ahead of the sessionIds effect, or the connection was torn down). Makes
-  // the send path self-healing instead of throwing "Session not found".
+  // 连接不存在时按需创建，避免发送路径因竞态抛 "Session not found"。
   const ensureConnection = useCallback(
     (sid: string) => {
       let conn = connectionsRef.current.get(sid)
@@ -329,9 +282,6 @@ export function useMultiAgentWebSocket(
   )
 
   const waitForReady = useCallback(async (sid: string): Promise<void> => {
-    // Poll until the connection exists (may not be created yet if the
-    // caller just triggered a state update that will cause a re-render
-    // and subsequent connection creation via the useEffect).
     let conn = connectionsRef.current.get(sid)
     if (!conn) {
       for (let i = 0; i < 50; i++) {
@@ -372,10 +322,8 @@ export function useMultiAgentWebSocket(
         throw new Error("连接已断开")
       }
       const ws = conn.ws
-      // The connection owns the transcript used by live events. Append the
-      // optimistic user turn before sending so a fast first assistant event
-      // cannot put the reply above the question. If the socket throws, the
-      // turn is rolled back and the caller restores the composer.
+      // 先乐观追加用户回合再发送，避免首个助手事件把回复排到问题前面；
+      // 发送失败时回滚并让调用方恢复输入框。
       await sendWithOptimisticUserTurn(
         () => {
           conn.turns = appendUserTurn(conn.turns, text, images ?? [], files ?? [])
@@ -430,9 +378,7 @@ export function useMultiAgentWebSocket(
     return connectionsRef.current.get(sid)?.readyState === ReadyState.OPEN
   }, [])
 
-  /** Explicitly load history messages for a session from the REST API.
-   *  Useful when switching to an already-connected session whose history
-   *  was loaded only once during WebSocket onopen. */
+  /** 主动从 REST 加载会话历史（切换到已连接会话时使用）。 */
   const loadHistory = useCallback(
     async (sid: string, isStreaming = false): Promise<void> => {
       const conn = connectionsRef.current.get(sid)

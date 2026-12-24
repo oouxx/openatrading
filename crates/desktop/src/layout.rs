@@ -1,6 +1,6 @@
 //! 工作区布局模型：分割树、内置预设、自定义布局与持久化。
 //!
-//! 与旧 Web 前端共用 `{atrading_home}/workspace-layouts.json` 的快照结构：
+//! 与 Web 前端共用 `{atrading_home}/workspace-layouts.json` 的快照结构：
 //! 自定义布局 + 内置布局的内容/固定标的覆盖 + 当前布局。桌面端额外把每个分割
 //! 组的面板像素尺寸记在 `desktopSizes` 字段里（Web 端会忽略未知字段）。
 

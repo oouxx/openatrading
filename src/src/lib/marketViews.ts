@@ -13,12 +13,7 @@ import {
 } from "lucide-react"
 import type { RightPanelView } from "@/stores/rightPanelStore"
 
-/**
- * 行情视图的标签与图标。
- *
- * 右侧面板的 tab 条和行情格的选择器都从这里取，各自抄一份 TABS 迟早会漂移成
- * 两套文案。放在 lib 里而不是组件文件里，是为了不打断 fast refresh 的模块边界。
- */
+/** 行情视图的标签与图标，供右侧面板与行情格选择器共用。 */
 export interface MarketViewMeta {
   id: RightPanelView
   label: string
@@ -39,7 +34,7 @@ export const MARKET_VIEWS: MarketViewMeta[] = [
   { id: "replay", label: "行情回放", icon: CirclePlay },
 ]
 
-/** 按 id 直接查图标（不要在渲染期调函数拿组件，那会被 fast-refresh 判成动态组件）。 */
+/** 按 id 直接查图标，避免在渲染期动态创建组件。 */
 export const MARKET_VIEW_ICONS: Record<string, typeof TrendingUp> = Object.fromEntries(
   MARKET_VIEWS.map((item) => [item.id, item.icon])
 )

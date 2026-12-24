@@ -55,7 +55,7 @@ export default function StockRankingTab() {
   const setExcludeSt = useRightPanelStore((state) => state.setStockRankingExcludeSt)
   const { openStock: openKline } = usePaneNav()
   const query = useStockRanking(order, market, excludeSt)
-  // 分页各自来自不同时刻的快照，拼接后按快照涨跌幅再排一次，顺序才对得上。
+  // 分页快照时刻不同，拼接后按涨跌幅重排。
   const stocks = useMemo(
     () => sortRankedStocks(mergeStockRankingPages(query.data?.pages ?? []), order),
     [query.data?.pages, order]
@@ -69,14 +69,13 @@ export default function StockRankingTab() {
         second: "2-digit",
       })
     : ""
-  // 可视区订阅：只有看得见的那几十行跟着实时跳动，整表 15 秒才重排一次。
-  // 行号按 LIVE_BLOCK 取整 —— 订阅集合只在跨块时变化，滚动不会每 200ms 重连。
+  // 只订阅可视区，行号按 LIVE_BLOCK 取整避免滚动时频繁重连。
   const { range: liveRange, rowRef } = useVisibleRows()
   const liveCodes = useMemo(() => {
     const { start, end } = liveWindow(liveRange, stocks.length, LIVE_BLOCK)
     return stocks.slice(start, end).map((stock) => stock.symbol)
   }, [liveRange, stocks])
-  // 回调里的 code 就是订阅时传进去的字符串，直接拿 stock.symbol 当键即可
+
   const liveQuotes = useLiveQuotes(liveCodes)
 
   const loadMoreRef = useRef<HTMLDivElement | null>(null)

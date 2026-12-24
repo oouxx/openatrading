@@ -4,20 +4,7 @@ import { useActiveStockStore } from "./activeStockStore"
 import { isRightPanelView } from "./rightPanelStore"
 
 /**
- * 工作区布局模型：一棵分割树，不是固定列数。
- *
- * ```
- * split(horizontal)
- * ├── pane(chat)
- * └── split(vertical)
- *     ├── split(horizontal) [ market, market ]
- *     └── split(horizontal) [ market, market ]
- * ```
- *
- * 每个 split 都渲染成一个可拖拽的 `Group`，所以面板数量不限、宽高都能拖。
- * 三档内置布局只是三个预置的树，自定义布局走完全相同的渲染路径——"再加一种排布"
- * 只需要改数据，不需要改渲染层。
- *
+ * 工作区布局模型：一棵可拖拽分割树，内置布局只是预置的树，自定义布局走同一套渲染路径。
  * 类型与常量在 `lib/layoutTypes.ts`，图标与渲染器在 `lib/paneRegistry.tsx`。
  */
 import {
@@ -75,14 +62,14 @@ export type {
 const CUSTOM_KEY = "workspace-custom-layouts-v2"
 const LEGACY_CUSTOM_KEY = "workspace-custom-layouts"
 const PRESET_KINDS_KEY = "workspace-preset-kinds"
-/** 内置布局里被"解绑"固定的格子（同样跟布局一起同步）。 */
+
 const PRESET_SYMBOLS_KEY = "workspace-preset-symbols"
-/** 上一版：只记"这一格显示哪个行情视图"。 */
+/** 旧版按行情视图记录覆盖，迁移用。 */
 const LEGACY_PRESET_VIEWS_KEY = "workspace-preset-views"
 const ACTIVE_KEY = "workspace-active-layout"
 /** 本地缓存最后一次写入的时间，用来和服务端快照比新旧。 */
 const UPDATED_AT_KEY = "workspace-updated-at"
-/** 上一版的单个布局 id，用于迁移。 */
+/** 旧版布局 id，迁移用。 */
 const LEGACY_ACTIVE_KEY = "workspace-layout"
 
 function newNodeId(prefix: string): string {
@@ -104,8 +91,6 @@ export const PRESET_LAYOUTS: WorkspaceLayout[] = [
     name: "复盘",
     builtin: true,
     storageId: "chat-layout",
-    // 就是整块对话：右侧那条"行情面板"竖条已经没用了——九个行情视图各自都是独立的
-    // 面板类型，要看盘就把格子拆出来放，不再需要一条只跑 tab 的窄栏。
     root: pane("chat", "chat"),
   },
   {
@@ -177,7 +162,7 @@ function sanitizeNode(raw: unknown, depth = 0): LayoutNode | null {
       return null
     }
     const kind = record.kind as PaneKind
-    // 看盘格解绑后固定的那只票要留下来，换机器/重开也还在
+    // 保留解绑后固定的标的。
     if (isFollowPaneKind(kind) && typeof record.symbol === "string" && record.symbol) {
       return {
         id: record.id,
@@ -203,7 +188,7 @@ function sanitizeNode(raw: unknown, depth = 0): LayoutNode | null {
   return null
 }
 
-/** 上一版是"列的数组"，迁移成一行左右分割，用户之前搭的样子不会丢。 */
+/** 把旧版 panes 数组迁移成一行左右分割。 */
 function migrateLegacyLayout(raw: unknown): WorkspaceLayout | null {
   if (!raw || typeof raw !== "object") return null
   const record = raw as Record<string, unknown>
@@ -314,13 +299,7 @@ function loadPresetSymbols(): PresetSymbols {
   }
 }
 
-/**
- * 本机记着"上次看的是哪一页"；没记过返回 null（新机器 / 首次启动）。
- *
- * 注意 `persist()` 写的是 JSON，所以读回来是带引号的（`"custom-layout-xxx"`）。
- * 以前这里直接拿裸字符串去比对布局 id，永远对不上，于是每次启动都落回「复盘」——
- * 这就是"记不住上次用的布局"的根因。旧版本可能留过裸字符串，一并兼容。
- */
+/** 读取本机上次选中的布局 id；旧版可能存了裸字符串。 */
 function readStoredActiveId(): string | null {
   let raw: string | null
   try {
@@ -364,12 +343,7 @@ function persist(key: string, value: unknown) {
 
 // ── 服务端快照 ────────────────────────────────────────────────────────────
 
-/**
- * 存到后端的整份工作区状态：自定义布局 + 内置布局的内容覆盖 + 当前选中的布局。
- *
- * 面板宽度不在里面——那是 `react-resizable-panels` 按 `storageId` 存在本地的，
- * 属于"这台机器的窗口"，换设备不该跟着走（否则一块 1280 的屏会把 4K 屏的比例带歪）。
- */
+/** 存到后端的工作区快照（面板宽度只存本机，不随快照同步）。 */
 export interface LayoutSnapshot {
   version: number
   /** 最后修改时间（epoch ms），用于新旧仲裁：关应用太快没推上去时不会丢改动。 */
@@ -434,7 +408,7 @@ export function parseSnapshot(raw: unknown): {
     })
   }
 
-  // 旧快照里这个字段叫 presetViews，值就是视图 id，和现在的 kind 同构
+  // 旧快照字段名 presetViews，值与现在的 kind 同构。
   const presetKinds = parsePresetKinds(record.presetKinds ?? record.presetViews)
 
   const known = new Set([...PRESET_LAYOUT_IDS, ...layouts.map((layout) => layout.id)])
@@ -537,16 +511,7 @@ interface LayoutState {
   maximizedPaneId: string | null
   /** 鼠标所在/最近交互的格子，⌘↵ 的对象。 */
   activePaneId: string | null
-  /**
-   * 每一格自己打开的"子页面"**栈**：点股票 → K 线，点板块 → 板块详情。
-   *
-   * 用栈而不是单值：在板块详情里点成分股看 K 线，关掉 K 线应该回到板块详情，
-   * 而不是一路退回榜单。
-   *
-   * 以前这些是全局状态或组件内部 useState：前者只有右侧行情面板会渲染（网格里点了
-   * 没反应或跑到别的面板去），后者放大/还原一下就丢了。子页面必须属于它所在的那一格，
-   * 且要能在换榜时统一关掉。
-   */
+  /** 每一格自己的子页面栈（点板块进详情、再点成分股进 K 线，关闭逐层返回）。 */
   paneDetail: Record<string, PaneDetail[]>
 
   /** 从后端拉一次快照；服务端还没有存档时把本地缓存推上去。 */
@@ -701,13 +666,9 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
         }
         if (local === remote.updatedAt) return
 
-        // 快照里记着的布局可能已经不存在了（预设被删掉、或布局在别处删了）：
-        // 落到第一个预设，避免 activeId 一直指向一个渲染不出来的 id
+        // 快照里的布局可能已不存在，未知 id 回退到第一个预设。
         const knownIds = new Set([...PRESET_LAYOUT_IDS, ...remote.layouts.map((l) => l.id)])
-        // **"在看哪一页"以本机为准**：它是视图状态，不是共享内容。以前这里直接
-        // 采纳快照里的 activeId，于是另一台设备（或 Web 端）切一下布局，这台机器
-        // 下次启动就被改回去了——表现就是"记不住上次用的布局"。
-        // 本机没选过（新机器/首次启动）才用快照记的那一页。
+        // 当前选中布局以本机为准（视图状态），本机没选过时才用快照里的。
         const localChoice = readStoredActiveId()
         const activeId =
           localChoice && knownIds.has(localChoice)
@@ -722,7 +683,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
           presetKinds: remote.presetKinds,
           presetSymbols: remote.presetSymbols,
         })
-        // 把服务端版本缓存到本地，下次打开可以先用缓存渲染
+        // 缓存服务端版本，供下次启动先用本机缓存渲染。
         persist(
           CUSTOM_KEY,
           remote.layouts.filter((layout) => !layout.builtin)
@@ -732,13 +693,13 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
         persist(ACTIVE_KEY, activeId)
         persist(UPDATED_AT_KEY, remote.updatedAt)
       } catch {
-        // 后端不可用：继续用本地缓存，不做提示（用户此刻并不需要知道）
+        // 后端不可用：继续使用本地缓存。
       }
     },
 
     setLayout: (id) => {
       if (!get().layouts.some((layout) => layout.id === id)) return
-      // 换布局后原来的格子 id 就不存在了，最大化与子页面状态必须一起清掉
+      // 格子 id 随布局变化，清掉最大化和子页面状态。
       set({ activeId: id, editingId: null, maximizedPaneId: null, paneDetail: {} })
       commit()
     },
@@ -747,7 +708,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       const { layouts } = get()
       const source = layouts.find((layout) => layout.id === id) ?? layouts[0]
       const created = makeCustom(source.name, source.root, layouts)
-      // 克隆出来的布局直接进编辑态：用户点"克隆"就是为了改它
+      // 克隆后直接进入编辑态。
       set({ layouts: [...layouts, created], activeId: created.id, editingId: created.id })
       commit()
       return created.id
@@ -887,11 +848,8 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       const leaf = layout ? findLeaf(layout.root, nodeId) : null
       if (!layout || !leaf) return
 
-      // 内置布局里换内容不改结构：行情格换榜、或换成「个股详情 / 五档 / 下单 / 自选 /
-      // 模拟盘」都允许，记在覆盖表里，预设本身不动。
-      //
-      // `market-tabs` 是 selfPanel（Panel 包裹方式由结构决定，运行期换不了）；
-      // `chat` 可以切，但一个布局只能有一条（见 `PaneKindSwitcher` 的禁用逻辑）。
+      // 内置布局只改内容不改结构，覆盖记录在 presetKinds。
+      // `market-tabs` 是 selfPanel 不能运行期替换；`chat` 每个布局只能有一条。
       if (layout.builtin) {
         if (kind === "market-tabs") return
         clearPaneDetail(nodeId)
@@ -900,8 +858,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
             ...get().presetKinds,
             [layoutId]: { ...(get().presetKinds[layoutId] ?? {}), [nodeId]: kind },
           },
-          // 换类型时把旧的固定值丢掉：它是"上一格内容"的标的，留着只会让新格子
-          // 莫名固定在一只票上
+          // 换类型时清掉旧的固定标的，避免新格子仍绑定上一格的票。
           presetSymbols: withoutPresetSymbol(get().presetSymbols, layoutId, nodeId),
         })
         commit()

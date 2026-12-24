@@ -94,7 +94,7 @@ impl TabKey {
         Self::ALL.get(index).copied().unwrap_or(TabKey::Strong)
     }
 
-    /// 对应旧前端 React Query 的 refetchInterval（仅列表中需要自动刷新的视图）。
+    /// 各行情视图的自动刷新间隔（仅列表视图）。
     fn poll_interval(self) -> Option<Duration> {
         match self {
             TabKey::Strong => Some(Duration::from_secs(15)),
@@ -127,7 +127,6 @@ pub struct MarketView {
     last_loaded_at: Instant,
     /// 轻量刷新（保留分页/滚动位置）是否进行中。
     soft_refreshing: bool,
-    // Filters
     strong_pool: &'static str,
     plate_rank_type: u8,
     board_flow_kind: &'static str,
@@ -529,7 +528,7 @@ impl MarketView {
         cx.notify();
     }
 
-    /// 供外壳定时器调用：按旧前端的查询间隔自动刷新当前可见页签。
+    /// 供外壳定时器调用：按查询间隔自动刷新当前可见页签。
     pub(crate) fn poll_refresh(&mut self, cx: &mut Context<Self>) {
         if self.soft_refreshing || self.loading == Some(self.active_tab) {
             return;
@@ -543,7 +542,7 @@ impl MarketView {
         if self.stock_rank_loading_more || self.news_loading_more {
             return;
         }
-        // 正在看下一层页面时只刷新底层列表，不打断当前页面；但行情刷新一般不需打断。
+        // 正在看下一层页面时只刷新底层列表。
         match self.active_tab {
             TabKey::News => self.soft_refresh_news(cx),
             TabKey::StockRanking => self.soft_refresh_stock_ranking(cx),
@@ -1206,7 +1205,6 @@ impl MarketView {
             Some(filtered_promoted as f64 / ladder_items.len() as f64)
         };
 
-        // Global stats (non-ST, unfiltered).
         let promoted_count = non_st
             .iter()
             .filter(|item| item.status == "promoted")
@@ -1277,7 +1275,6 @@ impl MarketView {
             content.push(banner.into_any_element());
         }
 
-        // Stat cards.
         let stat_cards = h_flex()
             .w_full()
             .flex_wrap()
@@ -1341,7 +1338,6 @@ impl MarketView {
             ));
         content.push(stat_cards.into_any_element());
 
-        // Filters.
         let hide_label = if self.promotion_hide_st && st_count > 0 {
             format!("隐藏ST · {st_count}只")
         } else {
@@ -2787,7 +2783,6 @@ impl MarketView {
             .cloned()
             .unwrap_or_default();
 
-        // 近 N 日主力净额柱状图
         let values: Vec<f64> = days
             .iter()
             .map(|day| num(day, "main_net").unwrap_or(0.))
@@ -2916,7 +2911,6 @@ impl MarketView {
                 )
             });
 
-        // 逐日拆解
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, day) in days.iter().rev().enumerate() {
             let date = s(day, "date").chars().skip(5).collect::<String>();
@@ -3940,7 +3934,6 @@ impl MarketView {
             .child(phase_card)
             .child(structure_card);
 
-        // 近 10 日情绪走势
         let start = items.len().saturating_sub(10);
         let chart_points: Vec<SentimentPoint> = items
             .iter()
@@ -4382,7 +4375,6 @@ impl MarketView {
         }
         let index_series = replay_index_series(&detail, c);
 
-        // ── 日期栏 ─────────────────────────────────────────────────────
         let status_chip = common::chip(
             if status == "complete" {
                 "完整"
@@ -4428,7 +4420,6 @@ impl MarketView {
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_replay(cx))),
             );
 
-        // ── 回放控制 ───────────────────────────────────────────────────
         let cursor = self.replay_cursor;
         let speed = self.replay_speed;
         let direction = self.replay_direction;
@@ -4590,7 +4581,6 @@ impl MarketView {
                     ),
             );
 
-        // ── 滚动内容 ───────────────────────────────────────────────────
         let mut body: Vec<AnyElement> = Vec::new();
         if let Some(err) = self.replay_refresh_error.clone() {
             body.push(
@@ -4605,7 +4595,6 @@ impl MarketView {
             );
         }
 
-        // 指数分时
         let index_section =
             v_flex()
                 .w_full()
@@ -4652,7 +4641,6 @@ impl MarketView {
                 });
         body.push(index_section.into_any_element());
 
-        // 板块轮动热力图
         let mut rotation_rows: Vec<&ReplayRotationRow> = rotation.rows.iter().collect();
         if !self.replay_show_all_plates && rotation_rows.len() > 36 {
             let mut sorted = rotation_rows.clone();
@@ -4805,7 +4793,6 @@ impl MarketView {
             );
         body.push(rotation_section.into_any_element());
 
-        // Top 信号
         let mut signal_cards: Vec<AnyElement> = Vec::new();
         for sig in &top_signals {
             let id = sig.event.get("id").and_then(Value::as_i64);
@@ -4936,7 +4923,6 @@ impl MarketView {
             });
         body.push(signals_section.into_any_element());
 
-        // 选中事件详情
         if let Some(event) = selected_id.and_then(|id| {
             events
                 .iter()
@@ -5090,7 +5076,6 @@ impl MarketView {
             body.push(detail_card.into_any_element());
         }
 
-        // 全部事件
         let visible_count = self.replay_visible_count.max(1);
         let mut event_rows: Vec<AnyElement> = Vec::new();
         for (idx, event) in filtered.iter().take(visible_count).enumerate() {
@@ -5968,8 +5953,6 @@ impl Render for MarketView {
             })
     }
 }
-
-// ── 渲染辅助 ────────────────────────────────────────────────────────────────
 
 fn s<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")

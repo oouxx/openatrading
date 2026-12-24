@@ -49,8 +49,7 @@ export default function ConversationSidebar({
   const activeLayout = useActiveLayout()
   const [search, setSearch] = useState("")
 
-  // 布局里已经摆了模拟盘/自选的列，侧栏再留一份入口就是同一块屏幕上两个入口指向
-  // 同一份内容——点下去还会把工作区顶掉。按当前布局的列内容动态收起。
+  // 侧栏隐藏布局里已经展示的面板入口。
   const workspaceNav = useMemo(() => {
     const kinds = paneKinds(activeLayout.root)
     return WORKSPACE_NAV.filter(

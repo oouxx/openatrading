@@ -8,8 +8,6 @@ import {
   ArrowRight,
 } from "lucide-react"
 
-// ── Types ────────────────────────────────────────────────
-
 interface SystemNotice {
   id: string
   kind: "compaction" | "retry" | "turn" | "notice"
@@ -24,8 +22,6 @@ interface SystemNotice {
 interface SystemNoticeBlockProps {
   notices: SystemNotice[]
 }
-
-// ── Icons per kind ───────────────────────────────────────
 
 function KindIcon({
   kind,
@@ -51,8 +47,6 @@ function KindIcon({
   }
 }
 
-// ── Tailwind classes per kind ────────────────────────────
-
 function cardStyle(
   kind: SystemNotice["kind"],
   status?: SystemNotice["status"],
@@ -72,8 +66,6 @@ function cardStyle(
   }
 }
 
-// ── Main Component ───────────────────────────────────────
-
 export default function SystemNoticeBlock({ notices }: SystemNoticeBlockProps) {
   if (!notices || notices.length === 0) return null
 
@@ -86,12 +78,9 @@ export default function SystemNoticeBlock({ notices }: SystemNoticeBlockProps) {
   )
 }
 
-// ── Notice Card ──────────────────────────────────────────
-
 function NoticeCard({ notice }: { notice: SystemNotice }) {
   const { kind, detail, isError, status, attempt, maxAttempts, delayMs } = notice
 
-  // ── Compaction ──────────────────────────────────────────
   if (kind === "compaction") {
     const isActive = status === "active"
     const failed = status === "error"
@@ -128,7 +117,6 @@ function NoticeCard({ notice }: { notice: SystemNotice }) {
     )
   }
 
-  // ── Retry ───────────────────────────────────────────────
   if (kind === "retry") {
     const isActive = status === "active"
     const failed = status === "error"
@@ -177,7 +165,6 @@ function NoticeCard({ notice }: { notice: SystemNotice }) {
     )
   }
 
-  // ── Turn end: minimal separator ─────────────────────────
   if (kind === "turn") {
     return (
       <div className="flex items-center gap-2 px-0 py-0.5">
@@ -190,7 +177,6 @@ function NoticeCard({ notice }: { notice: SystemNotice }) {
     )
   }
 
-  // ── Generic notice ──────────────────────────────────────
   return (
     <div
       className={`border-hairline overflow-hidden rounded-lg border ${cardStyle(kind, status, isError)}`}
@@ -206,8 +192,6 @@ function NoticeCard({ notice }: { notice: SystemNotice }) {
     </div>
   )
 }
-
-// ── Helpers ──────────────────────────────────────────────
 
 function formatDelay(ms: number): string {
   if (ms < 1000) return `${ms}ms`

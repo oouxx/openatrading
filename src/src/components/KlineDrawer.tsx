@@ -13,7 +13,7 @@ interface KlineDrawerProps {
   symbol: string
   name: string
   onClose: () => void
-  /** 嵌进网格格子时没有"关闭"这回事：隐藏关闭按钮，也不再响应 Esc。 */
+  /** 嵌入网格时隐藏关闭按钮并禁用 Esc。 */
   showClose?: boolean
 }
 
@@ -29,15 +29,13 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
   const xgSymbol = toUpstreamSymbol(symbol)
   const [quote, setQuote] = useState<RealtimeQuote | null>(null)
 
-  // Watchlist
   const { data: watchlist = [] } = useWatchlist()
   const addWatchlist = useAddWatchlist()
   const deleteWatchlist = useDeleteWatchlist()
-  // 自选股统一以 Yahoo 格式存储，比较/增删前先归一化，避免同一股票重复
+  // 统一用 Yahoo 格式比较自选股代码。
   const watchSymbol = xgSymbol
   const inWatchlist = watchlist.some((w) => w.code === watchSymbol)
 
-  // Kline data from SSE
   const [klineData, setKlineData] = useState<KlineCandle[]>([])
   const [klineLoading, setKlineLoading] = useState(true)
   const [klineError, setKlineError] = useState<string | null>(null)
@@ -50,16 +48,14 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
     setCrosshair(info)
   }, [])
 
-  // Wire crosshair listener from KlineChart (re-wire on klineData change since chart is recreated)
+  // 图表重建后重新挂载十字光标监听。
   useEffect(() => {
-    // Set pending crosshair listener so KlineChart can pick it up on remount
     const statics = getKlineChartStatics()
     statics.__pendingCrosshairListener = setChartCrosshair
     statics.setCrosshairListener?.(setChartCrosshair)
   }, [setChartCrosshair, klineData])
 
   useEffect(() => {
-    // 切换标的时先清掉上一只股票的报价，避免头部短暂显示旧价格。
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 切换标的后重置可见状态
     setQuote(null)
     return subscribeRealtime<RealtimeQuote>(xgSymbol, setQuote, (err) =>
@@ -67,7 +63,6 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
     )
   }, [xgSymbol])
 
-  // Subscribe to kline SSE stream
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 切换股票/周期时先清空上一份数据
     setKlineData([])
@@ -75,7 +70,7 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
     setKlineError(null)
     crosshairRef.current = null
     setCrosshair(null)
-    // 行情流上游失败不会推错误帧：没有超时就会永远停在「加载 K 线…」。
+    // 行情流不会推送错误帧，用超时避免一直停在加载态。
     let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       timer = null
       setKlineLoading(false)
@@ -119,7 +114,6 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
     return () => document.removeEventListener("keydown", handler)
   }, [onClose, showClose])
 
-  // Default crosshair from last candle
   const defaultCrosshair = useMemo((): CrosshairInfo | null => {
     if (klineData.length === 0) return null
     const c = klineData[klineData.length - 1]
@@ -129,7 +123,6 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
     const chg = period === "minute" && pre ? ((c.close - pre) / pre) * 100 : (c.change_rate ?? 0)
     const d = new Date(c.time * 1000)
     const pad = (n: number) => String(n).padStart(2, "0")
-    // 分时图只画一个交易日，时间只需要 HH:mm（与树上时间轴/十字光标同一口径）
     const ts =
       period === "minute"
         ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -148,7 +141,7 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
 
   const currCrosshair = crosshair ?? defaultCrosshair
 
-  // 图例始终渲染（数据未到时是占位符），高度才不会在加载前后跳一下。
+  // 图例常驻占位，避免加载前后高度跳动。
   const legend: CrosshairInfo = currCrosshair ?? {
     time: "—",
     open: "—",
@@ -214,10 +207,7 @@ export default function KlineDrawer({ symbol, name, onClose, showClose = true }:
         )}
       </div>
 
-      {/* 周期切换 + 光标时间/涨跌幅
-       *
-       * 原来周期选择器、图例条各占一行（共 90px 固定高度），窄格里把图挤得很矮。
-       * 合成一行：周期在左、光标时间与涨跌幅在右；窄格隐藏日期（涨跌幅保留）。 */}
+      {/* 周期切换 + 光标时间/涨跌幅（窄格隐藏日期、保留涨跌幅） */}
       <div className="bg-surface border-hairline flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 @md:px-4">
         <div
           role="group"

@@ -264,7 +264,7 @@ function SplitView({
   // panelIds 必须是稳定引用：每次渲染都新建数组会让 defaultLayout 反复重算，
   // 首次没有存档时还会把用户刚拖好的宽度弹回去
   const panelIds = useMemo(() => node.children.map((child) => child.id), [node.children])
-  // 每一层分割各存一份尺寸：根节点沿用布局自己的 key，老用户调好的宽度不会丢
+  // 每层分割各存一份尺寸，根节点沿用布局的 key。
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: isRoot ? layout.storageId : `${layout.storageId}:${node.id}`,
     panelIds,

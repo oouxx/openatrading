@@ -56,13 +56,7 @@ function RenameInput({ layout, onDone }: { layout: WorkspaceLayout; onDone: () =
   )
 }
 
-/**
- * 布局快捷键的录制控件：显示当前组合键，点一下进入录制，按下新组合即生效。
- *
- * - 录制时 `Backspace` / `Delete`：清掉自定义键（这个布局就没有快捷键了）
- * - `Esc`：放弃录制
- * - 和别的布局撞键时给行内提示，不静默抢占
- */
+/** 布局快捷键录制控件：Backspace/Delete 清除，Esc 取消，撞键给行内提示。 */
 function ShortcutChip({ layout, index }: { layout: WorkspaceLayout; index: number }) {
   const layouts = useLayoutStore((s) => s.layouts)
   const combos = useLayoutShortcutStore((s) => s.combos)
@@ -77,7 +71,7 @@ function ShortcutChip({ layout, index }: { layout: WorkspaceLayout; index: numbe
   useEffect(() => {
     if (!recording) return
     const handler = (event: KeyboardEvent) => {
-      // 录制期间独占键盘：不让全局快捷键（切布局、⌘,）跟着触发
+      // 录制期间阻止全局快捷键。
       event.preventDefault()
       event.stopPropagation()
       if (event.key === "Escape") {
@@ -146,15 +140,7 @@ function ShortcutChip({ layout, index }: { layout: WorkspaceLayout; index: numbe
   )
 }
 
-/**
- * 设置 · 布局。
- *
- * 布局是"工作区的形状"，属于配置而不是每小时的按钮——所以它住在设置里，
- * 工作台上不再常年挂一个下拉。切换靠 ⌥⌘1–9，⌘, 随时回到这一页。
- *
- * 结构编辑仍在画布上做（每格右下角的拆分工具条），这里的「编辑结构」只是
- * 打开工作台并进入编辑态——双份编辑器比没有更糟。
- */
+/** 设置 · 布局：布局切换、重命名、快捷键与结构编辑入口。 */
 export default function LayoutsSettings() {
   const layouts = useLayoutStore((s) => s.layouts)
   const activeId = useLayoutStore((s) => s.activeId)
@@ -169,13 +155,13 @@ export default function LayoutsSettings() {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [transfer, setTransfer] = useState<"import" | "export" | null>(null)
 
-  /** 任何"去工作台"的动作都要先切回 chat，否则改了也看不见。 */
+  /** 去工作台前先切回 chat。 */
   const toWorkspace = () => {
     if (mode !== "chat") setMode("chat")
   }
 
   const openStructure = (layout: WorkspaceLayout) => {
-    // 内置布局结构只读：克隆一份再改
+    // 内置布局先克隆再编辑。
     if (layout.builtin) cloneLayout(layout.id)
     else startEditing(layout.id)
     toWorkspace()
@@ -291,7 +277,6 @@ export default function LayoutsSettings() {
             size="xs"
             className="text-secondary hover:text-primary gap-1.5"
             onClick={() => {
-              // 白板新建：不继承任何东西，拆几格、放什么，全从零开始选
               createBlankLayout()
               toWorkspace()
             }}

@@ -1,10 +1,4 @@
-/**
- * 会话列表的搜索过滤。
- *
- * 侧栏显示的标题是 `name || first_message || id`，搜索也必须按同一套文案匹配：
- * 以前只匹配 `name`，而绝大多数会话都没有单独命名（`name == null`），
- * 于是输入屏幕上看得见的标题永远搜不到。
- */
+/** 会话列表搜索：按侧栏展示标题（name / first_message / id）匹配。 */
 export interface SearchableSession {
   id: string
   name?: string | null

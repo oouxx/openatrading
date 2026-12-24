@@ -6,13 +6,12 @@
 //! （`filter_payload_for_symbols`），单个连接不会收到别人的行情。
 //!
 //! 这样上游调用量只跟"全站关注的股票总数"有关，与连接数、分片数无关：
-//! 三个客户端各看 60 只不相干的股票，上游还是一次每轮；以前是三次。
+//! 多个客户端各看不同股票时，上游仍是一轮拉取并集。
 //!
 //! 每个连接订阅时给并集里的每个符号 +1 引用计数，连接断开时 -1，归零就移出
 //! 并集——不会为没人看的票一直打上游。
 //!
-//! Lifecycle: 生产者连续 [`IDLE_TICKS`] 轮没有订阅者就退出，闲置流自动回收；
-//! 后来的订阅者懒创建。生产者 panic 会被抓住并记日志（任务不会静默死掉）。
+//! 生产者连续 [`IDLE_TICKS`] 轮没有订阅者就退出，后来的订阅者懒创建。
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -182,8 +181,6 @@ impl MarketStreamHub {
     ///
     /// 新订阅者会拿到最近一帧（`last`）先回放，不用等下一轮。
     ///
-    /// # Panics
-    /// Never; the producer task catches its own panics and logs them.
     pub async fn subscribe(&self, spec: StreamSpec, symbols: Vec<String>) -> StreamSubscription {
         let kind = spec.kind.clone();
         let mut streams = self.streams.lock().await;
@@ -317,14 +314,9 @@ struct Producer {
 
 impl Producer {
     async fn run(self) {
-        // Initial fetch on connect (even outside trading hours) so subscribers
-        // immediately get something to render.
+        // 连接后先拉一帧（休市也拉），避免订阅者无数据可渲染。
         self.fetch_and_publish().await;
 
-        // The producer stays alive across brief disconnect/reconnect windows
-        // (e.g. a tab refresh): it only tears down after [`IDLE_TICKS`]
-        // consecutive intervals with zero subscribers. A returning subscriber
-        // gets the cached `last` payload immediately, then live ticks resume.
         let mut idle = 0u32;
         loop {
             // Re-evaluate trading status before each sleep so a session

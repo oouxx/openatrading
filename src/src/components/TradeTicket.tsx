@@ -16,13 +16,7 @@ import {
 } from "@/lib/trade"
 import type { RolePosition, StockSearchItem } from "@/stores/data"
 
-/**
- * 模拟盘下单票：买入 / 卖出两个表单。
- *
- * 以前它们只存在于 `RoleView` 的两个 Dialog 里，网格想放一格"下单"就得复制一遍。
- * 抽出来之后：弹窗（模拟盘页）与网格格子（`TradePane`）渲染的是同一个表单，
- * 校验、错误文案、快捷仓位只有一份。
- */
+/** 模拟盘下单表单：弹窗（模拟盘页）与网格下单格共用同一套校验与快捷仓位。 */
 
 const DASH = "—"
 
@@ -35,11 +29,7 @@ function FieldError({ children }: { children: string }) {
   return <p className="text-danger text-caption mt-1">{children}</p>
 }
 
-/**
- * 下单表单里的一个字段：label（关联 input）+ 右侧内联提示 + 控件 + 错误。
- *
- * 买/卖两个表单原来各写一遍这套排布，错误提示的位置、字号、间距容易漂移。
- */
+/** 下单表单字段：label + 内联提示 + 控件 + 错误。 */
 function OrderField({
   label,
   id,
@@ -49,7 +39,7 @@ function OrderField({
 }: {
   label: string
   id: string
-  /** 内联提示：现价、「最多可买 N 股」这类一眼要看到的补充值 */
+  /** 内联提示（现价、最多可买股数等）。 */
   hint?: React.ReactNode
   error?: string | null
   children: React.ReactNode
@@ -69,12 +59,7 @@ function OrderField({
   )
 }
 
-/**
- * 下单摘要：金额这类「填完才敢点确认」的数字集中在一个块里。
- *
- * 常驻显示（字段非法时值为 —），而不是校验通过才出现——「可用资金」是决定
- * 买不买得起的前提信息，不该在填错股数时消失。
- */
+/** 下单摘要：常驻显示关键金额（字段非法时显示 —）。 */
 function OrderSummary({
   rows,
   warn,
@@ -99,7 +84,6 @@ function OrderSummary({
   )
 }
 
-/** 快捷仓位按钮（1/4 仓、1/3 仓、半仓、全仓）。 */
 function QuickShares({
   options,
   value,
@@ -142,12 +126,9 @@ export function BuyTicketForm({
   onDone,
 }: {
   roleName: string
-  /**
-   * 已经确定的标的（网格里跟随工作区当前股票时用）。
-   * 传了就隐藏搜索框、价格跟随现价；换标的由父级给 `key` 让它重挂载。
-   */
+  /** 已确定的标的（网格跟随当前股票时传入）；换标的由父级 key 重挂载。 */
   preset?: { code: string; name: string } | null
-  /** 标的变了就通知外面（弹窗右侧的五档要跟着换） */
+  /** 标的变更时通知外部更新五档。 */
   onSymbolChange?: (code: string) => void
   onDone?: () => void
 }) {
@@ -156,7 +137,7 @@ export function BuyTicketForm({
   const [symbol, setSymbol] = useState(preset?.code ?? "")
   const [stockName, setStockName] = useState(preset?.name ?? "")
   const [shares, setShares] = useState("")
-  // null = 跟随现价；"" = 用户主动清空，两者必须区分，否则价格框清不掉
+  // null 表示跟随现价；空字符串表示用户主动清空。
   const [priceOverride, setPriceOverride] = useState<string | null>(null)
   const [attempted, setAttempted] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -164,28 +145,25 @@ export function BuyTicketForm({
   const [searching, setSearching] = useState(false)
   const [searched, setSearched] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
-  // 从下拉里选中后回填代码，不应再触发一次搜索把下拉弹回来。
-  // 记录要跳过的具体代码，而不是一个 boolean：连续操作时 boolean 很容易
-  // 残留下来，把用户下一次真正输入也一起跳过。
+  // 从下拉选中后回填代码，记录要跳过的具体代码，避免再次搜索弹回下拉。
   const skipSearchFor = useRef<string | null>(null)
   const commandRef = useRef<HTMLDivElement | null>(null)
   const sharesRef = useRef<HTMLInputElement | null>(null)
-  // 候选由外部过滤，cmdk 不会在结果变化后自动重选第一行，这里自己记高亮
+  // 候选由外部过滤，cmdk 不会自动重选第一行，这里自行记录高亮项。
   const [activeCode, setActiveCode] = useState<string | null>(null)
   const highlightedCode = results.some((item) => item.code === activeCode)
     ? activeCode
     : (results[0]?.code ?? null)
 
-  // 只对合法 6 位代码拉行情；带 sh/sz 前后缀时也提取出 6 位代码
+  // 只对合法 6 位代码拉行情。
   const quoteSymbol = extractStockCode(symbol) ?? ""
   const { data: quote, isLoading: quoteLoading } = useRealtimeQuote(quoteSymbol)
   const livePx = typeof quote?.last_px === "number" && quote.last_px > 0 ? quote.last_px : null
-  // 交易状态不是 TRADE 时不拿现价预填：可能是停牌，也可能只是收盘了——上游
-  // 分不出来，所以只保守地"不自动带入"，不据此给用户下任何结论。
+  // 非交易状态不自动带入现价（停牌或休市时上游无法区分）。
   const suspended = !!quote?.trade_status && quote.trade_status !== "TRADE"
   const autoPx = suspended ? null : livePx
   const price = priceOverride ?? (autoPx === null ? "" : autoPx.toFixed(2))
-  // 代码填了、行情也拉完了，却还是拿不到现价：只能手动填，得说清楚
+  // 有代码但拿不到现价时，提示用户手动填写。
   const quoteMissing = quoteSymbol !== "" && !quoteLoading && livePx === null
   const cash = account?.cash ?? null
   const maxShares = maxBuyableShares(cash, Number(price))
@@ -193,7 +171,7 @@ export function BuyTicketForm({
   const handleSymbolChange = (value: string) => {
     setSymbol(value)
     onSymbolChange?.(value)
-    // 代码一变，旧股票的 name / 价格立刻失效；后端会信任 stock_name，不能留旧值
+    // 代码变化后旧股票名称和价格立即失效。
     setStockName("")
     setPriceOverride(null)
     setResults([])
@@ -216,14 +194,12 @@ export function BuyTicketForm({
       try {
         const items = await searchStocks(q)
         if (cancelled) return
-        // 指数不能下单：`000001` 裸码落到后端就成了平安银行
-        // （ETF / 可转债是场内可交易的，照常列出）
+        // 指数不能下单（000001 裸码落到后端会成为平安银行）。
         setResults(items.filter((item) => item.kind !== "index"))
       } catch (e) {
         if (cancelled) return
         setResults([])
-        // 搜索失败必须说出来——否则下拉只会显示「无匹配股票」，
-        // 用户会以为这只股票不存在（实际是后端/网络挂了）
+        // 搜索失败要明确提示，避免误显示为「无匹配股票」。
         setSearchError(errorText(e))
       } finally {
         if (!cancelled) {
@@ -248,22 +224,20 @@ export function BuyTicketForm({
     setResults([])
     setSearched(false)
     setSearchError(null)
-    // 选中时可能有旧请求还没回来，cleanup 会把它标成 cancelled、finally 不再复位，
-    // 不复位 searching 的话下拉会永远停在「搜索中…」
+    // 选中时让未完成的旧请求失效，避免 finally 重置新的搜索状态。
     setSearching(false)
     // 选完股票直接接着填股数，不用再点一下输入框
     sharesRef.current?.focus()
   }
 
-  // 搜索完成且无结果时也要展开，让用户看到「无匹配股票」而不是一片空白
+  // 无结果时也展开下拉，显示「无匹配股票」。
   const showSuggestions = symbol.trim() !== "" && (searching || searched || results.length > 0)
 
-  // 候选列表不是 cmdk 的输入框驱动的：方向键转发给 cmdk 移动高亮，
-  // 回车直接选中高亮项（高亮失效时退回第一条）。
+  // 方向键移动 cmdk 高亮，回车选中高亮项（失效时退回第一条）。
   const handleSymbolKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return
     const pickable = showSuggestions && results.length > 0
-    // 回车在代码框里是「选中候选」，不是提交表单——避免刚打完代码就误下单
+    // 回车在代码框中选中候选，不提交表单。
     if (e.key === "Enter") {
       e.preventDefault()
       if (!pickable) return
@@ -300,8 +274,7 @@ export function BuyTicketForm({
     attempted && !priceOk ? (quoteLoading ? "现价获取中，请稍候或手填" : "请填写买入价格") : null
 
   const quickShares = buyShareOptions(maxShares)
-  // 能买几手要先有价格才算得出来。价格没填/不可用时 `maxShares` 是 0，
-  // 此时报「可用资金不足一手」是错的——资金是够的，只是还没有价格可算。
+  // 没有价格时无法计算可买股数，此时不要报「资金不足」。
   const sharesHint =
     cash === null || !priceOk ? undefined : maxShares < BOARD_LOT ? (
       <span className="text-warning text-micro">可用资金不足一手</span>
@@ -326,7 +299,7 @@ export function BuyTicketForm({
       setAttempted(false)
       onDone?.()
     } catch (e) {
-      // 后端 400 的中文原因（如「股数必须是 100 的整数倍」「可用资金不足」）由 fetchJson 抛出
+      // 展示后端返回的业务错误原因。
       setFormError(errorText(e))
     }
   }
@@ -339,7 +312,7 @@ export function BuyTicketForm({
         void handleSubmit()
       }}
       onKeyDown={(e) => {
-        // 中文输入法用 Enter 选词时不要顺带提交表单
+        // 输入法选词回车不提交表单。
         if (e.key === "Enter" && e.nativeEvent.isComposing) e.preventDefault()
       }}
     >
@@ -422,8 +395,6 @@ export function BuyTicketForm({
           label="价格"
           id="buy-price"
           hint={
-            /* 现价由五档面板实时给出；这里只在用户手动改过价格时给一个
-               回到现价的动作，避免同一个数字在一屏里出现两次 */
             livePx !== null && priceOverride !== null ? (
               <Button
                 type="button"
@@ -493,9 +464,9 @@ export function SellTicketForm({
   position: RolePosition
   onDone?: () => void
 }) {
-  // T+1：当日买入的股份当日不可卖。旧响应没有这个字段时退回持仓股数。
+  // T+1：当日买入不可卖；旧响应缺少该字段时退回持仓股数。
   const sellable = position.available_shares ?? position.shares
-  // 被 T+1 锁住的部分：股数上限小于持仓时，用户需要一个解释而不是一个更小的数字
+  // 被 T+1 锁定的股数需要向用户解释。
   const lockedToday = Math.max(0, position.shares - sellable)
   const placeOrder = usePlaceOrder()
   const [shares, setShares] = useState(String(sellable))
@@ -515,7 +486,7 @@ export function SellTicketForm({
     sharesNum <= sellable
   const priceOk = price.trim() !== "" && Number.isFinite(priceNum) && priceNum > 0
   const valid = sharesOk && priceOk
-  // 已实现盈亏随输入实时变化：(卖价 − 成本价) × 股数
+  // 已实现盈亏 =（卖价 − 成本价）× 股数。
   const estimatedPnl = sharesOk && priceOk ? (priceNum - position.cost_price) * sharesNum : null
   const estimatedAmount = sharesOk && priceOk ? sharesNum * priceNum : null
   const sellOptions = sellShareOptions(sellable)
@@ -553,7 +524,7 @@ export function SellTicketForm({
     }
   }
 
-  // 全部持仓都是今日买入的：没有可卖的量，给一句话而不是一堆填了也提交不了的表单
+  // 全部持仓今日买入时直接提示，不展示无法提交的表单。
   if (sellable <= 0) {
     return (
       <p className="text-secondary text-caption">
@@ -571,7 +542,7 @@ export function SellTicketForm({
         void handleSubmit()
       }}
       onKeyDown={(e) => {
-        // 中文输入法用 Enter 选词时不要顺带提交表单
+        // 输入法选词回车不提交表单。
         if (e.key === "Enter" && e.nativeEvent.isComposing) e.preventDefault()
       }}
     >

@@ -30,18 +30,12 @@ import { useLayoutStore } from "@/stores/layoutStore"
 type SortField = "price" | "change" | "market_value" | "circulation_value" | "added_at"
 type SortDir = "asc" | "desc"
 
-/** Pair a watchlist item with its realtime quote. */
 interface RichStock extends WatchlistItem {
   quote: RealtimeQuote | undefined
 }
 
 /**
- * 自选股。
- *
- * 放进网格时（带 `leafId` / `layoutId`）：点某只票只是把工作区当前标的换掉——跟随中的
- * 看盘格（个股详情 / 五档 / 下单 / 关键指标 / 所属板块）一起换票，解绑固定的格子不动。
- *
- * 作为独立页面（侧栏「自选」）时没有别的格子可看，K 线就在本页内开。
+ * 自选股：网格内点击只更新工作区当前标的；独立页面模式下在页内打开 K 线。
  */
 export default function WatchlistView({
   leafId,
@@ -54,27 +48,24 @@ export default function WatchlistView({
   const addWatchlist = useAddWatchlist()
   const deleteWatchlist = useDeleteWatchlist()
 
-  // 独立页面模式的 K 线（网格模式下由跟随中的看盘格显示，不用这份状态）
   const [pageKline, setPageKline] = useState<{ symbol: string; name: string } | null>(null)
   const selectStock = useLayoutStore((s) => s.selectStock)
 
   const openStock = useCallback(
     (code: string, name: string) => {
-      // 独立页面（侧栏「自选」）没有别的格子可看，K 线就地开
       if (!layoutId || !leafId) {
         setPageKline({ symbol: code, name })
         return
       }
-      // 网格里：只换工作区当前标的，跟随中的看盘格一起换票
       selectStock(code, name)
     },
     [layoutId, leafId, selectStock]
   )
 
-  // ── Real-time quotes via streams（内部按 60 一片拆成多条 SSE） ──
+  // 实时行情（内部按 60 只一片拆分 SSE）
   const [quotesMap, setQuotesMap] = useState<Map<string, RealtimeQuote>>(new Map())
   const [quoteTick, setQuoteTick] = useState(0)
-  // 行情流断开时给一句明确的话：以前是静默失败，行里只剩「—」，看着像数据源没数
+  // 行情流断开时明确提示，避免行内只剩「—」。
   const [streamError, setStreamError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -102,16 +93,13 @@ export default function WatchlistView({
     )
   }, [items])
 
-  // ── Add-stock search ──
   const [showAdd, setShowAdd] = useState(false)
   const [addQuery, setAddQuery] = useState("")
   const [addResults, setAddResults] = useState<StockSearchItem[]>([])
   const [addSearching, setAddSearching] = useState(false)
 
-  // ── Local search ──
   const [localSearch, setLocalSearch] = useState("")
 
-  // ── Sort ──
   const [sortField, setSortField] = useState<SortField>("added_at")
   const [sortDir, setSortDir] = useState<SortDir>("desc")
 
@@ -153,7 +141,6 @@ export default function WatchlistView({
     [addWatchlist]
   )
 
-  // ── Build rich list + sort ──
   const richList = useMemo((): RichStock[] => {
     return items.map((item) => ({
       ...item,
@@ -165,7 +152,6 @@ export default function WatchlistView({
   const sorted = useMemo(() => {
     let list = richList
 
-    // Local search filter
     if (localSearch.trim()) {
       const q = localSearch.trim().toLowerCase()
       list = list.filter(
@@ -173,7 +159,6 @@ export default function WatchlistView({
       )
     }
 
-    // Sort
     const dir = sortDir === "asc" ? 1 : -1
     return [...list].sort((a, b) => {
       const getVal = (s: RichStock): number => {
@@ -296,7 +281,7 @@ export default function WatchlistView({
             {isLoading ? (
               <DataLoading size="table" rows={6} label="加载自选股…" />
             ) : error && items.length === 0 ? (
-              // 请求失败不能落进「还没有自选股」：那会让用户以为自选被清空了。
+              // 请求失败要与「还没有自选股」区分开。
               <DataError
                 size="panel"
                 title="自选股加载失败"
@@ -396,8 +381,6 @@ export default function WatchlistView({
   )
 }
 
-// ── SortHeader ──
-
 function SortHeader({
   label,
   field,
@@ -438,8 +421,6 @@ function SortHeader({
     </th>
   )
 }
-
-// ── StockRow ──
 
 function StockRow({
   quote,

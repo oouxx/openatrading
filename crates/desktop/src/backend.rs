@@ -209,7 +209,7 @@ impl Backend {
         })
     }
 
-    /// 直接建立会话事件订阅与命令通道（替代原来的本地 WebSocket 连接）。
+    /// 建立会话事件订阅与命令通道。
     pub fn connect_chat(&self, session_id: String) -> ChatHandle {
         let (event_tx, event_rx) = mpsc::unbounded_channel::<Value>();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<DirectChatCmd>();
