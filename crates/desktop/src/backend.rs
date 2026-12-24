@@ -5,8 +5,7 @@
 //! GPUI 的前台 executor 不带 Tokio reactor，所有异步 / 阻塞任务仍放到专属
 //! Tokio runtime 里执行，结果通过 oneshot / mpsc 通道回到 GPUI 侧。
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::Result;
 use axum::extract::{Path, State};
@@ -323,18 +322,6 @@ impl Backend {
         )
     }
 
-    pub fn kline(
-        &self,
-        symbol: String,
-        period: String,
-        count: u32,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(
-            async move { handlers::get_kline_data(&state, &symbol, &period, count).await },
-        )
-    }
-
     // ── 行情视图 ──────────────────────────────────────────────────────────
 
     pub fn overview(
@@ -433,12 +420,6 @@ impl Backend {
                 .map_err(|e: anyhow::Error| e.to_string())?;
             handlers::get_stock_fund_flow_data(&state, order, limit).await
         })
-    }
-
-    pub fn dragon_tiger_detail(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.dragon_tiger_detail_for(None)
     }
 
     pub fn dragon_tiger_detail_for(
@@ -1249,10 +1230,6 @@ enum DirectChatCmd {
 }
 
 impl ChatCommands {
-    pub fn send_prompt(&self, text: &str) -> Result<(), String> {
-        self.send_prompt_with_attachments(text, Vec::new(), Vec::new())
-    }
-
     pub fn send_prompt_with_attachments(
         &self,
         text: &str,
@@ -1481,7 +1458,6 @@ async fn bootstrap_gateway() -> Result<Arc<AppState>> {
         cache: openatrading_web::cache::new_cache(),
         in_flight: openatrading_web::cache::InFlightRequests::new(),
         market_hub: openatrading_web::market_stream::MarketStreamHub::new(),
-        forward_tasks: Mutex::new(HashMap::new()),
         automation: automation_hub,
         app_secret: None,
     }))

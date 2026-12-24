@@ -101,15 +101,12 @@ pub enum Block {
     ToolCall(ToolCallBlock),
     SystemNotice(NoticeBlock),
     File {
-        id: String,
         name: String,
         size: u64,
     },
     Image {
-        id: String,
         mime_type: String,
         data: Option<String>,
-        url: Option<String>,
         path: Option<String>,
     },
     PermissionRequest {
@@ -687,27 +684,6 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
     }
 }
 
-pub fn append_user_turn(turns: &mut Vec<Turn>, text: &str, files: &[String]) -> u64 {
-    let mut turn = Turn::new(Role::User, TurnStatus::Complete);
-    for name in files {
-        turn.blocks.push(Block::File {
-            id: format!("blk-{}", next_id()),
-            name: name.clone(),
-            size: 0,
-        });
-    }
-    if !text.is_empty() {
-        turn.blocks.push(Block::Text {
-            id: format!("blk-{}", next_id()),
-            content: text.to_string(),
-            streaming: false,
-        });
-    }
-    let id = turn.id;
-    turns.push(turn);
-    id
-}
-
 /// 乐观追加一条带附件的用户回合，便于发送后立即在对话里看到附件。
 pub fn append_user_turn_with_attachments(
     turns: &mut Vec<Turn>,
@@ -718,13 +694,11 @@ pub fn append_user_turn_with_attachments(
     let mut turn = Turn::new(Role::User, TurnStatus::Complete);
     for image in images {
         turn.blocks.push(Block::Image {
-            id: format!("blk-{}", next_id()),
             mime_type: image
                 .mime_type
                 .clone()
                 .unwrap_or_else(|| "image/*".to_string()),
             data: image.data.clone(),
-            url: None,
             path: image.path.clone(),
         });
     }
@@ -745,11 +719,7 @@ pub fn append_user_turn_with_attachments(
             .and_then(|p| std::fs::metadata(p).ok())
             .map(|m| m.len())
             .unwrap_or(0);
-        turn.blocks.push(Block::File {
-            id: format!("blk-{}", next_id()),
-            name,
-            size,
-        });
+        turn.blocks.push(Block::File { name, size });
     }
     if !text.is_empty() {
         turn.blocks.push(Block::Text {
@@ -821,20 +791,17 @@ pub fn history_to_turns(messages: &[Value]) -> Vec<Turn> {
                     }
                     "image" => {
                         turn.blocks.push(Block::Image {
-                            id: format!("blk-{}", next_id()),
                             mime_type: b
                                 .get("mimeType")
                                 .and_then(Value::as_str)
                                 .unwrap_or("image/png")
                                 .to_string(),
                             data: b.get("data").and_then(Value::as_str).map(str::to_string),
-                            url: b.get("url").and_then(Value::as_str).map(str::to_string),
                             path: b.get("path").and_then(Value::as_str).map(str::to_string),
                         });
                     }
                     "file" => {
                         turn.blocks.push(Block::File {
-                            id: format!("blk-{}", next_id()),
                             name: b
                                 .get("name")
                                 .and_then(Value::as_str)
@@ -863,9 +830,4 @@ pub fn parse_history(value: &Value) -> Vec<Turn> {
         .as_array()
         .map(|items| history_to_turns(items))
         .unwrap_or_default()
-}
-
-/// 从事件 JSON 里读出 `seq`（无则 0）。
-pub fn event_seq(value: &Value) -> u64 {
-    value.get("seq").and_then(Value::as_u64).unwrap_or(0)
 }

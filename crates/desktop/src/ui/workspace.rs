@@ -19,8 +19,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use gpui_kit::base::TestSupportExt as _;
-
 use crate::backend::Backend;
 use crate::chat_store::ChatStore;
 use crate::layout::{
@@ -59,7 +57,6 @@ struct StockHit {
 
 pub struct WorkspaceView {
     backend: Arc<Backend>,
-    chat_store: Entity<ChatStore>,
     active_stock: Entity<ActiveStockState>,
     layout_model: Entity<LayoutModel>,
     chat_view: Entity<ChatView>,
@@ -104,7 +101,6 @@ impl WorkspaceView {
         );
         let mut view = Self {
             backend,
-            chat_store,
             active_stock,
             layout_model,
             chat_view,

@@ -11,7 +11,6 @@ use serde_json::Value;
 use crate::backend::{Backend, ChatCommands};
 use crate::chat_model::{
     append_user_turn_with_attachments, apply_event, parse_history, ChatSession, Role, Turn,
-    TurnStatus,
 };
 
 static NEW_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -20,7 +19,6 @@ static NEW_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 pub struct SlashCommand {
     pub name: String,
     pub description: String,
-    pub command_type: String,
 }
 
 pub struct ChatStore {
@@ -115,12 +113,6 @@ impl ChatStore {
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string(),
-                                command_type: item
-                                    .get("command_type")
-                                    .or_else(|| item.get("commandType"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
                             })
                         })
                         .collect()
@@ -132,11 +124,6 @@ impl ChatStore {
             });
         })
         .detach();
-    }
-
-    pub fn active_session(&self) -> Option<&ChatSession> {
-        let active = self.active.as_ref()?;
-        self.sessions.iter().find(|s| &s.id == active)
     }
 
     pub fn active_turns(&self) -> &[Turn] {
@@ -312,11 +299,6 @@ impl ChatStore {
         .detach();
     }
 
-    /// 发送一条消息（支持以 `/` 开头的会话级命令与技能斜杠命令）。
-    pub fn send_prompt(&mut self, text: String, cx: &mut Context<Self>) -> Result<(), String> {
-        self.send_prompt_with_attachments(text, Vec::new(), Vec::new(), cx)
-    }
-
     /// 发送一条带图片 / 文件附件的消息。
     pub fn send_prompt_with_attachments(
         &mut self,
@@ -449,9 +431,4 @@ impl ChatStore {
     pub fn streaming_ids(&self) -> Vec<String> {
         self.streaming.iter().cloned().collect()
     }
-}
-
-/// 供渲染层读取激活会话是否在流式中。
-pub fn turns_in_progress(turns: &[Turn]) -> bool {
-    turns.iter().any(|t| t.status == TurnStatus::InProgress)
 }

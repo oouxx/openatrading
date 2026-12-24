@@ -1306,12 +1306,6 @@ impl ShortcutModel {
         cx.notify();
     }
 
-    pub fn set_combo(&mut self, layout_id: &str, combo: Option<String>, cx: &mut Context<Self>) {
-        self.combos.insert(layout_id.to_string(), combo);
-        self.save();
-        cx.notify();
-    }
-
     pub fn cancel_recording(&mut self, cx: &mut Context<Self>) {
         self.recording = None;
         self.recording_error = None;

@@ -1,7 +1,5 @@
 //! 展示格式化工具，口径与 Web 前端 `lib/format.ts` 一致。
 
-use gpui::Hsla;
-
 pub fn fmt_money(v: f64) -> String {
     if !v.is_finite() {
         return "—".into();
@@ -48,22 +46,6 @@ pub fn fmt_pct(v: f64) -> String {
     format!("{}{:.2}%", if v >= 0. { "+" } else { "" }, v)
 }
 
-pub fn fmt_pct_unsigned(v: f64) -> String {
-    if !v.is_finite() {
-        return "—".into();
-    }
-    format!("{:.2}%", v)
-}
-
-pub fn pct_color(cx: &gpui::App, v: Option<f64>) -> Hsla {
-    use gpui_kit::component::ActiveTheme as _;
-    match v {
-        Some(x) if x > 0.0 => cx.theme().chart_bullish,
-        Some(x) if x < 0.0 => cx.theme().chart_bearish,
-        _ => cx.theme().foreground,
-    }
-}
-
 pub fn fmt_compact(value: Option<f64>) -> String {
     let Some(v) = value.filter(|v| v.is_finite() && *v != 0.0) else {
         return "—".into();
@@ -80,13 +62,6 @@ pub fn fmt_compact(value: Option<f64>) -> String {
     }
 }
 
-pub fn num(v: Option<f64>, digits: usize) -> String {
-    match v {
-        Some(x) if x.is_finite() => format!("{:.*}", digits, x),
-        _ => "—".into(),
-    }
-}
-
 pub fn fmt_price(v: Option<f64>) -> String {
     match v {
         Some(x) if x.is_finite() && x > 0.0 => format!("{:.2}", x),
@@ -94,43 +69,8 @@ pub fn fmt_price(v: Option<f64>) -> String {
     }
 }
 
-pub fn fmt_qty(v: f64) -> String {
-    if !v.is_finite() {
-        "—".into()
-    } else {
-        format!("{:.0}", v)
-    }
-}
-
 pub fn format_trade_time(value: &str) -> String {
     value.replace('T', " ").chars().take(16).collect()
-}
-
-pub fn format_relative_time(iso: &str) -> String {
-    let normalized = iso.replace(' ', "T");
-    let Ok(at) = chrono::DateTime::parse_from_rfc3339(&normalized) else {
-        return iso.replace('T', " ").chars().take(16).collect();
-    };
-    let at = at.with_timezone(&chrono::Local);
-    let now = chrono::Local::now();
-    let elapsed = now.signed_duration_since(at);
-    let secs = elapsed.num_seconds();
-    if secs >= 0 && secs < 60 {
-        return "刚刚".into();
-    }
-    if secs >= 0 && secs < 3600 {
-        return format!("{} 分钟前", secs / 60);
-    }
-    if at.date_naive() == now.date_naive() {
-        return at.format("%H:%M").to_string();
-    }
-    let yesterday = (now.date_naive() - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
-    if at.format("%Y-%m-%d").to_string() == yesterday {
-        return format!("昨天 {}", at.format("%H:%M"));
-    }
-    at.format("%m-%d %H:%M").to_string()
 }
 
 pub fn format_file_size(size: u64) -> String {

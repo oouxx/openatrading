@@ -186,7 +186,6 @@ struct RoleEntry {
     name: String,
     display_name: String,
     readonly: bool,
-    initial_capital: f64,
 }
 
 impl RoleEntry {
@@ -2762,15 +2761,10 @@ fn parse_roles(value: &Value) -> Vec<RoleEntry> {
                         .get("readonly")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let initial_capital = item
-                        .get("initial_capital")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(1_000_000.);
                     Some(RoleEntry {
                         name,
                         display_name,
                         readonly,
-                        initial_capital,
                     })
                 })
                 .collect()

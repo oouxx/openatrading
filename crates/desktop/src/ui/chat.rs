@@ -1169,7 +1169,7 @@ fn render_thinking_block(
     let c = palette(cx);
     let default_open = streaming;
     let open = toggles.get(key).copied().unwrap_or(default_open);
-    let mut trigger = h_flex()
+    let trigger = h_flex()
         .id(SharedString::from(format!("{key}-trigger")))
         .w_full()
         .gap(px(6.))
@@ -1703,7 +1703,6 @@ fn render_basic_block(
         Block::Image {
             mime_type,
             data,
-            url: _,
             path,
             ..
         } => {
@@ -1865,7 +1864,6 @@ fn render_answer_text(blocks: &[Block]) -> String {
 fn render_unit_static(
     unit: &RenderUnit,
     session_id: Option<&str>,
-    is_streaming: bool,
     toggles: &HashMap<String, bool>,
     weak: &WeakEntity<ChatView>,
     cx: &mut App,
@@ -1962,7 +1960,6 @@ fn render_unit_static(
                     weak,
                     cx,
                 ));
-                group_idx += 1;
             }
 
             if unit.complete {
@@ -2169,7 +2166,6 @@ impl Render for ChatView {
 
         let weak = cx.weak_entity();
         let units_snapshot = Rc::new(units);
-        let total_units = units_snapshot.len();
         let toggles_snapshot = Rc::new(self.ui_toggles.clone());
         let active_snapshot = active_id.clone();
         let message_scroller = MessageScroller::new(
@@ -2179,11 +2175,9 @@ impl Render for ChatView {
                 let Some(unit) = units_snapshot.get(ix) else {
                     return div().into_any_element();
                 };
-                let is_streaming = streaming && ix + 1 == total_units;
                 let row = render_unit_static(
                     unit,
                     active_snapshot.as_deref(),
-                    is_streaming,
                     &toggles_snapshot,
                     &weak,
                     cx,
@@ -2338,50 +2332,4 @@ fn mime_for_name(name: &str) -> String {
         _ => "application/octet-stream",
     }
     .to_string()
-}
-
-fn notice_text(notice: &NoticeBlock) -> (String, String) {
-    match notice.kind.as_str() {
-        "retry" => {
-            let attempt = match (notice.attempt, notice.max_attempts) {
-                (Some(a), Some(m)) => format!(" {a}/{m}"),
-                (Some(a), None) => format!(" {a}"),
-                _ => String::new(),
-            };
-            let text = if notice.detail.is_empty() {
-                format!("请求失败，正在重试{attempt}…")
-            } else {
-                format!("{}，正在重试{attempt}…", notice.detail)
-            };
-            ("重试".into(), text)
-        }
-        "compaction" => {
-            let label = if notice.status == "active" {
-                "压缩上下文…"
-            } else if notice.status == "error" {
-                "压缩上下文失败"
-            } else {
-                "已压缩上下文"
-            };
-            (label.into(), notice.detail.clone())
-        }
-        "turn" => ("工具结果".into(), notice.detail.clone()),
-        _ => {
-            if notice.is_error {
-                ("错误".into(), notice.detail.clone())
-            } else {
-                ("提示".into(), notice.detail.clone())
-            }
-        }
-    }
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max).collect();
-        out.push('…');
-        out
-    }
 }

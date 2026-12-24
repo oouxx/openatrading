@@ -2,7 +2,7 @@ name: Release
 
 # 一次发版 = 一次 workflow：
 #   1. Linux 每个架构一个 job：先构建 CLI 再构建 GPUI 桌面端，共享 target/ 增量编译；
-#   2. macOS 只构建 Apple Silicon（aarch64）：CLI + GPUI 桌面端，打包 .app / DMG / 更新包；
+#   2. macOS 只构建 Apple Silicon（aarch64）：GPUI 桌面端，打包 .app / DMG / 更新包；
 #   3. Windows 只构建 GPUI 桌面端（默认关闭，可通过 workflow_dispatch 或 vars.WINDOWS_BUILD 打开）；
 #   4. latest.json 在 publish-release 统一生成，Mac DMG 同步到 Homebrew tap。
 #
@@ -25,7 +25,7 @@ on:
         type: boolean
         default: true
       macos:
-        description: 构建 macOS（CLI + GPUI 桌面端 DMG）
+        description: 构建 macOS（GPUI 桌面端 DMG）
         type: boolean
         default: true
       windows:
@@ -149,7 +149,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # ── macOS：native aarch64，CLI + GPUI 桌面端 + DMG ───────────────
+  # ── macOS：native aarch64，GPUI 桌面端 + DMG ─────────────────────
   build-macos:
     needs: meta
     if: github.event_name == 'push' || inputs.macos
@@ -162,22 +162,12 @@ jobs:
         with:
           workspaces: . -> target
           shared-key: macos-15
-      - name: 构建 CLI
-        env:
-          GIT_VERSION: ${{ github.ref_name }}
-        run: cargo build --release -p openatrading-cli --target aarch64-apple-darwin
       - name: 构建 GPUI 桌面端
         run: cargo build --release -p openatrading-desktop --target aarch64-apple-darwin
       - name: 打包 .app / DMG / 更新包
         env:
           V: ${{ needs.meta.outputs.version }}
         run: bash scripts/package-macos.sh target/aarch64-apple-darwin/release/openatrading-desktop "$V"
-      - name: 收集产物
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp target/aarch64-apple-darwin/release/openatrading dist/openatrading-aarch64-apple-darwin
-          ls -l dist
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -235,8 +225,7 @@ jobs:
           set -euo pipefail
           ls -l dist
           chmod +x dist/openatrading-x86_64-unknown-linux-gnu \
-            dist/openatrading-aarch64-unknown-linux-gnu \
-            dist/openatrading-aarch64-apple-darwin 2>/dev/null || true
+            dist/openatrading-aarch64-unknown-linux-gnu 2>/dev/null || true
       - name: 生成更新清单 latest.json
         env:
           V: ${{ needs.meta.outputs.version }}

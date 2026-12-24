@@ -87,7 +87,6 @@ pub fn parse_kline_candles(value: &Value, _period: &str) -> Vec<KlineCandle> {
 
 #[derive(Clone, Debug)]
 struct IntradayPoint {
-    time: i64,
     candle: Option<KlineCandle>,
     avg: Option<f64>,
 }
@@ -120,7 +119,6 @@ enum Derived {
 #[derive(Clone)]
 struct PaintSnapshot {
     period: String,
-    symbol: String,
     derived: Derived,
     hover: Option<usize>,
     visible_count: Option<usize>,
@@ -683,7 +681,7 @@ fn build_intraday(candles: &[KlineCandle], symbol: &str, preclose: Option<f64>) 
                     c.close
                 }
             });
-            grid.push(IntradayPoint { time, candle, avg });
+            grid.push(IntradayPoint { candle, avg });
         }
     } else {
         for c in day_candles {
@@ -696,7 +694,6 @@ fn build_intraday(candles: &[KlineCandle], symbol: &str, preclose: Option<f64>) 
                 c.close
             };
             grid.push(IntradayPoint {
-                time: c.time,
                 avg: Some(avg),
                 candle: Some(c),
             });
@@ -749,7 +746,6 @@ fn build_kline(candles: &[KlineCandle]) -> KlineData {
 #[derive(Clone, Copy)]
 struct ChartGeom {
     left: f32,
-    right: f32,
     plot_w: f32,
     plot_h: f32,
     main_h: f32,
@@ -771,7 +767,6 @@ impl ChartGeom {
         let vol_bottom = vol_top + vol_h;
         Self {
             left,
-            right,
             plot_w: (width - left - right).max(40.),
             plot_h,
             main_h,
@@ -790,7 +785,6 @@ impl Render for KlineChartView {
         let ma_legend = self.render_ma_legend(c, dark);
         let snapshot = PaintSnapshot {
             period: self.period.clone(),
-            symbol: self.symbol.clone(),
             derived: self.derived.clone(),
             hover: self.hover,
             visible_count: self.visible_count,

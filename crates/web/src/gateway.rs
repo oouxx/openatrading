@@ -66,7 +66,6 @@ impl Gateway {
             cache: cache::new_cache(),
             in_flight: cache::InFlightRequests::new(),
             market_hub: market_stream::MarketStreamHub::new(),
-            forward_tasks: std::sync::Mutex::new(std::collections::HashMap::new()),
             automation: config.automation,
             app_secret: config
                 .app_secret

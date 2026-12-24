@@ -1997,33 +1997,6 @@ pub async fn delete_session_data(
     }
 }
 
-/// PATCH /api/ai/sessions/:id — rename a session
-pub async fn rename_session_data(id: &str, new_name: &str) -> Result<serde_json::Value, String> {
-    let path = crate::chat::find_session_file(id).ok_or_else(|| "not found".to_string())?;
-    if !path.exists() {
-        return Err("not found".to_string());
-    }
-
-    let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let mut lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return Err("empty session file".to_string());
-    }
-
-    let mut header: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(lines[0]).map_err(|e| e.to_string())?;
-    header.insert(
-        "name".to_string(),
-        serde_json::Value::String(new_name.to_string()),
-    );
-
-    let new_header = serde_json::to_string(&header).map_err(|e| e.to_string())?;
-    lines[0] = &new_header;
-
-    std::fs::write(&path, lines.join("\n")).map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({"ok": true}))
-}
-
 /// GET /api/ai/sessions/:id/tool-results/:tool_call_id — fetch full tool result content
 pub async fn get_tool_result_data(
     session_id: &str,

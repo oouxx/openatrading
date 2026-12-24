@@ -86,7 +86,6 @@ export const roleKeys = {
   pnlCalendar: (name: string, from: string, to: string, granularity: string) =>
     [...rolePnlCalendarScope(name), from, to, granularity] as const,
   tradesScope: roleTradesScope,
-  pnlHistory: (name: string, days: number) => [...rolePnlHistoryScope(name), days] as const,
   pnlHistoryScope: rolePnlHistoryScope,
   history: (name: string, limit: number) => [...roleHistoryScope(name), limit] as const,
   historyScope: roleHistoryScope,

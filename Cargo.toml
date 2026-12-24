@@ -32,7 +32,6 @@ pi-extensions = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.24" }
 pi-ai = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.24" }
 pi-agent-core = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.24" }
 pi-coding-agent = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.24" }
-ahash = { version = "0.8", features = ["serde"] }
 lru = "0.12"
 
 [workspace.lints.clippy]

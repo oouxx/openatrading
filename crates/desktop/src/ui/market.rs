@@ -436,10 +436,9 @@ impl MarketView {
             picker,
             window,
             |this, _, event: &DatePickerEvent, _window, cx| {
-                if let DatePickerEvent::Change(datetime) = event {
-                    if let Some(date) = datetime.format("%Y-%m-%d") {
-                        this.select_dragon_date(date.to_string(), cx);
-                    }
+                let DatePickerEvent::Change(datetime) = event;
+                if let Some(date) = datetime.format("%Y-%m-%d") {
+                    this.select_dragon_date(date.to_string(), cx);
                 }
             },
         )
@@ -6448,14 +6447,4 @@ fn first_replay_day(value: &Value) -> Option<String> {
         }
     }
     None
-}
-
-fn exchange_suffix(code: &str) -> &'static str {
-    let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
-    match digits.get(..3) {
-        Some("600") | Some("601") | Some("603") | Some("605") | Some("688") => "SS",
-        Some("000") | Some("001") | Some("002") | Some("003") | Some("300") | Some("301") => "SZ",
-        Some("430") | Some("830") | Some("870") | Some("920") => "BJ",
-        _ => "SZ",
-    }
 }

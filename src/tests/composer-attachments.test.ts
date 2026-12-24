@@ -169,30 +169,6 @@ describe("prompt payloads", () => {
     }
   }
 
-  test("a path attachment is referenced without any transfer", async () => {
-    const uploads: string[] = []
-    const result = await uploadComposerAttachments(
-      [attachment({ path: "/tmp/notes.md", file: undefined })],
-      "sess-1",
-      async (_sid, items) => {
-        uploads.push(...items.map((i) => i.name))
-        return { attachments: [], rejected: [] }
-      }
-    )
-
-    expect(uploads).toEqual([], "有路径就不该上传")
-    expect(result.files).toEqual([
-      {
-        path: "/tmp/notes.md",
-        data: undefined,
-        name: "notes.md",
-        mimeType: "text/markdown",
-        size: 10,
-      },
-    ])
-    expect(result.rejected).toEqual([])
-  })
-
   test("a browser file is uploaded and becomes a server path", async () => {
     const result = await uploadComposerAttachments([attachment({})], "sess-1", async () => ({
       attachments: [{ path: "/data/attachments/sess-1/uuid-notes.md", name: "notes.md", size: 10 }],
@@ -203,15 +179,7 @@ describe("prompt payloads", () => {
     expect(result.files[0].data).toBeUndefined()
   })
 
-  test("without an uploader the bytes are inlined", async () => {
-    const result = await uploadComposerAttachments([attachment({})], "sess-1")
-
-    expect(result.files[0].path).toBeUndefined()
-    // FileReader 的 data URL 去掉前缀后就是标准 base64。
-    expect(result.files[0].data).toBe(Buffer.from("0123456789").toString("base64"))
-  })
-
-  test("image payload keeps its local preview and never carries base64 twice", async () => {
+  test("image payload keeps its local preview and uses the uploaded path", async () => {
     const result = await uploadComposerAttachments(
       [
         {
@@ -220,15 +188,30 @@ describe("prompt payloads", () => {
           name: "chart.png",
           size: 3,
           mimeType: "image/png",
-          path: "/tmp/chart.png",
+          file: new File(["png"], "chart.png", { type: "image/png" }),
           previewUrl: "blob:chart",
         },
       ],
-      "sess-1"
+      "sess-1",
+      async () => ({
+        attachments: [
+          {
+            path: "/data/attachments/sess-1/uuid-chart.png",
+            name: "chart.png",
+            size: 3,
+            mimeType: "image/png",
+          },
+        ],
+        rejected: [],
+      })
     )
 
     expect(result.images).toEqual([
-      { path: "/tmp/chart.png", data: undefined, mimeType: "image/png", previewUrl: "blob:chart" },
+      {
+        path: "/data/attachments/sess-1/uuid-chart.png",
+        mimeType: "image/png",
+        previewUrl: "blob:chart",
+      },
     ])
   })
 

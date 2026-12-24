@@ -564,35 +564,6 @@ fn stale_json_with_generated_at(cached: String, generated_at: i64) -> serde_json
     value
 }
 
-/// Fetch a JSON value from cache or call `fetch` to populate it.
-///
-/// Unlike `get_or_fetch`, this works with any Serialize type and returns
-/// `Json<Value>` directly, eliminating the `to_string` → `from_str` round-trip.
-///
-/// # Errors
-/// Returns `StatusCode` if the fetch function fails.
-pub async fn get_or_fetch_json<F, Fut, T>(
-    cache: &AppCache,
-    key: &str,
-    policy: CachePolicy,
-    fetch: F,
-) -> Result<Json<serde_json::Value>, StatusCode>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<T, StatusCode>>,
-    T: serde::Serialize,
-{
-    if let Some(cached) = get(cache, key) {
-        return Ok(Json(serde_json::from_str(&cached).unwrap_or_default()));
-    }
-
-    let value = fetch().await?;
-    let json_string = serde_json::to_string(&value).unwrap_or_default();
-    let json_value: serde_json::Value = serde_json::from_str(&json_string).unwrap_or_default();
-    set(cache, key, &json_string, policy);
-    Ok(Json(json_value))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

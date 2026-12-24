@@ -8,13 +8,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use openatrading_core::api::Client as ApiClient;
 use openatrading_core::commands::{CommandSpec, CommandType};
 use openatrading_core::skills::SkillEntry;
 use openatrading_core::skills::SkillRequest;
 use openatrading_core::utils::attachments::split_attachment_wrapper;
 
-use crate::web::OverviewResponse;
 use crate::AppState;
 
 /// Find a session JSONL file by session ID.
@@ -399,54 +397,6 @@ pub async fn get_ai_roles(
         .await
         .map(Json)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-}
-
-pub async fn fetch_super_stock_json(api: &ApiClient) -> Option<String> {
-    match api.stock_pool.fetch_super_stock().await {
-        Ok(stocks) if !stocks.is_empty() => serde_json::to_string(&stocks).ok(),
-        _ => None,
-    }
-}
-
-/// Fetch overview data from the API client.
-///
-/// # Errors
-/// Returns an error if the API request fails.
-pub async fn fetch_overview_data(api: &ApiClient) -> anyhow::Result<OverviewResponse> {
-    let overview = api.market_overview.fetch_market_overview().await?;
-
-    let ratio = f64::from(overview.rise_count) / f64::from(overview.fall_count.max(1));
-    let risk_level = if ratio < 0.8 && overview.bomb_rate > 0.3 {
-        "高"
-    } else if ratio < 1.2 || overview.bomb_rate > 0.2 {
-        "中"
-    } else {
-        "低"
-    };
-
-    let decision_summary = format!(
-        "风险等级：{}；上涨{}家，下跌{}家，涨停{}只，跌停{}只",
-        risk_level,
-        overview.rise_count,
-        overview.fall_count,
-        overview.limit_up_count,
-        overview.limit_down_count,
-    );
-
-    Ok(OverviewResponse {
-        date: openatrading_core::utils::time::beijing_now()
-            .format("%Y-%m-%d %H:%M")
-            .to_string(),
-        rise_count: overview.rise_count,
-        fall_count: overview.fall_count,
-        limit_up_count: overview.limit_up_count,
-        limit_down_count: overview.limit_down_count,
-        bomb_rate: overview.bomb_rate,
-        risk_level: risk_level.to_string(),
-        decision_summary,
-        market_temperature: overview.market_temperature,
-        yesterday_limit_up_avg_pcp: overview.yesterday_limit_up_avg_pcp,
-    })
 }
 
 // ── Slash command execution ────────────────────────────────────────────

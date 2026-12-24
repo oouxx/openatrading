@@ -75,23 +75,6 @@ pub fn pick_symbol_payload(payload: &Value, symbol: &str) -> Option<Value> {
     None
 }
 
-pub fn encode_query(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-pub fn encode_path_segment(input: &str) -> String {
-    encode_query(input)
-}
-
 /// 把 A 股代码归一成 Yahoo 风格（与后端 `to_yahoo_symbol` 对齐的简化版）。
 pub fn normalize_symbol(input: &str) -> String {
     let trimmed = input.trim();

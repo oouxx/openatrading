@@ -51,18 +51,6 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 9] = [
-        SettingsTab::Appearance,
-        SettingsTab::Layouts,
-        SettingsTab::Agent,
-        SettingsTab::Skills,
-        SettingsTab::Extensions,
-        SettingsTab::Social,
-        SettingsTab::Mcp,
-        SettingsTab::Cache,
-        SettingsTab::About,
-    ];
-
     fn label(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "外观",

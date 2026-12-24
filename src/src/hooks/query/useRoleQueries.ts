@@ -6,8 +6,6 @@ import type {
   RolePosition,
   RoleAccount,
   RoleTrade,
-  RoleLog,
-  PnlHistoryResponse,
   PnlCalendarResponse,
   ClosedPosition,
 } from "@/stores/data"
@@ -60,30 +58,6 @@ export function useRoleTrades(name: string, limit = 100) {
     queryKey: roleKeys.trades(name, limit),
     queryFn: () => fetchJson<RoleTrade[]>(`/api/roles/${name}/trades?limit=${limit}`),
     staleTime: 30_000,
-    refetchOnWindowFocus: true,
-    enabled: !!name,
-  })
-}
-
-export function useRoleLogs(name: string) {
-  return useQuery({
-    queryKey: roleKeys.logs(name),
-    queryFn: () => fetchJson<RoleLog[]>(`/api/roles/${name}/logs`),
-    staleTime: 5 * 60 * 1000,
-    enabled: !!name,
-  })
-}
-
-export function useRolePnlHistory(name: string, days = 30) {
-  return useQuery({
-    queryKey: roleKeys.pnlHistory(name, days),
-    queryFn: async () => {
-      const res = await fetchJson<PnlHistoryResponse>(`/api/roles/${name}/pnl-history?days=${days}`)
-      return res.points
-    },
-    staleTime: 30_000,
-    // 曲线末点用实时行情估值，和持仓/账户保持同一量级的刷新频率。
-    refetchInterval: ROLE_SIDEBAR_REFRESH_MS,
     refetchOnWindowFocus: true,
     enabled: !!name,
   })

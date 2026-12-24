@@ -789,7 +789,6 @@ impl AppRoot {
         let model = self.layout_model.read(cx);
         if let Some(current) = model.maximized_pane.clone() {
             let target = Some(current);
-            drop(model);
             self.layout_model
                 .update(cx, |model, cx| model.toggle_maximized(target, cx));
             return;
@@ -798,7 +797,6 @@ impl AppRoot {
             .active_pane
             .clone()
             .or_else(|| model.active_leaves().first().map(|leaf| leaf.id.clone()));
-        drop(model);
         if let Some(target) = target {
             self.layout_model
                 .update(cx, |model, cx| model.toggle_maximized(Some(target), cx));

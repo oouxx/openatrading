@@ -5,8 +5,7 @@ import type { OrderBook } from "@/stores/data"
 type StreamSnapshot<T> = { symbol: string; data: T | null; error: string | null }
 
 /**
- * 盘口五档。走行情通道（Web 走 SSE、桌面端走 IPC Channel），
- * 交易时段每 3 秒一帧，休市时后端把节奏降到 30 秒。
+ * 盘口五档。走 SSE 行情通道，交易时段每 3 秒一帧，休市时后端把节奏降到 30 秒。
  *
  * 用订阅而不是轮询：下单弹窗开着的时候盘口必须跟着走；多个客户端看同一只票时
  * 后端由 MarketStreamHub 合并成一条上游轮询。

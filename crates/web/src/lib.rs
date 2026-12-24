@@ -52,11 +52,6 @@ pub struct AppState {
     ///
     /// 只用于 `/api/app/*` 的入口校验，**不是** API 鉴权：其余 `/api/*` 仍然开放。
     pub app_secret: Option<String>,
-    /// Desktop-only: sessions that already have a background event-forward task.
-    /// Guards against creating a new subscription + forward task on every
-    /// `send_prompt`, which would deliver every event N times (WebSocket path
-    /// relies on the actor's fan-out dropping dead subscriber channels).
-    pub forward_tasks: std::sync::Mutex<std::collections::HashMap<String, ()>>,
 }
 
 /// 唯一的 API 路由表。

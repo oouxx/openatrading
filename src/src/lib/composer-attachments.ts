@@ -13,9 +13,7 @@ export interface ComposerImageAttachment {
   size: number
   mimeType: string
   /** 浏览器选择/粘贴/拖拽拿到的文件。 */
-  file?: File
-  /** 已由调用方提供的本地路径：直接进 prompt，不上传字节。 */
-  path?: string
+  file: File
   /** 本地预览地址。 */
   previewUrl: string
 }
@@ -27,9 +25,7 @@ export interface ComposerFileAttachment {
   name: string
   size: number
   mimeType?: string
-  /** 同 [`ComposerImageAttachment`]：`file` 与 `path` 二选一。 */
-  file?: File
-  path?: string
+  file: File
 }
 
 export type ComposerAttachment = ComposerImageAttachment | ComposerFileAttachment
@@ -38,12 +34,6 @@ export function isImageAttachment(
   attachment: ComposerAttachment
 ): attachment is ComposerImageAttachment {
   return attachment.kind === "image"
-}
-
-export function isFileAttachment(
-  attachment: ComposerAttachment
-): attachment is ComposerFileAttachment {
-  return attachment.kind === "file"
 }
 
 /** pi-rs 能直接作为图片块消化的格式（SVG 等会走文本嵌入）。 */
@@ -213,68 +203,43 @@ export type AttachmentUploader = (
 ) => Promise<{ attachments: UploadedAttachment[]; rejected: { name: string; error: string }[] }>
 
 /**
- * File → 标准 base64（无 `data:` 前缀）。没有现成路径时内联用。
+ * 发送前上传附件，并转换为 pi-rs 需要的载荷。
  *
- * 用 `arrayBuffer()` + `btoa` 而不是 `FileReader`：前者在任何 JS 运行时都能
- * 用（测试跑在 Bun 里，没有 `FileReader`），也少一层事件回调。
- */
-export async function readFileAsBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  let binary = ""
-  const chunk = 0x8000
-  for (let offset = 0; offset < bytes.length; offset += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk))
-  }
-  return btoa(binary)
-}
-
-/**
- * 发送前把附件变成 pi-rs 需要的载荷。
- *
- * 三条路：
- *
- * 1. 有 `path`（桌面拖拽/选择器）→ 直接引用，**不经过任何传输**；
- * 2. 有 `file` 且给了上传器（Web 端）→ 上传换服务器路径（浏览器没有路径）；
- * 3. 有 `file` 但没有上传器（桌面粘贴）→ 内联 base64。
- *
- * 每个附件都必须先落在一个真实路径上（或内联），否则 `read` 工具读不到。
+ * 附件统一通过 `upload` 落盘换取服务端路径；每个附件都必须先落在一个真实路径上，
+ * 否则 `read` 工具读不到。
  */
 export async function uploadComposerAttachments(
   attachments: ComposerAttachment[],
   sessionId: string,
-  upload?: AttachmentUploader,
+  upload: AttachmentUploader,
   options?: AttachmentUploadOptions
 ): Promise<{ images: PromptImage[]; files: PromptFile[]; rejected: string[] }> {
   if (attachments.length === 0) return { images: [], files: [], rejected: [] }
 
-  const pending = attachments.filter((attachment) => !attachment.path && attachment.file)
   const uploadedByKey = new Map<string, UploadedAttachment>()
   const rejected: string[] = []
-
-  if (pending.length > 0 && upload) {
-    try {
-      const result = await upload(
-        sessionId,
-        pending.map((attachment) => ({
-          file: attachment.file as File,
-          name: attachment.name,
-          mimeType: attachment.mimeType,
-        })),
-        options
-      )
-      rejected.push(...result.rejected.map((item) => `「${item.name}」${item.error}`))
-      if (result.attachments.length === pending.length) {
-        pending.forEach((attachment, index) => {
-          const uploaded = result.attachments[index]
-          if (uploaded) uploadedByKey.set(attachment.id, uploaded)
-        })
-      } else if (result.rejected.length === 0) {
-        rejected.push("有附件未能上传，请重试")
-      }
-    } catch (e) {
-      const reason = e instanceof Error ? e.message : "上传失败"
-      return { images: [], files: [], rejected: [reason] }
+  try {
+    const result = await upload(
+      sessionId,
+      attachments.map((attachment) => ({
+        file: attachment.file,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+      })),
+      options
+    )
+    rejected.push(...result.rejected.map((item) => `「${item.name}」${item.error}`))
+    if (result.attachments.length === attachments.length) {
+      attachments.forEach((attachment, index) => {
+        const uploaded = result.attachments[index]
+        if (uploaded) uploadedByKey.set(attachment.id, uploaded)
+      })
+    } else if (result.rejected.length === 0) {
+      rejected.push("有附件未能上传，请重试")
     }
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : "上传失败"
+    return { images: [], files: [], rejected: [reason] }
   }
   if (rejected.length > 0) return { images: [], files: [], rejected }
 
@@ -282,36 +247,22 @@ export async function uploadComposerAttachments(
   const files: PromptFile[] = []
   for (const attachment of attachments) {
     const uploaded = uploadedByKey.get(attachment.id)
-    const path = attachment.path ?? uploaded?.path
-    let data: string | undefined
-    if (!path && attachment.file) {
-      try {
-        data = await readFileAsBase64(attachment.file)
-      } catch (e) {
-        rejected.push(e instanceof Error ? e.message : "读取失败")
-        continue
-      }
-    }
-    if (!path && !data) {
-      rejected.push(`「${attachment.name}」既没有路径也没有内容`)
+    if (!uploaded) {
+      rejected.push(`「${attachment.name}」上传失败`)
       continue
     }
-
     if (attachment.kind === "image") {
       images.push({
-        path,
-        data,
-        mimeType: uploaded?.mimeType || attachment.mimeType,
-        // 预览用本地 blob：消息里不再携带图片字节。
+        path: uploaded.path,
+        mimeType: uploaded.mimeType || attachment.mimeType,
         previewUrl: attachment.previewUrl,
       })
     } else {
       files.push({
-        path,
-        data,
+        path: uploaded.path,
         name: attachment.name,
-        mimeType: uploaded?.mimeType || attachment.mimeType,
-        size: uploaded?.size ?? attachment.size,
+        mimeType: uploaded.mimeType || attachment.mimeType,
+        size: uploaded.size ?? attachment.size,
       })
     }
   }

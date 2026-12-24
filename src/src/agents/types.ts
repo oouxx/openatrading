@@ -1,4 +1,4 @@
-// ── Transcript rendering data model (docs/agentTransport.md §5) ────────────
+// ── Transcript rendering data model ────────────────────────────────────────
 //
 // The frontend renders a conversation as a list of *turns*, each turn a list
 // of *blocks*. The WebSocket transport feeds transcript events into this model.

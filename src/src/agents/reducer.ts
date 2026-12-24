@@ -1,4 +1,4 @@
-// ── Pure transcript reducer (docs/agentTransport.md §5, §10.2, §16.1) ──────
+// ── Pure transcript reducer ────────────────────────────────────────────────
 //
 // `applyEvent` is a pure function: (turns, event) -> turns. Transport events
 // feed through it so the rendering logic stays single-sourced.
