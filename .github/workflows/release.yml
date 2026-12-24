@@ -1,12 +1,12 @@
 name: Release
 
 # 一次发版 = 一次 workflow：
-#   1. Linux 用矩阵并行构建 GPUI 桌面端（x86_64 用 ubuntu-latest，aarch64 用 ubuntu-24.04-arm）；
+#   1. Linux 只构建 x86_64 GPUI 桌面端；
 #   2. macOS 只构建 Apple Silicon（aarch64）：GPUI 桌面端，打包 .app / DMG / 更新包；
 #   3. Windows 只构建 GPUI 桌面端（随 tag 默认构建，可通过 workflow_dispatch 关闭）；
 #   4. latest.json 在 publish-release 统一生成，Mac DMG 同步到 Homebrew tap。
 #
-# CLI 由独立 workflow（release-cli.yml）只构建 Linux 版本并上传二进制。
+# CLI 由独立 workflow（release-cli.yml）只构建 Linux x86_64 版本并上传二进制。
 #
 # 产物去向：
 #   本仓库 release ← GPUI 桌面端产物（.dmg / .tar.gz / .zip）+ latest.json（CLI 由 release-cli.yml 上传）
@@ -67,28 +67,18 @@ jobs:
           echo "tag=v$V"     >> "$GITHUB_OUTPUT"
           echo "版本：v$V"
 
-  # ── Linux：GPUI 桌面端（x86_64 / aarch64 原生并行构建） ───────────
+  # ── Linux：GPUI 桌面端（仅 x86_64）────────────────────────────────
   build-linux:
     needs: meta
     if: github.event_name == 'push' || inputs.linux
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - archive_arch: x86_64
-            target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
-          - archive_arch: aarch64
-            target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-          shared-key: linux-${{ matrix.archive_arch }}
+          shared-key: linux-x86_64
       - name: 系统依赖（GPUI / 托盘）
         run: |
           sudo apt-get update
@@ -99,17 +89,17 @@ jobs:
             libxcb-xfixes0-dev libxcb-xkb-dev \
             libfontconfig1-dev libfreetype-dev
       - name: 构建 GPUI 桌面端
-        run: cargo build --release -p openatrading-desktop --target ${{ matrix.target }}
+        run: cargo build --release -p openatrading-desktop --target x86_64-unknown-linux-gnu
       - name: 收集产物
         run: |
           set -euo pipefail
           mkdir -p dist
-          tar -czf dist/openatrading-linux-${{ matrix.archive_arch }}.tar.gz \
-            -C target/${{ matrix.target }}/release openatrading-desktop
+          tar -czf dist/openatrading-linux-x86_64.tar.gz \
+            -C target/x86_64-unknown-linux-gnu/release openatrading-desktop
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-${{ matrix.archive_arch }}
+          name: linux-x86_64
           path: dist/*
           if-no-files-found: error
 

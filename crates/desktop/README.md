@@ -79,7 +79,7 @@ bash scripts/package-macos.sh target/release/openatrading-desktop "$VERSION"
 
 GitHub Actions 的 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 会：
 
-- 构建 Linux x86_64 / aarch64（桌面端 tar.gz，矩阵并行）、macOS aarch64（`.app.tar.gz` + DMG）、Windows x86_64（zip）；CLI 由独立的 `release-cli.yml` 只构建 Linux 版本；
+- 构建 Linux x86_64（桌面端 tar.gz）、macOS aarch64（`.app.tar.gz` + DMG）、Windows x86_64（zip）；CLI 由独立的 `release-cli.yml` 只构建 Linux x86_64；
 - 用 `scripts/generate-latest-json.sh` 生成 `latest.json` 并发布到 GitHub Release；
 - 将 macOS DMG 同步到 Homebrew tap 并更新 cask（需要 `TAP_GITHUB_TOKEN`）。
 

@@ -1,13 +1,13 @@
 name: Release CLI
 
-# CLI 独立 CI：只构建 Linux x86_64 / aarch64，随 tag 触发并上传二进制到同一 GitHub Release。
+# CLI 独立 CI：只构建 Linux x86_64，随 tag 触发并上传二进制到同一 GitHub Release。
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       build:
-        description: 构建 Linux CLI（x86_64 + aarch64）
+        description: 构建 Linux x86_64 CLI
         type: boolean
         default: true
 
@@ -40,38 +40,28 @@ jobs:
   build-cli:
     needs: meta
     if: github.event_name == 'push' || inputs.build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
-          - arch: aarch64
-            target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-          shared-key: cli-${{ matrix.arch }}
+          shared-key: cli-x86_64
       - name: 构建 CLI
         env:
           GIT_VERSION: ${{ github.ref_name }}
-        run: cargo build --release -p openatrading-cli --target ${{ matrix.target }}
+        run: cargo build --release -p openatrading-cli --target x86_64-unknown-linux-gnu
       - name: 收集产物
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/openatrading \
-            dist/openatrading-${{ matrix.target }}
+          cp target/x86_64-unknown-linux-gnu/release/openatrading \
+            dist/openatrading-x86_64-unknown-linux-gnu
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-${{ matrix.arch }}
+          name: cli-x86_64
           path: dist/*
           if-no-files-found: error
 

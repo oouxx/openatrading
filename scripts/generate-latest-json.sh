@@ -5,7 +5,6 @@
 #
 # dist 目录里应包含各平台的更新包：
 #   openatrading-darwin-aarch64.app.tar.gz   # macOS 只发 Apple Silicon
-#   openatrading-linux-aarch64.tar.gz
 #   openatrading-linux-x86_64.tar.gz
 #   openatrading-windows-x86_64.zip
 #
@@ -43,7 +42,6 @@ add_platform() {
 
 # macOS 只发 Apple Silicon。
 add_platform darwin-aarch64 openatrading-darwin-aarch64.app.tar.gz
-add_platform linux-aarch64 openatrading-linux-aarch64.tar.gz
 add_platform linux-x86_64 openatrading-linux-x86_64.tar.gz
 add_platform windows-x86_64 openatrading-windows-x86_64.zip
 

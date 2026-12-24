@@ -70,9 +70,8 @@ INSTALL_DIR=~/.local/bin bash install.sh   # 指定安装目录
 | 平台 | 资产名 |
 |------|--------|
 | Linux x86_64 | `openatrading-x86_64-unknown-linux-gnu` |
-| Linux aarch64 | `openatrading-aarch64-unknown-linux-gnu` |
 
-macOS 不提供 CLI / gateway，桌面客户端见下方安装说明。
+macOS 不提供 CLI / gateway，桌面客户端见下方安装说明；Linux 预编译 CLI/桌面端目前仅支持 x86_64。
 
 升级：`openatrading update`（同样走 Releases；`OPENATRADING_DL_SERVER` 可覆盖下载源）。
 

@@ -169,7 +169,12 @@ if [ "$MODE" = "desktop" ]; then
     echo "✅ 桌面客户端已安装到 /Applications/openatrading.app"
 
   elif [ "$UNAME_S" = "Linux" ]; then
-    ASSET_NAME="openatrading-linux-${ARCH}.tar.gz"
+    if [ "$ARCH" != "x86_64" ]; then
+      echo "❌ Linux 桌面端目前仅支持 x86_64"
+      echo "   当前架构: ${ARCH}"
+      exit 1
+    fi
+    ASSET_NAME="openatrading-linux-x86_64.tar.gz"
     if ! try_download "$ASSET_NAME" "$TMP_DIR/$ASSET_NAME"; then
       echo ""
       echo "❌ 未找到 Linux 桌面客户端 (${ARCH})"
@@ -215,7 +220,12 @@ fi
 
 # gateway / CLI 只部署在 Linux 服务器上；macOS 用户安装桌面客户端即可。
 if [ "$UNAME_S" = "Linux" ]; then
-  CLI_ASSET="openatrading-${ARCH}-unknown-linux-gnu"
+  if [ "$ARCH" != "x86_64" ]; then
+    echo "❌ Linux CLI 目前仅支持 x86_64"
+    echo "   当前架构: ${ARCH}"
+    exit 1
+  fi
+  CLI_ASSET="openatrading-x86_64-unknown-linux-gnu"
 else
   echo "❌ CLI 仅支持 Linux；macOS 请安装桌面客户端"
   exit 1
