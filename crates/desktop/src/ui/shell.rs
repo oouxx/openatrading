@@ -8,13 +8,14 @@ use gpui::{
     Styled, Subscription, Window,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::component_traits::Collapsible as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     sidebar::{
-        Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu,
-        SidebarMenuItem, SidebarToggleButton,
+        Sidebar, SidebarCollapsible, SidebarGroup, SidebarItem as _, SidebarMenu, SidebarMenuItem,
+        SidebarToggleButton,
     },
     status_bar::StatusBar,
     v_flex, Icon, Sizable as _, StyledExt as _, TitleBar,
@@ -281,7 +282,7 @@ impl AppRoot {
         cx.notify();
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let weak = cx.weak_entity();
         let collapsed = self.collapsed;
@@ -307,13 +308,12 @@ impl AppRoot {
             })
             .collect();
 
-        let nav_defs: [(AppMode, &'static str, IconName); 6] = [
+        let nav_defs: [(AppMode, &'static str, IconName); 5] = [
             (AppMode::Workspace, "工作台", IconName::LayoutGrid),
             (AppMode::Chat, "对话", IconName::MessageSquare),
             (AppMode::Market, "行情", IconName::ChartCandlestick),
             (AppMode::Watchlist, "自选", IconName::Star),
             (AppMode::Roles, "模拟盘", IconName::Wallet),
-            (AppMode::Settings, "设置", IconName::Settings),
         ];
         let nav_weak = weak.clone();
         let nav_items: Vec<SidebarMenuItem> = nav_defs
@@ -438,7 +438,8 @@ impl AppRoot {
                         .child(div().text_sm().font_semibold().child("openatrading")),
                 )
             })
-            .child(div().flex_1())
+            .when(!collapsed, |this| this.child(div().flex_1()))
+            .when(collapsed, |this| this.justify_center())
             .child(
                 SidebarToggleButton::new()
                     .collapsed(collapsed)
@@ -456,44 +457,59 @@ impl AppRoot {
                     }),
             );
 
-        let header = SidebarHeader::new()
-            .px(px(10.))
-            .pt(px(8.))
-            .pb(px(6.))
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .when(collapsed, |this| this.items_center())
-                    .child(brand_row)
-                    .when(!collapsed, |this| {
-                        this.child(
-                            Input::new(&self.thread_search)
-                                .small()
-                                .cleanable(true)
-                                .w_full(),
-                        )
-                    }),
-            );
-
-        let footer = SidebarFooter::new()
-            .px(px(12.))
-            .py(px(8.))
-            .child(if collapsed {
-                Icon::new(IconName::Cpu)
-                    .size(px(14.))
-                    .text_color(c.muted_fg)
-                    .into_any_element()
-            } else {
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .text_xs()
-                    .text_color(c.muted_fg)
-                    .child(Icon::new(IconName::Cpu).size(px(12.)))
-                    .child(format!("OpenATrading v{}", env!("CARGO_PKG_VERSION")))
-                    .into_any_element()
+        let header = v_flex()
+            .w_full()
+            .gap(px(8.))
+            .when(!collapsed, |this| this.px(px(10.)).pt(px(8.)).pb(px(6.)))
+            .child(brand_row)
+            .when(!collapsed, |this| {
+                this.child(
+                    Input::new(&self.thread_search)
+                        .small()
+                        .cleanable(true)
+                        .w_full(),
+                )
             });
+
+        let settings_weak = weak.clone();
+        let settings_menu = SidebarMenu::new()
+            .collapsed(collapsed)
+            .w_full()
+            .child(
+                SidebarMenuItem::new("设置")
+                    .id("nav-settings")
+                    .icon(IconName::Settings)
+                    .active(self.mode == AppMode::Settings)
+                    .on_click(move |_, window, cx| {
+                        if let Some(root) = settings_weak.upgrade() {
+                            root.update(cx, |this, cx| {
+                                this.set_mode(AppMode::Settings, window, cx)
+                            });
+                        }
+                    }),
+            )
+            .render("sidebar-settings-menu", window, cx)
+            .into_any_element();
+
+        let footer = v_flex()
+            .w_full()
+            .when(!collapsed, |this| {
+                this.gap(px(4.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(c.hairline)
+                    .child(
+                        h_flex()
+                            .px(px(8.))
+                            .gap(px(6.))
+                            .items_center()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child(Icon::new(IconName::Cpu).size(px(12.)))
+                            .child(format!("OpenATrading v{}", env!("CARGO_PKG_VERSION"))),
+                    )
+            })
+            .child(settings_menu);
 
         Sidebar::new("app-sidebar")
             .collapsible(SidebarCollapsible::Icon)
@@ -501,11 +517,13 @@ impl AppRoot {
             .w(px(252.))
             .header(header)
             .child(SidebarGroup::new("工作台").child(SidebarMenu::new().children(nav_items)))
-            .child(
-                SidebarGroup::new("会话")
-                    .suffix(new_thread_suffix)
-                    .child(SidebarMenu::new().children(thread_items)),
-            )
+            .when(!collapsed, |this| {
+                this.child(
+                    SidebarGroup::new("会话")
+                        .suffix(new_thread_suffix)
+                        .child(SidebarMenu::new().children(thread_items)),
+                )
+            })
             .footer(footer)
             .into_any_element()
     }
@@ -566,9 +584,11 @@ impl AppRoot {
             return true;
         }
         let has_context = |name: &str| {
-            context_stack
-                .iter()
-                .any(|context| context.primary().is_some_and(|entry| entry.key.as_ref() == name))
+            context_stack.iter().any(|context| {
+                context
+                    .primary()
+                    .is_some_and(|entry| entry.key.as_ref() == name)
+            })
         };
         if has_context("Input") {
             return false;
@@ -781,7 +801,7 @@ impl AppRoot {
 }
 
 impl Render for AppRoot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = palette(cx);
         let _ = &self.backend;
         v_flex()
@@ -799,7 +819,7 @@ impl Render for AppRoot {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_sidebar(cx))
+                    .child(self.render_sidebar(window, cx))
                     .child(self.render_content(cx)),
             )
             .child(self.render_status_bar(cx))
