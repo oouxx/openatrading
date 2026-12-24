@@ -179,7 +179,7 @@ impl AppRoot {
             settings_view: None,
             updates,
             mode,
-            collapsed: false,
+            collapsed: prefs.collapsed,
             thread_search,
             search_text: String::new(),
             prefs,
@@ -501,7 +501,7 @@ impl AppRoot {
                                         .text_color(c.primary_fg),
                                 ),
                         )
-                        .child(div().text_sm().font_semibold().child("openatrading")),
+                        .child(div().text_sm().font_semibold().child("OpenATrading")),
                 )
             })
             .when(!collapsed, |this| this.child(div().flex_1()))
@@ -516,6 +516,8 @@ impl AppRoot {
                             if let Some(root) = weak_toggle.clone().upgrade() {
                                 root.update(cx, |this, cx| {
                                     this.collapsed = !this.collapsed;
+                                    this.prefs.collapsed = this.collapsed;
+                                    this.prefs.save();
                                     cx.notify();
                                 });
                             }
@@ -850,7 +852,7 @@ impl AppRoot {
             None => "新会话".to_string(),
         };
         let layout_name = self.layout_model.read(cx).active_layout().name.clone();
-        StatusBar::new()
+        let bar = StatusBar::new()
             .left(
                 h_flex()
                     .gap(px(6.))
@@ -860,8 +862,9 @@ impl AppRoot {
             )
             .left(format!("布局：{layout_name}"))
             .left(format!("{count} 个会话"))
-            .child(center)
-            .right(
+            .child(center);
+        let bar = if self.collapsed {
+            bar.right(
                 Button::new("status-settings")
                     .ghost()
                     .xsmall()
@@ -881,8 +884,10 @@ impl AppRoot {
                         this.open_thread(None, window, cx);
                     })),
             )
-            .text_color(c.muted_fg)
-            .into_any_element()
+        } else {
+            bar
+        };
+        bar.text_color(c.muted_fg).into_any_element()
     }
 }
 

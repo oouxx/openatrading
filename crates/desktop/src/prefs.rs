@@ -1,4 +1,4 @@
-//! 桌面端界面偏好（主题 / 模式）。存于 `{atrading_home}/desktop-ui.json`。
+//! 桌面端界面偏好（主题 / 模式 / 侧栏状态）。存于 `{atrading_home}/desktop-ui.json`。
 
 use std::path::PathBuf;
 
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct UiPrefs {
     pub theme: String,
     pub mode: String,
+    pub collapsed: bool,
 }
 
 impl Default for UiPrefs {
@@ -16,6 +17,7 @@ impl Default for UiPrefs {
         Self {
             theme: "light".into(),
             mode: "workspace".into(),
+            collapsed: false,
         }
     }
 }

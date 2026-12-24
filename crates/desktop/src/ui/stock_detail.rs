@@ -526,6 +526,20 @@ impl StockDetailView {
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let Some(symbol) = self.symbol.clone() else {
+            if !matches!(self.section, DetailSection::All | DetailSection::Overview) {
+                return v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("从自选或行情榜单选择股票"),
+                    )
+                    .into_any_element();
+            }
             return v_flex()
                 .size_full()
                 .items_center()
