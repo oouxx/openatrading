@@ -108,6 +108,26 @@ struct SkillEditor {
     description: Entity<InputState>,
     content: Entity<TextareaState>,
     disable_invocation: bool,
+    baseline_name: String,
+    baseline_description: String,
+    baseline_content: String,
+    baseline_disable_invocation: bool,
+}
+
+impl SkillEditor {
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.name.read(cx).value().to_string() != self.baseline_name
+            || self.description.read(cx).value().to_string() != self.baseline_description
+            || self.content.read(cx).value().to_string() != self.baseline_content
+            || self.disable_invocation != self.baseline_disable_invocation
+    }
+
+    fn mark_clean(&mut self, cx: &App) {
+        self.baseline_name = self.name.read(cx).value().to_string();
+        self.baseline_description = self.description.read(cx).value().to_string();
+        self.baseline_content = self.content.read(cx).value().to_string();
+        self.baseline_disable_invocation = self.disable_invocation;
+    }
 }
 
 pub struct SettingsView {
@@ -137,6 +157,7 @@ pub struct SettingsView {
     skills_error: Option<String>,
     skills_message: Option<(bool, String)>,
     skill_editor: Option<SkillEditor>,
+    skill_saving: bool,
     skills_search: Entity<InputState>,
     skills_search_text: String,
     skill_tab: &'static str,
@@ -175,7 +196,10 @@ pub struct SettingsView {
     mcp_show_add: bool,
     mcp_name: Entity<InputState>,
     mcp_command: Entity<InputState>,
-    mcp_args: Entity<InputState>,
+    mcp_args: Entity<TextareaState>,
+    mcp_env: Entity<TextareaState>,
+    mcp_headers: Entity<TextareaState>,
+    mcp_cwd: Entity<InputState>,
     mcp_url: Entity<InputState>,
     mcp_search: Entity<InputState>,
     mcp_search_text: String,
@@ -230,7 +254,17 @@ impl SettingsView {
         let mcp_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("服务器名称（字母/数字/_-）"));
         let mcp_command = cx.new(|cx| InputState::new(window, cx).placeholder("命令，如 npx"));
-        let mcp_args = cx.new(|cx| InputState::new(window, cx).placeholder("参数，空格分隔"));
+        let mcp_args =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("参数，每行一个（可选）"));
+        let mcp_env = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("环境变量，每行 KEY=VALUE（可选）")
+        });
+        let mcp_headers = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("Headers，每行 KEY=VALUE（可选）")
+        });
+        let mcp_cwd = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("工作目录（可选，留空则用会话工作目录）")
+        });
         let mcp_url =
             cx.new(|cx| InputState::new(window, cx).placeholder("URL，如 https://example.com/mcp"));
         let mcp_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索 MCP 服务器…"));
@@ -277,6 +311,7 @@ impl SettingsView {
             skills_error: None,
             skills_message: None,
             skill_editor: None,
+            skill_saving: false,
             skills_search,
             skills_search_text: String::new(),
             skill_tab: "manifest",
@@ -313,6 +348,9 @@ impl SettingsView {
             mcp_name,
             mcp_command,
             mcp_args,
+            mcp_env,
+            mcp_headers,
+            mcp_cwd,
             mcp_url,
             mcp_search,
             mcp_search_text: String::new(),
@@ -569,19 +607,35 @@ impl SettingsView {
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("技能名称（小写字母/数字/-）")
-                .default_value(name)
+                .default_value(name.clone())
         });
         let desc_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("一句话描述")
-                .default_value(description)
+                .default_value(description.clone())
         });
         let content_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("SKILL.md 正文（Markdown）")
-                .default_value(content)
+                .default_value(content.clone())
                 .auto_grow(8, 20)
         });
+        let name_sub = cx.subscribe_in(&name_input, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let desc_sub = cx.subscribe_in(&desc_input, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let content_sub =
+            cx.subscribe_in(&content_input, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let original_name = existing
             .as_ref()
             .and_then(|v| v.get("name").and_then(Value::as_str))
@@ -606,19 +660,118 @@ impl SettingsView {
             description: desc_input,
             content: content_input,
             disable_invocation: disable,
+            baseline_name: name.clone(),
+            baseline_description: description.clone(),
+            baseline_content: content.clone(),
+            baseline_disable_invocation: disable,
         });
+        self._subs.push(name_sub);
+        self._subs.push(desc_sub);
+        self._subs.push(content_sub);
         self.skill_tab = "manifest";
+        self.skills_message = None;
+        self.skill_saving = false;
+        cx.notify();
+    }
+
+    fn request_skill_editor(
+        &mut self,
+        existing: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self
+            .skill_editor
+            .as_ref()
+            .is_some_and(|editor| editor.is_dirty(cx));
+        if dirty {
+            let weak = cx.weak_entity();
+            let next = existing.clone();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let weak_ok = weak.clone();
+                let next_ok = next.clone();
+                alert
+                    .title("放弃未保存的更改？")
+                    .description(SharedString::from(
+                        "当前技能有未保存的修改，切换后会丢失这些内容。",
+                    ))
+                    .ok_text("放弃更改")
+                    .cancel_text("继续编辑")
+                    .show_cancel(true)
+                    .on_ok(move |_, window, cx| {
+                        if let Some(root) = weak_ok.clone().upgrade() {
+                            root.update(cx, |this, cx| {
+                                this.open_skill_editor(next_ok.clone(), window, cx);
+                            });
+                        }
+                        true
+                    })
+            });
+            return;
+        }
+        self.open_skill_editor(existing, window, cx);
+    }
+
+    fn request_close_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty = self
+            .skill_editor
+            .as_ref()
+            .is_some_and(|editor| editor.is_dirty(cx));
+        if dirty {
+            let weak = cx.weak_entity();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let weak_ok = weak.clone();
+                alert
+                    .title("放弃未保存的更改？")
+                    .description(SharedString::from(
+                        "当前技能有未保存的修改，关闭后会丢失这些内容。",
+                    ))
+                    .ok_text("放弃更改")
+                    .cancel_text("继续编辑")
+                    .show_cancel(true)
+                    .on_ok(move |_, _, cx| {
+                        if let Some(root) = weak_ok.clone().upgrade() {
+                            root.update(cx, |this, cx| {
+                                this.skill_editor = None;
+                                this.skill_saving = false;
+                                this.skills_message = None;
+                                cx.notify();
+                            });
+                        }
+                        true
+                    })
+            });
+            return;
+        }
+        self.skill_editor = None;
         self.skills_message = None;
         cx.notify();
     }
 
+    pub(crate) fn try_save_skill_shortcut(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = &self.skill_editor else {
+            return false;
+        };
+        if editor.readonly || self.skill_saving || !editor.is_dirty(cx) {
+            return false;
+        }
+        self.save_skill(cx);
+        true
+    }
+
     fn save_skill(&mut self, cx: &mut Context<Self>) {
+        if self.skill_saving {
+            return;
+        }
         let Some(editor) = &self.skill_editor else {
             return;
         };
         if editor.readonly {
             self.skills_message = Some((false, "只读技能不能在这里保存".into()));
             cx.notify();
+            return;
+        }
+        if !editor.is_dirty(cx) {
             return;
         }
         let name = editor.name.read(cx).value().trim().to_string();
@@ -676,6 +829,8 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        self.skill_saving = true;
+        self.skills_message = None;
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             if let Some(old_name) = original_name {
@@ -684,9 +839,10 @@ impl SettingsView {
                 }
             }
             let res = backend
-                .save_skill(name.clone(), description, content, disable)
+                .save_skill(name.clone(), description.clone(), content.clone(), disable)
                 .await;
             let _ = this.update(cx, |view, cx| {
+                view.skill_saving = false;
                 match res {
                     Ok(_) => {
                         view.skills_message = Some((true, format!("技能「{name}」已保存")));
@@ -695,6 +851,7 @@ impl SettingsView {
                             editor.scope = "user".into();
                             editor.readonly = false;
                             editor.file_path.clear();
+                            editor.mark_clean(cx);
                         }
                         view.load_skills(cx);
                     }
@@ -704,6 +861,7 @@ impl SettingsView {
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn confirm_delete_skill(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1104,9 +1262,16 @@ impl SettingsView {
                         arr.iter()
                             .filter_map(Value::as_str)
                             .collect::<Vec<_>>()
-                            .join(" ")
+                            .join("\n")
                     })
                     .unwrap_or_default();
+                let env = map_to_lines(transport.get("env"));
+                let headers = map_to_lines(transport.get("headers"));
+                let cwd = transport
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let url = transport
                     .get("url")
                     .and_then(Value::as_str)
@@ -1119,6 +1284,12 @@ impl SettingsView {
                     .update(cx, |state, cx| state.set_value(command, window, cx));
                 self.mcp_args
                     .update(cx, |state, cx| state.set_value(args, window, cx));
+                self.mcp_env
+                    .update(cx, |state, cx| state.set_value(env, window, cx));
+                self.mcp_headers
+                    .update(cx, |state, cx| state.set_value(headers, window, cx));
+                self.mcp_cwd
+                    .update(cx, |state, cx| state.set_value(cwd, window, cx));
                 self.mcp_url
                     .update(cx, |state, cx| state.set_value(url, window, cx));
             }
@@ -1131,6 +1302,12 @@ impl SettingsView {
                 self.mcp_command
                     .update(cx, |state, cx| state.set_value("", window, cx));
                 self.mcp_args
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.mcp_env
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.mcp_headers
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.mcp_cwd
                     .update(cx, |state, cx| state.set_value("", window, cx));
                 self.mcp_url
                     .update(cx, |state, cx| state.set_value("", window, cx));
@@ -1222,28 +1399,41 @@ impl SettingsView {
         let name = self.mcp_name.read(cx).value().trim().to_string();
         let transport = self.mcp_transport;
         let command = self.mcp_command.read(cx).value().trim().to_string();
-        let args = self.mcp_args.read(cx).value().trim().to_string();
+        let args_text = self.mcp_args.read(cx).value().to_string();
+        let env_text = self.mcp_env.read(cx).value().to_string();
+        let headers_text = self.mcp_headers.read(cx).value().to_string();
+        let cwd = self.mcp_cwd.read(cx).value().trim().to_string();
         let url = self.mcp_url.read(cx).value().trim().to_string();
         if name.is_empty() {
             self.mcp_message = Some((false, "请填写服务器名称".into()));
             cx.notify();
             return;
         }
-        let existing_transport = self
-            .mcp_editing_original
-            .as_ref()
-            .and_then(|original| {
-                self.mcp_servers.iter().find(|server| {
-                    server.get("name").and_then(Value::as_str) == Some(original.as_str())
-                })
-            })
-            .and_then(|server| server.get("transport"))
-            .cloned();
-        let existing_type = existing_transport
-            .as_ref()
-            .and_then(|t| t.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        if !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            self.mcp_message = Some((false, "名称仅支持字母、数字、下划线和连字符".into()));
+            cx.notify();
+            return;
+        }
+        let duplicate = self.mcp_servers.iter().any(|server| {
+            server.get("name").and_then(Value::as_str) == Some(name.as_str())
+                && self.mcp_editing_original.as_deref() != Some(name.as_str())
+        });
+        if duplicate {
+            self.mcp_message = Some((false, "已存在同名服务器".into()));
+            cx.notify();
+            return;
+        }
+        let args: Vec<String> = args_text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+        let env = lines_to_map(&env_text);
+        let headers = lines_to_map(&headers_text);
         let transport_json = match transport {
             "stdio" => {
                 if command.is_empty() {
@@ -1251,22 +1441,14 @@ impl SettingsView {
                     cx.notify();
                     return;
                 }
-                let arg_list: Vec<String> = args
-                    .split_whitespace()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                let mut obj =
-                    json!({"type": "stdio", "command": command, "args": arg_list, "env": {}});
-                if existing_type == "stdio" {
-                    if let Some(existing) = &existing_transport {
-                        if let Some(env) = existing.get("env") {
-                            obj["env"] = env.clone();
-                        }
-                        if let Some(cwd) = existing.get("cwd") {
-                            obj["cwd"] = cwd.clone();
-                        }
-                    }
+                let mut obj = json!({
+                    "type": "stdio",
+                    "command": command,
+                    "args": args,
+                    "env": env,
+                });
+                if !cwd.is_empty() {
+                    obj["cwd"] = Value::String(cwd);
                 }
                 obj
             }
@@ -1276,16 +1458,7 @@ impl SettingsView {
                     cx.notify();
                     return;
                 }
-                let mut obj = json!({"type": "http", "url": url, "headers": {}});
-                if existing_type == "http" {
-                    if let Some(headers) = existing_transport
-                        .as_ref()
-                        .and_then(|existing| existing.get("headers"))
-                    {
-                        obj["headers"] = headers.clone();
-                    }
-                }
-                obj
+                json!({"type": "http", "url": url, "headers": headers})
             }
             _ => {
                 if url.is_empty() {
@@ -1293,22 +1466,23 @@ impl SettingsView {
                     cx.notify();
                     return;
                 }
-                let mut obj = json!({"type": "sse", "url": url, "headers": {}});
-                if existing_type == "sse" {
-                    if let Some(headers) = existing_transport
-                        .as_ref()
-                        .and_then(|existing| existing.get("headers"))
-                    {
-                        obj["headers"] = headers.clone();
-                    }
-                }
-                obj
+                json!({"type": "sse", "url": url, "headers": headers})
             }
         };
         let exposure = self.mcp_exposure;
+        let enabled = self
+            .mcp_editing_original
+            .as_ref()
+            .and_then(|original| {
+                self.mcp_servers.iter().find(|server| {
+                    server.get("name").and_then(Value::as_str) == Some(original.as_str())
+                })
+            })
+            .and_then(|server| server.get("enabled").and_then(Value::as_bool))
+            .unwrap_or(true);
         let payload = json!({
             "name": name,
-            "enabled": true,
+            "enabled": enabled,
             "transport": transport_json,
             "exposure": exposure,
         });
@@ -1334,6 +1508,10 @@ impl SettingsView {
                             .update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_args
                             .update(cx, |s, cx| s.set_value("", window, cx));
+                        view.mcp_env.update(cx, |s, cx| s.set_value("", window, cx));
+                        view.mcp_headers
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        view.mcp_cwd.update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_url.update(cx, |s, cx| s.set_value("", window, cx));
                         view.mcp_show_add = false;
                         view.mcp_editing_original = None;
@@ -1357,7 +1535,6 @@ impl SettingsView {
                 match res {
                     Ok(v) => {
                         view.cache_stats = Some(v);
-                        view.cache_message = None;
                     }
                     Err(e) => view.cache_message = Some((false, format!("加载失败：{e}"))),
                 }
@@ -1365,6 +1542,33 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    fn confirm_clear_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let total = self
+            .cache_stats
+            .as_ref()
+            .and_then(|stats| stats.get("totalBytes").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let weak = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak_ok = weak.clone();
+            alert
+                .title("清除临时缓存？")
+                .description(SharedString::from(format!(
+                    "将删除行情接口缓存、附件落盘缓存与临时文件，共 {}。会话记录、角色与模拟盘数据不会被删除。",
+                    format::format_file_size(total)
+                )))
+                .ok_text("确认清除")
+                .cancel_text("取消")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    if let Some(root) = weak_ok.clone().upgrade() {
+                        root.update(cx, |this, cx| this.clear_cache(cx));
+                    }
+                    true
+                })
+        });
     }
 
     fn clear_cache(&mut self, cx: &mut Context<Self>) {
@@ -2660,7 +2864,7 @@ impl SettingsView {
                     .icon(IconName::Plus)
                     .label("新建技能")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_skill_editor(None, window, cx);
+                        this.request_skill_editor(None, window, cx);
                     })),
             )
             .child(
@@ -2760,7 +2964,7 @@ impl SettingsView {
                 .cursor_pointer()
                 .hover(|style| style.bg(c.hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_skill_editor(Some(existing.clone()), window, cx);
+                    this.request_skill_editor(Some(existing.clone()), window, cx);
                 }))
                 .child(
                     h_flex()
@@ -2836,6 +3040,8 @@ impl SettingsView {
 
         let right: AnyElement = if let Some(editor) = &self.skill_editor {
             let is_new = editor.original_name.is_none();
+            let dirty = editor.is_dirty(cx);
+            let saving = self.skill_saving;
             let title = if is_new {
                 "新建技能".to_string()
             } else {
@@ -2875,6 +3081,11 @@ impl SettingsView {
                                 .when(!is_new, |this| this.child(scope_chip(&editor.scope)))
                                 .when(editor.readonly, |this| {
                                     this.child(div().text_xs().text_color(c.muted_fg).child("只读"))
+                                })
+                                .when(dirty, |this| {
+                                    this.child(
+                                        div().text_xs().text_color(c.warning).child("未保存"),
+                                    )
                                 }),
                         )
                         .child(
@@ -2906,7 +3117,8 @@ impl SettingsView {
                         .primary()
                         .small()
                         .icon(IconName::Check)
-                        .label("保存")
+                        .label(if saving { "保存中…" } else { "保存" })
+                        .disabled(saving || !dirty)
                         .on_click(cx.listener(|this, _, _, cx| this.save_skill(cx))),
                 );
             }
@@ -2915,9 +3127,8 @@ impl SettingsView {
                     .ghost()
                     .small()
                     .label("关闭")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.skill_editor = None;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.request_close_skill(window, cx);
                     })),
             );
 
@@ -3176,6 +3387,78 @@ impl SettingsView {
         if let Some((ext_id, key, label, _old)) = &self.ext_setting_edit {
             let ext_id_save = ext_id.clone();
             let key_save = key.clone();
+            let mut options: Vec<(String, String)> = Vec::new();
+            let mut is_secret = false;
+            if let Some(setting) = self
+                .extensions
+                .iter()
+                .find(|ext| ext.get("id").and_then(Value::as_str) == Some(ext_id.as_str()))
+                .and_then(|ext| ext.get("settings").and_then(Value::as_array))
+                .and_then(|settings| {
+                    settings.iter().find(|setting| {
+                        setting.get("key").and_then(Value::as_str) == Some(key.as_str())
+                    })
+                })
+            {
+                is_secret = setting
+                    .get("secret")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                options = setting
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|opt| {
+                                let value = opt.get("value").and_then(Value::as_str)?.to_string();
+                                let label = opt
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| value.clone());
+                                Some((label, value))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            let selected_value = self.ext_setting_input.read(cx).value().to_string();
+            let control: AnyElement = if options.is_empty() {
+                let input = Input::new(&self.ext_setting_input).small();
+                if is_secret {
+                    input.mask_toggle().into_any_element()
+                } else {
+                    input.into_any_element()
+                }
+            } else {
+                let weak = cx.weak_entity();
+                h_flex()
+                    .w_full()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .children(options.into_iter().map(|(label, value)| {
+                        let selected = selected_value == value;
+                        let weak_click = weak.clone();
+                        let value_click = value.clone();
+                        Button::new(SharedString::from(format!("ext-option-{value}")))
+                            .xsmall()
+                            .when(selected, |button| button.primary())
+                            .when(!selected, |button| button.outline())
+                            .label(label)
+                            .on_click(move |_, window, cx| {
+                                if let Some(view) = weak_click.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.ext_setting_input.update(cx, |state, cx| {
+                                            state.set_value(value_click.clone(), window, cx)
+                                        });
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .into_any_element()
+                    }))
+                    .into_any_element()
+            };
             children.push(
                 GroupBox::new()
                     .outline()
@@ -3189,11 +3472,7 @@ impl SettingsView {
                     .child(
                         v_form()
                             .gap(px(8.))
-                            .child(
-                                field()
-                                    .label(label.clone())
-                                    .child(Input::new(&self.ext_setting_input).small()),
-                            )
+                            .child(field().label(label.clone()).child(control))
                             .footer(
                                 h_flex()
                                     .gap(px(8.))
@@ -3414,8 +3693,10 @@ impl SettingsView {
                                             label_edit.clone(),
                                             value.clone(),
                                         ));
+                                        let secret_edit = secret;
                                         this.ext_setting_input.update(cx, |s, cx| {
-                                            s.set_value(value.clone(), window, cx)
+                                            s.set_value(value.clone(), window, cx);
+                                            s.set_masked(secret_edit, window, cx);
                                         });
                                         cx.notify();
                                     })),
@@ -3836,8 +4117,18 @@ impl SettingsView {
                                 )
                                 .child(
                                     field()
-                                        .label("参数")
-                                        .child(Input::new(&self.mcp_args).small()),
+                                        .label("参数（每行一个）")
+                                        .child(Textarea::new(&self.mcp_args).h(px(72.)).w_full()),
+                                )
+                                .child(
+                                    field()
+                                        .label("环境变量（每行 KEY=VALUE）")
+                                        .child(Textarea::new(&self.mcp_env).h(px(72.)).w_full()),
+                                )
+                                .child(
+                                    field()
+                                        .label("工作目录（可选）")
+                                        .child(Input::new(&self.mcp_cwd).small()),
                                 )
                             })
                             .when(transport != "stdio", |this| {
@@ -3845,6 +4136,11 @@ impl SettingsView {
                                     field()
                                         .label("URL")
                                         .child(Input::new(&self.mcp_url).small()),
+                                )
+                                .child(
+                                    field().label("Headers（每行 KEY=VALUE）").child(
+                                        Textarea::new(&self.mcp_headers).h(px(72.)).w_full(),
+                                    ),
                                 )
                             })
                             .child(
@@ -4122,6 +4418,7 @@ impl SettingsView {
                                 .child(
                                     Switch::new(SharedString::from(format!("mcp-toggle-{name}")))
                                         .checked(enabled)
+                                        .disabled(readonly_project)
                                         .on_change(cx.listener(
                                             move |this, _checked: &bool, _, cx| {
                                                 this.toggle_mcp(name_toggle.clone(), cx);
@@ -4287,7 +4584,9 @@ impl SettingsView {
                         .small()
                         .icon(IconName::Trash)
                         .label("清理全部缓存")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.confirm_clear_cache(window, cx);
+                        })),
                 )
                 .child(
                     Button::new("refresh-cache")
@@ -4336,6 +4635,24 @@ impl SettingsView {
             }
             let total = stats.get("totalBytes").and_then(Value::as_u64).unwrap_or(0);
             items.push(DescriptionItem::new("总占用").value(format::format_file_size(total)));
+            let last_cleared = stats
+                .get("lastClearedAt")
+                .and_then(Value::as_u64)
+                .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
+                .map(|dt| {
+                    format!(
+                        "{} · 释放 {}",
+                        dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"),
+                        format::format_file_size(
+                            stats
+                                .get("lastFreedBytes")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                        )
+                    )
+                })
+                .unwrap_or_else(|| "从未清理".into());
+            items.push(DescriptionItem::new("上次清理").value(last_cleared));
             children.push(
                 GroupBox::new()
                     .outline()
@@ -4529,6 +4846,39 @@ impl Render for SettingsView {
                 ),
         )
     }
+}
+
+fn lines_to_map(text: &str) -> Value {
+    let mut map = serde_json::Map::new();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() {
+                map.insert(key.to_string(), Value::String(value.trim().to_string()));
+            }
+        }
+    }
+    Value::Object(map)
+}
+
+fn map_to_lines(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(key, value)| {
+                    format!(
+                        "{key}={}",
+                        value
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| value.to_string())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 fn loading_block(text: &'static str, c: crate::theme::Palette) -> AnyElement {

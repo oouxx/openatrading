@@ -125,6 +125,43 @@ impl WorkspaceView {
             .update(cx, |view, cx| view.focus_input(window, cx));
     }
 
+    /// 对当前活动格执行 Esc 返回（例如板块/龙虎榜/资金流详情）。
+    pub(crate) fn escape_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let active = self.layout_model.read(cx).active_pane.clone();
+        let Some(leaf_id) = active else {
+            return false;
+        };
+        let entity = self.panes.get(&leaf_id).map(|entry| entry.entity.clone());
+        if let Some(PaneEntity::Market(view)) = entity {
+            let mut handled = false;
+            view.update(cx, |view, cx| {
+                handled = view.escape_back(cx);
+            });
+            return handled;
+        }
+        false
+    }
+
+    /// 工作区可见时的定时刷新：网格里的行情格和模拟盘格按各自节流自动刷新。
+    pub(crate) fn poll_refresh(&mut self, cx: &mut Context<Self>) {
+        let entities: Vec<PaneEntity> = self
+            .panes
+            .values()
+            .map(|entry| entry.entity.clone())
+            .collect();
+        for entity in entities {
+            match entity {
+                PaneEntity::Market(view) => {
+                    view.update(cx, |view, cx| view.poll_refresh(cx));
+                }
+                PaneEntity::Roles(view) => {
+                    view.update(cx, |view, cx| view.poll_refresh(cx));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn toggle_stock_search(
         &mut self,
         leaf_id: String,
@@ -521,6 +558,35 @@ impl WorkspaceView {
                         if let Some(view) = weak.upgrade() {
                             view.update(cx, |this, cx| {
                                 this.toggle_stock_search(leaf_id_search.clone(), window, cx);
+                            });
+                        }
+                    }),
+            );
+        }
+
+        if leaf.kind.is_market() {
+            let weak = cx.weak_entity();
+            let leaf_id_refresh = leaf.id.clone();
+            header = header.child(
+                Button::new(SharedString::from(format!("pane-refresh-{}", leaf.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("刷新")
+                    .on_click(move |_, _, cx| {
+                        if let Some(view) = weak.upgrade() {
+                            let leaf_id = leaf_id_refresh.clone();
+                            view.update(cx, |this, cx| {
+                                let market =
+                                    this.panes.get(&leaf_id).and_then(|entry| {
+                                        match &entry.entity {
+                                            PaneEntity::Market(view) => Some(view.clone()),
+                                            _ => None,
+                                        }
+                                    });
+                                if let Some(market) = market {
+                                    market.update(cx, |view, cx| view.refresh_active(cx));
+                                }
                             });
                         }
                     }),

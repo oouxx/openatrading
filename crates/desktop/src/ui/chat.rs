@@ -101,6 +101,11 @@ impl ChatView {
                 }
                 InputEvent::PressEnter { shift, .. } => {
                     if !*shift {
+                        let value = this.input.read(cx).value().to_string();
+                        if let Some(cmd) = this.matching_commands(&value, cx).into_iter().next() {
+                            this.set_input(format!("/{} ", cmd.name), window, cx);
+                            return;
+                        }
                         this.send(window, cx);
                     }
                 }
@@ -140,6 +145,21 @@ impl ChatView {
             });
         }
         cx.notify();
+    }
+
+    fn matching_commands(&self, value: &str, cx: &App) -> Vec<SlashCommand> {
+        if !value.starts_with('/') || value.chars().any(char::is_whitespace) {
+            return Vec::new();
+        }
+        let needle = value.trim_start_matches('/').to_lowercase();
+        self.store
+            .read(cx)
+            .commands
+            .iter()
+            .filter(|c| c.name.to_lowercase().contains(&needle))
+            .take(8)
+            .cloned()
+            .collect()
     }
 
     fn set_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -336,19 +356,7 @@ impl ChatView {
         let streaming = self.store.read(cx).is_active_streaming();
         let has_text = !value.trim().is_empty();
         let has_payload = has_text || !self.attachments.is_empty();
-        let commands = if value.starts_with('/') && !value.chars().any(char::is_whitespace) {
-            let needle = value.trim_start_matches('/').to_lowercase();
-            self.store
-                .read(cx)
-                .commands
-                .iter()
-                .filter(|c| c.name.to_lowercase().contains(&needle))
-                .take(8)
-                .cloned()
-                .collect::<Vec<SlashCommand>>()
-        } else {
-            Vec::new()
-        };
+        let commands = self.matching_commands(&value, cx);
         let weak = cx.weak_entity();
         let on_paste = move |item: &ClipboardItem, _window: &mut Window, cx: &mut App| {
             let mut handled = false;
@@ -2192,6 +2200,7 @@ impl Render for ChatView {
         .w_full()
         .flex_1()
         .min_h_0()
+        .with_jump_button_label("回到最新")
         .with_bottom_fade(c.bg);
 
         v_flex()

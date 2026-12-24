@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -92,6 +93,23 @@ impl TabKey {
     pub(crate) fn from_index(index: usize) -> Self {
         Self::ALL.get(index).copied().unwrap_or(TabKey::Strong)
     }
+
+    /// 对应旧前端 React Query 的 refetchInterval（仅列表中需要自动刷新的视图）。
+    fn poll_interval(self) -> Option<Duration> {
+        match self {
+            TabKey::Strong => Some(Duration::from_secs(15)),
+            TabKey::Promotion => Some(Duration::from_secs(30)),
+            TabKey::PlateRanking => Some(Duration::from_secs(30)),
+            TabKey::BoardFundFlow => Some(Duration::from_secs(120)),
+            TabKey::StockRanking => Some(Duration::from_secs(10)),
+            TabKey::StockFundFlow => Some(Duration::from_secs(120)),
+            TabKey::Timeline => Some(Duration::from_secs(30)),
+            TabKey::Sentiment => Some(Duration::from_secs(60)),
+            TabKey::News => Some(Duration::from_secs(30)),
+            TabKey::Replay => Some(Duration::from_secs(60)),
+            TabKey::DragonTiger => None,
+        }
+    }
 }
 
 pub struct MarketView {
@@ -105,7 +123,12 @@ pub struct MarketView {
     errors: HashMap<TabKey, String>,
     loading: Option<TabKey>,
     gen: u64,
+    /// 上次成功发起/完成当前页签请求的时间，用于自动轮询。
+    last_loaded_at: Instant,
+    /// 轻量刷新（保留分页/滚动位置）是否进行中。
+    soft_refreshing: bool,
     // Filters
+    strong_pool: &'static str,
     plate_rank_type: u8,
     board_flow_kind: &'static str,
     board_flow_order: &'static str,
@@ -219,6 +242,9 @@ impl MarketView {
             errors: HashMap::new(),
             loading: None,
             gen: 0,
+            last_loaded_at: Instant::now(),
+            soft_refreshing: false,
+            strong_pool: "limit-up",
             plate_rank_type: 0,
             board_flow_kind: "industry",
             board_flow_order: "inflow",
@@ -336,6 +362,9 @@ impl MarketView {
             errors: HashMap::new(),
             loading: None,
             gen: 0,
+            last_loaded_at: Instant::now(),
+            soft_refreshing: false,
+            strong_pool: "limit-up",
             plate_rank_type: 0,
             board_flow_kind: "industry",
             board_flow_order: "inflow",
@@ -469,11 +498,158 @@ impl MarketView {
         cx.notify();
     }
 
-    fn refresh_active(&mut self, cx: &mut Context<Self>) {
+    /// Esc 退出当前面板里的下一层页面（龙虎榜详情 / 个股资金流详情 / 板块详情）。
+    pub(crate) fn escape_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.dragon_detail.is_some() {
+            self.dragon_detail = None;
+            self.dragon_buy_seats.clear();
+            self.dragon_sell_seats.clear();
+            self.dragon_seats_error = None;
+            cx.notify();
+            return true;
+        }
+        if self.stock_flow_selected.is_some() {
+            self.close_stock_flow_detail(cx);
+            return true;
+        }
+        if self.plate_detail_code.is_some() {
+            self.plate_detail_code = None;
+            self.plate_detail = None;
+            self.plate_detail_loading = false;
+            self.plate_detail_error = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn refresh_active(&mut self, cx: &mut Context<Self>) {
         self.load_overview(cx);
         let tab = self.active_tab;
         self.load_tab(tab, cx);
         cx.notify();
+    }
+
+    /// 供外壳定时器调用：按旧前端的查询间隔自动刷新当前可见页签。
+    pub(crate) fn poll_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.soft_refreshing || self.loading == Some(self.active_tab) {
+            return;
+        }
+        let Some(interval) = self.active_tab.poll_interval() else {
+            return;
+        };
+        if self.last_loaded_at.elapsed() < interval {
+            return;
+        }
+        if self.stock_rank_loading_more || self.news_loading_more {
+            return;
+        }
+        // 正在看下一层页面时只刷新底层列表，不打断当前页面；但行情刷新一般不需打断。
+        match self.active_tab {
+            TabKey::News => self.soft_refresh_news(cx),
+            TabKey::StockRanking => self.soft_refresh_stock_ranking(cx),
+            TabKey::Sentiment => {
+                self.load_overview(cx);
+                self.load_tab(TabKey::Sentiment, cx);
+            }
+            TabKey::Replay => {
+                if !self.replay_refreshing {
+                    self.load_tab(TabKey::Replay, cx);
+                }
+            }
+            tab => self.load_tab(tab, cx),
+        }
+    }
+
+    fn soft_refresh_news(&mut self, cx: &mut Context<Self>) {
+        self.soft_refreshing = true;
+        self.last_loaded_at = Instant::now();
+        let backend = self.backend.clone();
+        let gen = self.gen;
+        cx.spawn(async move |this, cx| {
+            let res = backend.telegraph().await;
+            let _ = this.update(cx, |view, cx| {
+                if view.gen == gen {
+                    if let Ok(value) = res {
+                        let incoming = value.as_array().cloned().unwrap_or_default();
+                        if !incoming.is_empty() {
+                            if let Some(existing) = view
+                                .data
+                                .get_mut(&TabKey::News)
+                                .and_then(Value::as_array_mut)
+                            {
+                                let existing_ids: HashSet<i64> = existing
+                                    .iter()
+                                    .filter_map(|item| item.get("id").and_then(Value::as_i64))
+                                    .collect();
+                                let mut fresh: Vec<Value> = incoming
+                                    .into_iter()
+                                    .filter(|item| {
+                                        item.get("id")
+                                            .and_then(Value::as_i64)
+                                            .is_none_or(|id| !existing_ids.contains(&id))
+                                    })
+                                    .collect();
+                                if !fresh.is_empty() {
+                                    fresh.append(existing);
+                                    *existing = fresh;
+                                }
+                            }
+                        }
+                    }
+                }
+                view.soft_refreshing = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn soft_refresh_stock_ranking(&mut self, cx: &mut Context<Self>) {
+        let loaded = self
+            .data
+            .get(&TabKey::StockRanking)
+            .and_then(|v| v.get("items"))
+            .and_then(Value::as_array)
+            .map_or(30, Vec::len);
+        let limit = loaded.clamp(30, 500);
+        self.soft_refreshing = true;
+        self.last_loaded_at = Instant::now();
+        let backend = self.backend.clone();
+        let order = self.stock_rank_order.to_string();
+        let market = self.stock_rank_market.to_string();
+        let exclude_st = self.stock_rank_exclude_st;
+        let gen = self.gen;
+        cx.spawn(async move |this, cx| {
+            let res = backend
+                .stock_rankings(order, market, exclude_st, 0, limit)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.gen == gen && view.active_tab == TabKey::StockRanking {
+                    if let Ok(value) = res {
+                        if let Some(existing) = view.data.get_mut(&TabKey::StockRanking) {
+                            if let Some(obj) = existing.as_object_mut() {
+                                if let Some(items) = value.get("items") {
+                                    obj.insert("items".into(), items.clone());
+                                }
+                                if let Some(next) = value.get("next_offset") {
+                                    obj.insert("next_offset".into(), next.clone());
+                                }
+                                if let Some(stale) = value.get("stale") {
+                                    obj.insert("stale".into(), stale.clone());
+                                }
+                                if let Some(generated) = value.get("generated_at") {
+                                    obj.insert("generated_at".into(), generated.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                view.soft_refreshing = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_tab(&mut self, tab: TabKey, cx: &mut Context<Self>) {
@@ -492,6 +668,7 @@ impl MarketView {
         let backend = self.backend.clone();
         self.loading = Some(tab);
         self.errors.remove(&tab);
+        let strong_pool = self.strong_pool;
         let plate_type = self.plate_rank_type;
         let board_kind = self.board_flow_kind.to_string();
         let board_order = self.board_flow_order.to_string();
@@ -503,7 +680,14 @@ impl MarketView {
         let dragon_date = self.dragon_date.clone();
         cx.spawn(async move |this, cx| {
             let (names, results): (Vec<&'static str>, Vec<Result<Value, String>>) = match tab {
-                TabKey::Strong => (vec!["data"], vec![backend.limit_up().await]),
+                TabKey::Strong => (
+                    vec!["data"],
+                    vec![if strong_pool == "super" {
+                        backend.super_stock().await
+                    } else {
+                        backend.limit_up().await
+                    }],
+                ),
                 TabKey::Promotion => {
                     let (today, yesterday) =
                         futures::future::join(backend.limit_up(), backend.yesterday_limit_up())
@@ -596,6 +780,8 @@ impl MarketView {
                 if !value.is_null() {
                     view.data.insert(tab, value);
                 }
+                view.last_loaded_at = Instant::now();
+                view.soft_refreshing = false;
                 cx.notify();
             });
         })
@@ -793,6 +979,42 @@ impl MarketView {
 
     fn render_limit_up(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
+        let pool = self.strong_pool;
+        let controls = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .items_center()
+            .flex_wrap()
+            .px(px(20.))
+            .py(px(10.))
+            .child(
+                ToggleGroup::new("strong-pool")
+                    .small()
+                    .outline()
+                    .segmented()
+                    .single()
+                    .accessibility_label("股票池类型")
+                    .children(
+                        [("limit-up", "涨停股"), ("super", "强势股")]
+                            .into_iter()
+                            .map(|(value, label)| {
+                                Toggle::new(SharedString::from(format!("strong-pool-{value}")))
+                                    .label(label)
+                                    .checked(pool == value)
+                            }),
+                    )
+                    .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                        if let Some(idx) = checked.iter().position(|v| *v) {
+                            let next = if idx == 0 { "limit-up" } else { "super" };
+                            if this.strong_pool != next {
+                                this.strong_pool = next;
+                                this.data.remove(&TabKey::Strong);
+                                this.load_tab(TabKey::Strong, cx);
+                            }
+                        }
+                    })),
+            )
+            .into_any_element();
         let items: Vec<Value> = self
             .data
             .get(&TabKey::Strong)
@@ -800,7 +1022,15 @@ impl MarketView {
             .cloned()
             .unwrap_or_default();
         if items.is_empty() {
-            return empty_hint("暂无强势股数据");
+            return v_flex()
+                .size_full()
+                .child(controls)
+                .child(empty_hint(if pool == "super" {
+                    "暂无强势股数据"
+                } else {
+                    "暂无涨停股数据"
+                }))
+                .into_any_element();
         }
         let weak = cx.weak_entity();
         let mut rows: Vec<TableRow> = Vec::new();
@@ -862,19 +1092,23 @@ impl MarketView {
                 c,
             ));
         }
-        table_view(
-            "strong-table",
-            &[
-                ("名称 / 代码", 0.0),
-                ("现价", 78.),
-                ("涨幅", 78.),
-                ("连板", 60.),
-                ("换手", 72.),
-                ("总市值", 92.),
-                ("炸板", 58.),
-            ],
-            rows,
-        )
+        v_flex()
+            .size_full()
+            .child(controls)
+            .child(scroll_table(table_view(
+                "strong-table",
+                &[
+                    ("名称 / 代码", 0.0),
+                    ("现价", 78.),
+                    ("涨幅", 78.),
+                    ("连板", 60.),
+                    ("换手", 72.),
+                    ("总市值", 92.),
+                    ("炸板", 58.),
+                ],
+                rows,
+            )))
+            .into_any_element()
     }
 
     fn render_promotion(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -893,6 +1127,30 @@ impl MarketView {
             .cloned()
             .unwrap_or_default();
         if today.is_empty() {
+            if let Some(err) = self.errors.get(&TabKey::Promotion).cloned() {
+                return v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .p(px(24.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(c.danger)
+                            .child(format!("涨停数据加载失败：{err}")),
+                    )
+                    .child(
+                        Button::new("retry-promotion")
+                            .outline()
+                            .small()
+                            .label("重试")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_tab(TabKey::Promotion, cx);
+                            })),
+                    )
+                    .into_any_element();
+            }
             return empty_hint("今日暂无涨停数据");
         }
         let has_yesterday = !yesterday.is_empty();
@@ -985,25 +1243,39 @@ impl MarketView {
 
         let mut content: Vec<AnyElement> = Vec::new();
         if !has_yesterday {
-            content.push(
-                h_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .items_center()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(c.warning)
-                    .bg(c.muted)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c.warning)
-                            .child("未获取到昨日涨停列表，断板数据可能缺失"),
-                    )
-                    .into_any_element(),
-            );
+            let partial_err = self.errors.get(&TabKey::Promotion).cloned();
+            let mut banner = h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(c.warning)
+                .bg(c.muted)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.warning)
+                        .child(if partial_err.is_some() {
+                            "昨日涨停数据刷新失败，晋级/断板统计可能不完整"
+                        } else {
+                            "未获取到昨日涨停列表，断板数据可能缺失"
+                        }),
+                );
+            if partial_err.is_some() {
+                banner = banner.child(
+                    Button::new("retry-promotion-yesterday")
+                        .outline()
+                        .xsmall()
+                        .label("重试")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_tab(TabKey::Promotion, cx);
+                        })),
+                );
+            }
+            content.push(banner.into_any_element());
         }
 
         // Stat cards.
@@ -1651,6 +1923,8 @@ impl MarketView {
                         }
                     })),
             )
+            .child(div().flex_1())
+            .child(data_freshness(self.data.get(&TabKey::PlateRanking), c))
             .into_any_element();
         let Some(value) = self.data.get(&TabKey::PlateRanking).cloned() else {
             return v_flex()
@@ -1986,6 +2260,8 @@ impl MarketView {
                         }
                     })),
             )
+            .child(div().flex_1())
+            .child(data_freshness(self.data.get(&TabKey::BoardFundFlow), c))
             .into_any_element();
         let items: Vec<Value> = self
             .data
@@ -2105,6 +2381,7 @@ impl MarketView {
         let market = self.stock_rank_market.to_string();
         let exclude_st = self.stock_rank_exclude_st;
         cx.spawn(async move |this, cx| {
+            let order_for_sort = order.clone();
             let res = backend
                 .stock_rankings(order, market, exclude_st, next_offset, 100)
                 .await;
@@ -2121,6 +2398,7 @@ impl MarketView {
                             if let Some(items) = obj.get_mut("items").and_then(Value::as_array_mut)
                             {
                                 items.extend(new_items);
+                                dedup_and_sort_stock_ranking(items, &order_for_sort);
                             }
                             obj.insert(
                                 "next_offset".into(),
@@ -2230,6 +2508,8 @@ impl MarketView {
                         this.load_tab(TabKey::StockRanking, cx);
                     })),
             )
+            .child(div().flex_1())
+            .child(data_freshness(self.data.get(&TabKey::StockRanking), c))
             .into_any_element();
         let items: Vec<Value> = self
             .data
@@ -2787,6 +3067,8 @@ impl MarketView {
                         }
                     })),
             )
+            .child(div().flex_1())
+            .child(data_freshness(self.data.get(&TabKey::StockFundFlow), c))
             .into_any_element();
         let items: Vec<Value> = self
             .data
@@ -3386,14 +3668,33 @@ impl MarketView {
                 .map(|v| format::fmt_i64_ts(v as i64))
                 .unwrap_or_else(|| "—".into());
             let kind = num(item, "bk_yi_dong_type").unwrap_or(0.);
+            let (kind_label, kind_color) = if kind > 0. && kind < 1.5 {
+                ("拉升", c.up)
+            } else if kind >= 1.5 && kind < 2.5 {
+                ("跳水", c.down)
+            } else {
+                ("异动", c.primary)
+            };
+            let plate = item
+                .pointer("/bkj_info/name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let cells = vec![
                 common::cell_text(created, c.muted_fg, 96., false),
-                TableCell::new().w(px(54.)).child(common::chip(
-                    format!("{kind:.0}"),
-                    c.primary,
-                    c.muted,
-                )),
+                TableCell::new()
+                    .w(px(72.))
+                    .child(common::chip(kind_label, kind_color, c.muted)),
                 common::cell_text(title, c.fg, 0., false),
+                common::cell_text(
+                    if plate.is_empty() {
+                        "—".into()
+                    } else {
+                        plate.to_string()
+                    },
+                    c.secondary_fg,
+                    140.,
+                    false,
+                ),
             ];
             rows.push(common::table_row(
                 SharedString::from(format!("timeline-{idx}")),
@@ -3401,11 +3702,23 @@ impl MarketView {
                 cells,
             ));
         }
-        scroll_table(table_view(
-            "timeline-table",
-            &[("时间", 96.), ("类型", 54.), ("异动", 0.)],
-            rows,
-        ))
+        v_flex()
+            .size_full()
+            .child(
+                div()
+                    .w_full()
+                    .px(px(20.))
+                    .py(px(10.))
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(format!("共 {} 条异动", items.len())),
+            )
+            .child(scroll_table(table_view(
+                "timeline-table",
+                &[("时间", 96.), ("类型", 72.), ("异动", 0.), ("板块", 140.)],
+                rows,
+            )))
+            .into_any_element()
     }
 
     fn render_sentiment(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3882,7 +4195,7 @@ impl MarketView {
                         )
                     }),
             )
-            .children(items.iter().take(80).map(|item| {
+            .children(items.iter().map(|item| {
                 let level = s(item, "level").to_string();
                 let major = matches!(level.as_str(), "R" | "B");
                 let ts = item
@@ -6058,6 +6371,56 @@ fn stock_row(
         c.hover,
         table_cells,
     )
+}
+
+fn data_freshness(value: Option<&Value>, c: Palette) -> AnyElement {
+    let mut row = h_flex()
+        .gap(px(6.))
+        .items_center()
+        .text_xs()
+        .text_color(c.muted_fg);
+    if let Some(value) = value {
+        if value.get("stale").and_then(Value::as_bool).unwrap_or(false) {
+            row = row.child(common::chip("缓存数据", c.warning, c.muted));
+        }
+        if let Some(ts) = value.get("generated_at").and_then(Value::as_i64) {
+            if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
+                row = row.child(format!(
+                    "{} 更新",
+                    dt.with_timezone(&chrono::Local).format("%H:%M:%S")
+                ));
+            }
+        }
+    }
+    row.into_any_element()
+}
+
+fn dedup_and_sort_stock_ranking(items: &mut Vec<Value>, order: &str) {
+    let mut seen: HashSet<String> = HashSet::new();
+    items.retain(|item| {
+        let symbol = s(item, "symbol").to_string();
+        if symbol.is_empty() {
+            return true;
+        }
+        seen.insert(symbol)
+    });
+    let descending = order != "losers";
+    items.sort_by(|a, b| {
+        let av = num(a, "change_percent").filter(|v| v.is_finite());
+        let bv = num(b, "change_percent").filter(|v| v.is_finite());
+        match (av, bv) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(a), Some(b)) => {
+                if descending {
+                    b.total_cmp(&a)
+                } else {
+                    a.total_cmp(&b)
+                }
+            }
+        }
+    });
 }
 
 fn scroll_near_bottom(handle: &ScrollHandle) -> bool {

@@ -159,3 +159,37 @@ pub fn normalize_symbol(input: &str) -> String {
     };
     format!("{code}.{suffix}")
 }
+/// 与旧前端 `classifySymbol` 对齐的指数判断（只依赖 Yahoo 代码/带前后缀的代码）。
+/// 裸码 `000001` 按个股处理；`000001.SS` / `sh000001` 是指数。
+pub fn is_index_symbol(input: &str) -> bool {
+    let trimmed = input.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    let (code, suffix): (String, Option<String>) = if let Some((c, s)) = upper.rsplit_once('.') {
+        (c.to_string(), Some(s.to_string()))
+    } else if let Some(rest) = upper.strip_prefix("SH") {
+        (
+            rest.trim_start_matches(['.', '-', '_']).to_string(),
+            Some("SS".into()),
+        )
+    } else if let Some(rest) = upper.strip_prefix("SZ") {
+        (
+            rest.trim_start_matches(['.', '-', '_']).to_string(),
+            Some("SZ".into()),
+        )
+    } else if let Some(rest) = upper.strip_prefix("BJ") {
+        (
+            rest.trim_start_matches(['.', '-', '_']).to_string(),
+            Some("BJ".into()),
+        )
+    } else {
+        (upper.clone(), None)
+    };
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let p3 = &code[..3];
+    if p3 == "399" || p3 == "899" {
+        return true;
+    }
+    p3 == "000" && suffix.as_deref() == Some("SS")
+}

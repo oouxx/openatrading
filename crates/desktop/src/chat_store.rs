@@ -35,6 +35,7 @@ pub struct ChatStore {
     pub subscribed: HashSet<String>,
     pub commands: Vec<SlashCommand>,
     chats: HashMap<String, ChatCommands>,
+    reconnects: HashMap<String, u32>,
 }
 
 impl ChatStore {
@@ -51,6 +52,7 @@ impl ChatStore {
             subscribed: HashSet::new(),
             commands: Vec::new(),
             chats: HashMap::new(),
+            reconnects: HashMap::new(),
         };
         store.reload_sessions(cx);
         store.load_commands(cx);
@@ -162,6 +164,7 @@ impl ChatStore {
 
     pub fn select_session(&mut self, id: String, cx: &mut Context<Self>) {
         self.active = Some(id.clone());
+        self.reconnects.remove(&id);
         self.ensure_live(&id, cx);
         self.load_history(&id, cx);
         cx.notify();
@@ -231,6 +234,11 @@ impl ChatStore {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let failed_notice = ty == "notice"
+                    && event
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                 if ty == "resync_required" {
                     let sid_for = sid.clone();
                     let _ = this.update(cx, |store, cx| {
@@ -245,6 +253,9 @@ impl ChatStore {
                 let sid_for = sid.clone();
                 let ty_for = ty.clone();
                 let _ = this.update(cx, |store, cx| {
+                    if !failed_notice {
+                        store.reconnects.remove(&sid_for);
+                    }
                     let terminal = {
                         let turns = store.turns.entry(sid_for.clone()).or_default();
                         apply_event(turns, &event)
@@ -267,12 +278,34 @@ impl ChatStore {
                     cx.notify();
                 });
             }
-            // 连接任务退出：清理标记，下次选择该会话可重建连接
+            // 连接任务退出：清理标记；当前会话仍选中时稍后自动重连，
+            // 避免一次断开就把界面留在“已选会话但发不出消息”的状态。
             let sid_for = sid.clone();
             let _ = this.update(cx, |store, cx| {
                 store.streaming.remove(&sid_for);
                 store.subscribed.remove(&sid_for);
                 store.chats.remove(&sid_for);
+                if store.active.as_deref() == Some(sid_for.as_str()) {
+                    let attempt = store.reconnects.get(&sid_for).copied().unwrap_or(0);
+                    if attempt < 3 {
+                        store.reconnects.insert(sid_for.clone(), attempt + 1);
+                        let weak = cx.weak_entity();
+                        let retry_sid = sid_for.clone();
+                        cx.spawn(async move |_, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(2 * u64::from(attempt + 1)))
+                                .await;
+                            let _ = weak.update(cx, |store, cx| {
+                                if store.active.as_deref() == Some(retry_sid.as_str())
+                                    && !store.subscribed.contains(&retry_sid)
+                                {
+                                    store.ensure_live(&retry_sid, cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                }
                 cx.notify();
             });
         })
@@ -397,6 +430,7 @@ impl ChatStore {
                         store.history_loaded.remove(&sid);
                         store.subscribed.remove(&sid);
                         store.chats.remove(&sid);
+                        store.reconnects.remove(&sid);
                         if store.active.as_deref() == Some(sid.as_str()) {
                             store.active = None;
                         }

@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate};
+use std::time::{Duration, Instant};
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -13,7 +15,9 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+    calendar::Date as PickerDate,
     chart::LineChart,
+    date_picker::{DatePicker, DatePickerEvent, DatePickerState},
     form::{field, v_form},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
@@ -31,7 +35,7 @@ use crate::format;
 use crate::state::ActiveStockState;
 use crate::theme::{palette, Palette};
 use crate::ui::common;
-use crate::ui::streams::{normalize_symbol, pick_symbol_payload};
+use crate::ui::streams::{is_index_symbol, normalize_symbol, pick_symbol_payload};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RoleTab {
@@ -218,6 +222,8 @@ pub struct RolesView {
     data_loading: bool,
     data_error: Option<String>,
     data_gen: u64,
+    last_live_at: Instant,
+    last_roles_at: Instant,
     role_tab: RoleTab,
     // PnL analysis
     pnl: Option<Value>,
@@ -227,8 +233,8 @@ pub struct RolesView {
     pnl_view: PnlView,
     pnl_metric: PnlMetric,
     pnl_month: String,
-    pnl_from: Entity<InputState>,
-    pnl_to: Entity<InputState>,
+    pnl_from: Entity<DatePickerState>,
+    pnl_to: Entity<DatePickerState>,
     pnl_gen: u64,
     // Create form
     show_create: bool,
@@ -239,6 +245,7 @@ pub struct RolesView {
     // Trade ticket
     trade_side: &'static str,
     trade_symbol: Entity<InputState>,
+    trade_symbol_expected: Option<String>,
     trade_shares: Entity<InputState>,
     trade_price: Entity<InputState>,
     picked_symbol: Option<(String, String)>,
@@ -298,22 +305,28 @@ impl RolesView {
         let trade_price = cx.new(|cx| InputState::new(window, cx).placeholder("成交价"));
         let today = today_str();
         let month = today.get(..7).unwrap_or("").to_string();
-        let pnl_from = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("开始日期 YYYY-MM-DD")
-                .default_value(month_start(&today))
-        });
-        let pnl_to = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("结束日期 YYYY-MM-DD")
-                .default_value(today.clone())
-        });
+        let pnl_from = Self::new_pnl_picker(window, &month_start(&today), cx);
+        let pnl_to = Self::new_pnl_picker(window, &today, cx);
+        let pnl_from_sub = Self::subscribe_pnl_picker(&pnl_from, window, cx);
+        let pnl_to_sub = Self::subscribe_pnl_picker(&pnl_to, window, cx);
         let sym_sub = cx.subscribe_in(
             &trade_symbol,
             window,
             |this, state, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = state.read(cx).value().to_string();
+                    if this.trade_symbol_expected.as_deref() == Some(text.as_str()) {
+                        this.trade_symbol_expected = None;
+                        return;
+                    }
+                    this.trade_symbol_expected = None;
+                    this.trade_results.clear();
+                    if this.picked_symbol.is_some() {
+                        this.picked_symbol = None;
+                        this.trade_quote = None;
+                        this.trade_guard = None;
+                        this.trade_message = None;
+                    }
                     this.search_trade_symbol(text, cx);
                 }
             },
@@ -340,6 +353,8 @@ impl RolesView {
             data_loading: false,
             data_error: None,
             data_gen: 0,
+            last_live_at: Instant::now(),
+            last_roles_at: Instant::now(),
             role_tab: RoleTab::Positions,
             pnl: None,
             pnl_loading: false,
@@ -358,6 +373,7 @@ impl RolesView {
             create_error: None,
             trade_side: "buy",
             trade_symbol,
+            trade_symbol_expected: None,
             trade_shares,
             trade_price,
             picked_symbol: None,
@@ -367,7 +383,7 @@ impl RolesView {
             trade_message: None,
             submitting: false,
             trade_guard: None,
-            _subs: vec![sym_sub, active_sub],
+            _subs: vec![sym_sub, active_sub, pnl_from_sub, pnl_to_sub],
         };
         if view.trade_only {
             view.sync_trade_stock(window, cx);
@@ -376,27 +392,72 @@ impl RolesView {
         view
     }
 
+    fn new_pnl_picker(
+        window: &mut Window,
+        date_text: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<DatePickerState> {
+        let date = parse_picker_date(date_text);
+        cx.new(|cx| {
+            let mut state = DatePickerState::new(window, cx)
+                .date_format("%Y-%m-%d")
+                .first_day_of_week(jiff::civil::Weekday::Monday);
+            if let Some(date) = date {
+                state.set_date(PickerDate::from(date), window, cx);
+            }
+            state
+        })
+    }
+
+    fn subscribe_pnl_picker(
+        picker: &Entity<DatePickerState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            picker,
+            window,
+            |this, _, event: &DatePickerEvent, _window, cx| {
+                if matches!(event, DatePickerEvent::Change(_))
+                    && this.role_tab == RoleTab::Performance
+                    && this.pnl_dimension == PnlDimension::Custom
+                {
+                    this.load_pnl(cx);
+                }
+            },
+        )
+    }
+
     fn sync_trade_stock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self
-            .active_stock
-            .read(cx)
-            .stock
-            .clone()
-            .map(|stock| (normalize_symbol(&stock.code), stock.name));
+        let stock = self.active_stock.read(cx).stock.clone();
+        let blocked_index = stock.as_ref().is_some_and(|stock| {
+            let symbol = normalize_symbol(&stock.code);
+            is_index_symbol(&symbol)
+        });
+        let next = if blocked_index {
+            None
+        } else {
+            stock.map(|stock| (normalize_symbol(&stock.code), stock.name))
+        };
         let current = self
             .picked_symbol
             .as_ref()
             .map(|(code, name)| (normalize_symbol(code), name.clone()));
-        if current == next {
+        if current == next && !(blocked_index && self.trade_message.is_none()) {
             return;
         }
         self.picked_symbol = next.clone();
         self.trade_results.clear();
-        self.trade_message = None;
+        self.trade_message = if blocked_index {
+            Some((false, "指数不可交易，请搜索个股".into()))
+        } else {
+            None
+        };
         self.trade_quote = None;
         match next {
             Some((symbol, name)) => {
                 let display = format!("{name} {symbol}");
+                self.trade_symbol_expected = Some(display.clone());
                 self.trade_symbol.update(cx, |state, cx| {
                     state.set_value(display, window, cx);
                 });
@@ -406,6 +467,7 @@ impl RolesView {
                 self.subscribe_trade_quote(symbol, window, cx);
             }
             None => {
+                self.trade_symbol_expected = None;
                 self.trade_symbol.update(cx, |state, cx| {
                     state.set_value("", window, cx);
                 });
@@ -502,6 +564,27 @@ impl RolesView {
         .detach();
     }
 
+    /// 模拟盘可见时的定时刷新：账户/持仓每 30 秒，区间收益 60 秒，角色列表 60 秒。
+    pub(crate) fn poll_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.trade_only || self.data_loading {
+            return;
+        }
+        let now = Instant::now();
+        if self.selected.is_some()
+            && now.duration_since(self.last_live_at) >= Duration::from_secs(30)
+        {
+            self.last_live_at = now;
+            self.load_role_data(cx);
+            if self.role_tab == RoleTab::Performance && !self.pnl_loading {
+                self.load_pnl(cx);
+            }
+        }
+        if now.duration_since(self.last_roles_at) >= Duration::from_secs(60) {
+            self.last_roles_at = now;
+            self.load_roles(cx);
+        }
+    }
+
     fn select_role(&mut self, name: String, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(name.as_str()) {
             return;
@@ -514,6 +597,7 @@ impl RolesView {
         self.pnl = None;
         self.pnl_error = None;
         self.trade_message = None;
+        self.last_live_at = Instant::now();
         self.load_role_data(cx);
         if self.role_tab == RoleTab::Performance {
             self.load_pnl(cx);
@@ -544,16 +628,31 @@ impl RolesView {
             PnlDimension::Year => (format!("{}-01-01", &today[..4]), today),
             PnlDimension::All => ("2000-01-01".into(), today),
             PnlDimension::Custom => {
-                let from = self.pnl_from.read(cx).value().trim().to_string();
-                let to = self.pnl_to.read(cx).value().trim().to_string();
-                (
-                    if from.is_empty() {
-                        month_start(&today)
-                    } else {
-                        from
-                    },
-                    if to.is_empty() { today } else { to },
-                )
+                let from = self
+                    .pnl_from
+                    .read(cx)
+                    .date_time()
+                    .format("%Y-%m-%d")
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                let to = self
+                    .pnl_to
+                    .read(cx)
+                    .date_time()
+                    .format("%Y-%m-%d")
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                let from = if from.is_empty() {
+                    month_start(&today)
+                } else {
+                    from
+                };
+                let to = if to.is_empty() { today } else { to };
+                if from > to {
+                    (to, from)
+                } else {
+                    (from, to)
+                }
             }
         }
     }
@@ -764,12 +863,14 @@ impl RolesView {
             .symbol
             .clone()
             .unwrap_or_else(|| normalize_symbol(&item.code));
+        let display = format!("{} {}", item.name, item.code);
         self.picked_symbol = Some((symbol.clone(), item.name.clone()));
         self.trade_results.clear();
         self.trade_message = None;
         self.trade_quote = None;
+        self.trade_symbol_expected = Some(display.clone());
         self.trade_symbol.update(cx, |state, cx| {
-            state.set_value(format!("{} {}", item.name, item.code), window, cx);
+            state.set_value(display, window, cx);
         });
         self.trade_price
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -837,16 +938,16 @@ impl RolesView {
             cx.notify();
             return;
         };
-        let shares: f64 = match self.trade_shares.read(cx).value().trim().parse() {
-            Ok(v) if v > 0. => v,
+        let shares: f64 = match self.trade_shares.read(cx).value().trim().parse::<f64>() {
+            Ok(v) if v.is_finite() && v > 0. && v.fract().abs() < f64::EPSILON => v,
             _ => {
-                self.trade_message = Some((false, "请填写正确的股数".into()));
+                self.trade_message = Some((false, "请填写正整数股数".into()));
                 cx.notify();
                 return;
             }
         };
-        let price: f64 = match self.trade_price.read(cx).value().trim().parse() {
-            Ok(v) if v > 0. => v,
+        let price: f64 = match self.trade_price.read(cx).value().trim().parse::<f64>() {
+            Ok(v) if v.is_finite() && v > 0. => v,
             _ => {
                 self.trade_message = Some((false, "请填写正确的成交价".into()));
                 cx.notify();
@@ -854,6 +955,37 @@ impl RolesView {
             }
         };
         let side = self.trade_side;
+        if side == "buy" && (shares % BOARD_LOT).abs() > 1e-9 {
+            self.trade_message = Some((false, "股数必须是 100 的整数倍".into()));
+            cx.notify();
+            return;
+        }
+        if side == "sell" {
+            let target = normalize_symbol(&symbol);
+            let Some(position) = self
+                .positions
+                .iter()
+                .find(|p| normalize_symbol(js(p, "symbol")) == target)
+            else {
+                self.trade_message = Some((false, "当前没有该股票持仓".into()));
+                cx.notify();
+                return;
+            };
+            let available = position
+                .get("available_shares")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.);
+            if available <= 0. {
+                self.trade_message = Some((false, "当前没有可卖股份（T+1）".into()));
+                cx.notify();
+                return;
+            }
+            if shares > available {
+                self.trade_message = Some((false, format!("最多可卖 {available:.0} 股")));
+                cx.notify();
+                return;
+            }
+        }
         self.submitting = true;
         self.trade_message = None;
         let backend = self.backend.clone();
@@ -1172,6 +1304,7 @@ impl RolesView {
                 let mv = p.get("market_value").and_then(Value::as_f64);
                 let pnl = p.get("unrealized_pnl").and_then(Value::as_f64);
                 let pct = p.get("unrealized_pct").and_then(Value::as_f64);
+                let opened = js(p, "opened_at").chars().take(10).collect::<String>();
                 let weak_click = weak.clone();
                 let click_code = symbol.clone();
                 let click_name = name.clone();
@@ -1238,6 +1371,16 @@ impl RolesView {
                                     .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
                             ),
                     ),
+                    TableCell::new().w(px(96.)).child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child(if opened.is_empty() {
+                                "—".into()
+                            } else {
+                                opened
+                            }),
+                    ),
                 ];
                 pos_rows.push(common::table_row(
                     SharedString::from(format!("pos-{idx}-{symbol}")),
@@ -1250,7 +1393,7 @@ impl RolesView {
                     "pos-empty",
                     c.hover,
                     vec![TableCell::new()
-                        .col_span(5)
+                        .col_span(6)
                         .text_xs()
                         .text_color(c.muted_fg)
                         .child("当前空仓")],
@@ -1270,6 +1413,7 @@ impl RolesView {
                                 ("成本 / 现价", 108.),
                                 ("市值", 100.),
                                 ("浮动盈亏", 130.),
+                                ("入场日期", 96.),
                             ]))
                             .child(common::table_body(pos_rows)),
                     )
@@ -1283,6 +1427,7 @@ impl RolesView {
             for (idx, t) in self.trades.iter().enumerate() {
                 let side = js(t, "side");
                 let pnl = t.get("realized_pnl").and_then(Value::as_f64);
+                let cost = t.get("cost_price").and_then(Value::as_f64);
                 let cells = vec![
                     trade_time_cell(js(t, "traded_at"), c),
                     common::cell_stacked(
@@ -1317,6 +1462,13 @@ impl RolesView {
                         true,
                     ),
                     common::cell_text(
+                        cost.map(|v| format!("{v:.2}"))
+                            .unwrap_or_else(|| "—".into()),
+                        c.fg,
+                        80.,
+                        true,
+                    ),
+                    common::cell_text(
                         pnl.map(format::fmt_signed_money)
                             .unwrap_or_else(|| "—".into()),
                         c.pct(pnl),
@@ -1335,7 +1487,7 @@ impl RolesView {
                     "trade-empty",
                     c.hover,
                     vec![TableCell::new()
-                        .col_span(6)
+                        .col_span(7)
                         .text_xs()
                         .text_color(c.muted_fg)
                         .child("暂无成交流水")],
@@ -1355,6 +1507,7 @@ impl RolesView {
                                 ("方向", 54.),
                                 ("价格", 80.),
                                 ("股数", 76.),
+                                ("成本价", 80.),
                                 ("已实现盈亏", 108.),
                             ]))
                             .child(common::table_body(trade_rows)),
@@ -1793,16 +1946,23 @@ impl RolesView {
                             })),
                     )
                     .when(self.pnl_dimension == PnlDimension::Custom, |this| {
-                        this.child(div().w(px(140.)).child(Input::new(&self.pnl_from).small()))
-                            .child(div().text_xs().text_color(c.muted_fg).child("至"))
-                            .child(div().w(px(140.)).child(Input::new(&self.pnl_to).small()))
-                            .child(
-                                Button::new("pnl-custom-apply")
-                                    .outline()
+                        this.child(
+                            div().w(px(150.)).child(
+                                DatePicker::new(&self.pnl_from)
                                     .small()
-                                    .label("应用")
-                                    .on_click(cx.listener(|this, _, _, cx| this.load_pnl(cx))),
-                            )
+                                    .placeholder("开始日期")
+                                    .accessibility_label("开始日期"),
+                            ),
+                        )
+                        .child(div().text_xs().text_color(c.muted_fg).child("至"))
+                        .child(
+                            div().w(px(150.)).child(
+                                DatePicker::new(&self.pnl_to)
+                                    .small()
+                                    .placeholder("结束日期")
+                                    .accessibility_label("结束日期"),
+                            ),
+                        )
                     }),
             );
         } else {
@@ -2135,11 +2295,11 @@ impl RolesView {
 
     fn render_trade_ticket(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
-        let selected_role = self.selected.clone();
-        if selected_role.is_none() {
+        if self.selected.is_none() {
             return div().into_any_element();
         }
         let side = self.trade_side;
+        let is_buy = side == "buy";
         let account = self.account.clone().unwrap_or(Value::Null);
         let cash = account.get("cash").and_then(Value::as_f64).unwrap_or(0.);
         let quote = self.trade_quote.clone();
@@ -2149,37 +2309,159 @@ impl RolesView {
         let pct = quote
             .as_ref()
             .and_then(|q| q.get("px_change_rate").and_then(Value::as_f64));
-        let sell_available = self
+        let picked_name = self
             .picked_symbol
             .as_ref()
-            .and_then(|(sym, _)| {
-                self.positions
-                    .iter()
-                    .find(|p| normalize_symbol(js(p, "symbol")) == normalize_symbol(sym))
-            })
+            .map(|(_, name)| name.clone())
+            .unwrap_or_default();
+        let position = self.picked_symbol.as_ref().and_then(|(sym, _)| {
+            let target = normalize_symbol(sym);
+            self.positions
+                .iter()
+                .find(|p| normalize_symbol(js(p, "symbol")) == target)
+                .cloned()
+        });
+        let has_position = position.is_some();
+        let sell_available = position
+            .as_ref()
             .and_then(|p| p.get("available_shares").and_then(Value::as_f64))
             .unwrap_or(0.);
+        let cost_price = position
+            .as_ref()
+            .and_then(|p| p.get("cost_price").and_then(Value::as_f64));
         let shares_val: f64 = self
             .trade_shares
             .read(cx)
             .value()
             .trim()
-            .parse()
+            .parse::<f64>()
             .unwrap_or(0.);
         let price_val: f64 = self
             .trade_price
             .read(cx)
             .value()
             .trim()
-            .parse()
+            .parse::<f64>()
             .unwrap_or(0.);
-        let amount = shares_val * price_val;
-        let picked_name = self
-            .picked_symbol
-            .as_ref()
-            .map(|(_, name)| name.clone())
-            .unwrap_or_default();
-        let is_buy = side == "buy";
+        let amount = if shares_val > 0. && price_val > 0. {
+            shares_val * price_val
+        } else {
+            0.
+        };
+        let max_shares = max_buyable_shares(cash, price_val);
+        let quick_options = if is_buy {
+            buy_share_options(max_shares)
+        } else if has_position {
+            sell_share_options(sell_available)
+        } else {
+            Vec::new()
+        };
+        let hint: Option<(String, Hsla)> = if self.picked_symbol.is_none() {
+            None
+        } else if is_buy {
+            if price_val <= 0. {
+                None
+            } else if cash <= 0. || max_shares < BOARD_LOT {
+                Some(("可用资金不足一手".into(), c.warning))
+            } else {
+                Some((format!("最多可买 {max_shares:.0} 股"), c.muted_fg))
+            }
+        } else if !has_position {
+            Some(("当前没有该股票持仓".into(), c.muted_fg))
+        } else if sell_available <= 0. {
+            Some(("当前可卖 0 股（T+1）".into(), c.warning))
+        } else {
+            Some((
+                format!("当前可卖 {sell_available:.0} 股（T+1）"),
+                c.muted_fg,
+            ))
+        };
+        let estimated_pnl = if !is_buy && amount > 0. {
+            cost_price.map(|cost| (price_val - cost) * shares_val)
+        } else {
+            None
+        };
+        let over_cash = is_buy && amount > cash + 0.005;
+        let quick_row: Option<AnyElement> = if quick_options.is_empty() {
+            None
+        } else {
+            let weak = cx.weak_entity();
+            Some(
+                h_flex()
+                    .w_full()
+                    .gap(px(4.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(div().text_xs().text_color(c.muted_fg).child("快捷仓位"))
+                    .children(quick_options.into_iter().map(|(label, shares)| {
+                        let weak = weak.clone();
+                        Button::new(SharedString::from(format!("trade-quick-{side}-{label}")))
+                            .outline()
+                            .xsmall()
+                            .label(label)
+                            .on_click(move |_, window, cx| {
+                                if let Some(view) = weak.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.trade_shares.update(cx, |state, cx| {
+                                            state.set_value(format!("{shares:.0}"), window, cx);
+                                        });
+                                        this.trade_message = None;
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .into_any_element()
+                    }))
+                    .into_any_element(),
+            )
+        };
+        let submit_disabled = self.submitting
+            || self.picked_symbol.is_none()
+            || (!is_buy && (!has_position || sell_available <= 0.));
+
+        let mut summary = v_flex()
+            .w_full()
+            .gap(px(2.))
+            .p(px(8.))
+            .rounded(px(6.))
+            .bg(c.bg)
+            .border_1()
+            .border_color(c.hairline)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .text_xs()
+                    .child(div().text_color(c.muted_fg).child("成交金额"))
+                    .child(div().child(if amount > 0. {
+                        format!("¥{}", format::fmt_money(amount))
+                    } else {
+                        "—".into()
+                    })),
+            );
+        if !is_buy {
+            let pnl_color = estimated_pnl.map(|v| c.pct(Some(v))).unwrap_or(c.fg);
+            summary = summary.child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .text_xs()
+                    .child(div().text_color(c.muted_fg).child("预估盈亏"))
+                    .child(
+                        div().text_color(pnl_color).child(
+                            estimated_pnl
+                                .map(format::fmt_signed_money)
+                                .unwrap_or_else(|| "—".into()),
+                        ),
+                    ),
+            );
+        }
+        if over_cash {
+            summary = summary.child(div().text_xs().text_color(c.warning).child(format!(
+                "超出可用资金 ¥{}，下单会被拒绝",
+                format::fmt_money(amount - cash)
+            )));
+        }
 
         v_flex()
             .w_full()
@@ -2188,6 +2470,7 @@ impl RolesView {
             .gap(px(10.))
             .child(
                 h_flex()
+                    .w_full()
                     .gap(px(8.))
                     .items_center()
                     .child(
@@ -2199,11 +2482,17 @@ impl RolesView {
                             .accessibility_label("交易方向")
                             .child(Toggle::new("trade-buy").label("买入").checked(is_buy))
                             .child(Toggle::new("trade-sell").label("卖出").checked(!is_buy))
-                            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                            .on_click(cx.listener(|this, checked: &Vec<bool>, window, cx| {
                                 if let Some(idx) = checked.iter().position(|v| *v) {
-                                    this.trade_side = if idx == 0 { "buy" } else { "sell" };
-                                    this.trade_message = None;
-                                    cx.notify();
+                                    let next = if idx == 0 { "buy" } else { "sell" };
+                                    if this.trade_side != next {
+                                        this.trade_side = next;
+                                        this.trade_message = None;
+                                        this.trade_shares.update(cx, |state, cx| {
+                                            state.set_value("", window, cx);
+                                        });
+                                        cx.notify();
+                                    }
                                 }
                             })),
                     )
@@ -2297,8 +2586,10 @@ impl RolesView {
             .when(!picked_name.is_empty(), |this| {
                 this.child(
                     h_flex()
+                        .w_full()
                         .gap(px(8.))
                         .items_center()
+                        .flex_wrap()
                         .child(div().text_sm().font_medium().child(picked_name))
                         .when_some(last_px, |this, px_val| {
                             this.child(div().text_sm().text_color(c.pct(pct)).child(format!(
@@ -2317,40 +2608,18 @@ impl RolesView {
                                         this.trade_price.update(cx, |state, cx| {
                                             state.set_value(text.clone(), window, cx);
                                         });
+                                        this.trade_message = None;
                                         cx.notify();
                                     })),
                             )
                         }),
                 )
             })
-            .when(side == "sell" && self.picked_symbol.is_some(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(c.muted_fg)
-                        .child(format!("当前可卖 {sell_available:.0} 股（T+1）")),
-                )
+            .when_some(hint, |this, (text, color)| {
+                this.child(div().text_xs().text_color(color).child(text))
             })
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .p(px(8.))
-                    .rounded(px(6.))
-                    .bg(c.bg)
-                    .border_1()
-                    .border_color(c.hairline)
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .text_xs()
-                            .child(div().text_color(c.muted_fg).child("成交金额"))
-                            .child(div().child(if amount > 0. {
-                                format!("¥{}", format::fmt_money(amount))
-                            } else {
-                                "—".into()
-                            })),
-                    ),
-            )
+            .when_some(quick_row, |this, row| this.child(row))
+            .child(summary)
             .when_some(self.trade_message.clone(), |this, (ok, msg)| {
                 let color = if ok { c.success } else { c.danger };
                 this.child(div().text_xs().text_color(color).child(msg))
@@ -2359,12 +2628,12 @@ impl RolesView {
                 Button::new("submit-trade")
                     .primary()
                     .small()
-                    .label(if side == "buy" {
+                    .label(if is_buy {
                         "确认买入"
                     } else {
                         "确认卖出"
                     })
-                    .disabled(self.submitting || self.picked_symbol.is_none())
+                    .disabled(submit_disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.submit_trade(cx))),
             )
             .into_any_element()
@@ -2522,6 +2791,9 @@ fn parse_search(value: &Value) -> Vec<SearchItem> {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
+                    if item.get("kind").and_then(Value::as_str) == Some("index") {
+                        return None;
+                    }
                     let symbol = item
                         .get("symbol")
                         .and_then(Value::as_str)
@@ -2531,6 +2803,58 @@ fn parse_search(value: &Value) -> Vec<SearchItem> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_picker_date(text: &str) -> Option<jiff::civil::Date> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 8 {
+        return None;
+    }
+    let year = digits[0..4].parse::<i16>().ok()?;
+    let month = digits[4..6].parse::<i8>().ok()?;
+    let day = digits[6..8].parse::<i8>().ok()?;
+    jiff::civil::Date::new(year, month, day).ok()
+}
+
+const BOARD_LOT: f64 = 100.;
+
+fn max_buyable_shares(cash: f64, price: f64) -> f64 {
+    if !cash.is_finite() || !price.is_finite() || price <= 0. || cash <= 0. {
+        return 0.;
+    }
+    ((cash / price) / BOARD_LOT).floor() * BOARD_LOT
+}
+
+fn buy_share_options(max_shares: f64) -> Vec<(&'static str, f64)> {
+    let options = [
+        ("1/4 仓", 1. / 4.),
+        ("1/3 仓", 1. / 3.),
+        ("半仓", 0.5),
+        ("全仓", 1.),
+    ];
+    let mut out: Vec<(&'static str, f64)> = Vec::new();
+    for (label, ratio) in options {
+        let shares = if ratio >= 1. {
+            max_shares
+        } else {
+            ((max_shares * ratio) / BOARD_LOT).floor() * BOARD_LOT
+        };
+        if shares >= BOARD_LOT && !out.iter().any(|(_, existing)| *existing == shares) {
+            out.push((label, shares));
+        }
+    }
+    out
+}
+
+fn sell_share_options(sellable: f64) -> Vec<(&'static str, f64)> {
+    let mut out: Vec<(&'static str, f64)> = vec![("全部", sellable)];
+    for (label, ratio) in [("半仓", 0.5), ("1/3 仓", 1. / 3.), ("1/4 仓", 1. / 4.)] {
+        let shares = ((sellable * ratio) / BOARD_LOT).floor() * BOARD_LOT;
+        if shares >= BOARD_LOT && !out.iter().any(|(_, existing)| *existing == shares) {
+            out.push((label, shares));
+        }
+    }
+    out
 }
 
 fn trade_time_cell(value: &str, c: Palette) -> TableCell {

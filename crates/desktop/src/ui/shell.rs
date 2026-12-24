@@ -182,7 +182,42 @@ impl AppRoot {
             _subs: vec![search_sub, store_sub, shortcut_sub],
         };
         app.ensure_mode_view(mode, window, cx);
+        app.start_polling(cx);
         app
+    }
+
+    fn poll_visible(&mut self, cx: &mut Context<Self>) {
+        match self.mode {
+            AppMode::Workspace => {
+                if let Some(view) = self.workspace_view.clone() {
+                    view.update(cx, |view, cx| view.poll_refresh(cx));
+                }
+            }
+            AppMode::Market => {
+                if let Some(view) = self.market_view.clone() {
+                    view.update(cx, |view, cx| view.poll_refresh(cx));
+                }
+            }
+            AppMode::Roles => {
+                if let Some(view) = self.roles_view.clone() {
+                    view.update(cx, |view, cx| view.poll_refresh(cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_polling(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(5))
+                .await;
+            let alive = this.update(cx, |root, cx| root.poll_visible(cx)).is_ok();
+            if !alive {
+                break;
+            }
+        })
+        .detach();
     }
 
     fn ensure_mode_view(&mut self, mode: AppMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -254,6 +289,7 @@ impl AppRoot {
         self.prefs.mode = mode.key().to_string();
         self.prefs.save();
         self.ensure_mode_view(mode, window, cx);
+        self.poll_visible(cx);
         cx.notify();
     }
 
@@ -345,6 +381,21 @@ impl AppRoot {
                 SidebarMenuItem::new("会话列表加载失败")
                     .id("threads-error")
                     .disable(true),
+            );
+            let retry_weak = thread_weak.clone();
+            thread_items.push(
+                SidebarMenuItem::new("重试加载会话")
+                    .id("threads-retry")
+                    .icon(IconName::RefreshCw)
+                    .on_click(move |_, _, cx| {
+                        if let Some(root) = retry_weak.upgrade() {
+                            root.update(cx, |this, cx| {
+                                this.chat_store.update(cx, |store, cx| {
+                                    store.reload_sessions(cx);
+                                });
+                            });
+                        }
+                    }),
             );
         } else if filtered.is_empty() {
             let label = if needle.is_empty() {
@@ -590,6 +641,26 @@ impl AppRoot {
                     .is_some_and(|entry| entry.key.as_ref() == name)
             })
         };
+        let primary = if mac {
+            keystroke.modifiers.platform
+        } else {
+            keystroke.modifiers.control
+        };
+        if primary
+            && keystroke.key.eq_ignore_ascii_case("s")
+            && !keystroke.modifiers.alt
+            && self.mode == AppMode::Settings
+        {
+            if let Some(settings) = self.settings_view.clone() {
+                let mut handled = false;
+                settings.update(cx, |view, cx| {
+                    handled = view.try_save_skill_shortcut(cx);
+                });
+                if handled {
+                    return true;
+                }
+            }
+        }
         if has_context("Input") {
             return false;
         }
@@ -600,6 +671,26 @@ impl AppRoot {
                 .iter()
                 .any(|name| has_context(name))
         {
+            let handled_subpage = match self.mode {
+                AppMode::Market => self.market_view.clone().is_some_and(|view| {
+                    let mut handled = false;
+                    view.update(cx, |view, cx| {
+                        handled = view.escape_back(cx);
+                    });
+                    handled
+                }),
+                AppMode::Workspace => self.workspace_view.clone().is_some_and(|view| {
+                    let mut handled = false;
+                    view.update(cx, |view, cx| {
+                        handled = view.escape_back(cx);
+                    });
+                    handled
+                }),
+                _ => false,
+            };
+            if handled_subpage {
+                return true;
+            }
             if self.layout_model.read(cx).maximized_pane.is_some() {
                 self.layout_model
                     .update(cx, |model, cx| model.toggle_maximized(None, cx));

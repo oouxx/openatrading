@@ -358,6 +358,13 @@ impl Backend {
         self.run_future(async move { handlers::get_yesterday_limit_up_data(&state).await })
     }
 
+    pub fn super_stock(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.state.clone();
+        self.run_future(async move { handlers::get_super_stock_data(&state).await })
+    }
+
     pub fn plate_rankings(
         &self,
         rank_type: u8,

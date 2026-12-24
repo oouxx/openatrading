@@ -24,7 +24,7 @@ use crate::state::ActiveStockState;
 use crate::theme::{alpha, palette};
 use crate::ui::common;
 use crate::ui::kline_chart::{parse_kline_candles, KlineCandle, KlineChartView};
-use crate::ui::streams::{normalize_symbol, pick_symbol_payload};
+use crate::ui::streams::{is_index_symbol, normalize_symbol, pick_symbol_payload};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailSection {
@@ -235,6 +235,10 @@ impl StockDetailView {
             });
         })
         .detach();
+
+        if is_index_symbol(&symbol) {
+            return;
+        }
 
         let backend = self.backend.clone();
         let sym = normalize_symbol(&symbol);
@@ -460,6 +464,9 @@ impl StockDetailView {
         })
         .detach();
 
+        if is_index_symbol(&sym) {
+            return;
+        }
         let (mut rx, guard) = self.backend.subscribe_order_book(vec![sym.clone()]);
         self.guards.push(guard);
         let target = sym;
@@ -876,7 +883,9 @@ impl StockDetailView {
                 this.child(div().w_full().h(px(chart_height)).child(self.chart.clone()))
             });
 
-        let orderbook_section = render_orderbook(self.orderbook.as_ref(), prev_close, cx, c);
+        let is_index = self.symbol.as_deref().is_some_and(is_index_symbol);
+        let orderbook_section =
+            render_orderbook(self.orderbook.as_ref(), prev_close, is_index, cx, c);
 
         let sectors_section = {
             let items = self.sectors.clone();
@@ -890,7 +899,11 @@ impl StockDetailView {
                         .child("所属板块"),
                 )
                 .when(items.is_empty(), |this| {
-                    this.child(div().text_xs().text_color(c.muted_fg).child("暂无板块数据"))
+                    this.child(div().text_xs().text_color(c.muted_fg).child(if is_index {
+                        "指数 / 基金没有所属板块"
+                    } else {
+                        "暂无板块数据"
+                    }))
                 })
                 .children(items.into_iter().take(8).map(|item| {
                     let name = item
@@ -1054,10 +1067,24 @@ impl Render for StockDetailView {
 fn render_orderbook(
     book: Option<&Value>,
     prev_close: Option<f64>,
+    is_index: bool,
     cx: &mut Context<StockDetailView>,
     c: crate::theme::Palette,
 ) -> AnyElement {
     let _ = cx;
+    if is_index {
+        return GroupBox::new()
+            .outline()
+            .title(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("五档盘口"),
+            )
+            .child(div().text_xs().text_color(c.muted_fg).child("指数没有盘口"))
+            .into_any_element();
+    }
     let levels = |key: &str| -> Vec<(f64, f64)> {
         book.and_then(|b| b.get(key))
             .and_then(Value::as_array)
