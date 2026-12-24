@@ -557,25 +557,7 @@ impl AppRoot {
             .render("sidebar-settings-menu", window, cx)
             .into_any_element();
 
-        let footer = v_flex()
-            .w_full()
-            .when(!collapsed, |this| {
-                this.gap(px(4.))
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(c.hairline)
-                    .child(
-                        h_flex()
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .items_center()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child(Icon::new(IconName::Cpu).size(px(12.)))
-                            .child(format!("OpenATrading v{}", env!("CARGO_PKG_VERSION"))),
-                    )
-            })
-            .child(settings_menu);
+        let footer = v_flex().w_full().child(settings_menu);
 
         Sidebar::new("app-sidebar")
             .collapsible(SidebarCollapsible::Icon)
