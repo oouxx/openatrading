@@ -5904,6 +5904,7 @@ impl Render for MarketView {
                             .small()
                             .icon(IconName::RefreshCw)
                             .label("刷新")
+                            .tooltip("刷新当前页签")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_active(cx))),
                     ),
             )

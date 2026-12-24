@@ -18,7 +18,7 @@ use gpui_kit::component::{
         SidebarToggleButton,
     },
     status_bar::StatusBar,
-    v_flex, Icon, Sizable as _, StyledExt as _, TitleBar,
+    v_flex, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
 };
 use gpui_kit::*;
 
@@ -163,6 +163,7 @@ impl AppRoot {
             },
         );
         let store_sub = cx.observe(&chat_store, |_, _, cx| cx.notify());
+        let stock_sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
         let mode = AppMode::from_key(&prefs.mode);
         let mut app = Self {
             backend,
@@ -183,7 +184,7 @@ impl AppRoot {
             thread_search,
             search_text: String::new(),
             prefs,
-            _subs: vec![search_sub, store_sub, shortcut_sub],
+            _subs: vec![search_sub, store_sub, shortcut_sub, stock_sub],
         };
         crate::tray::register_window(window.window_handle());
         window.on_window_should_close(cx, move |window, cx| {
@@ -441,21 +442,42 @@ impl AppRoot {
                 if !collapsed {
                     let weak_del = thread_weak.clone();
                     let del_id = session.id.clone();
+                    let del_title = session.title();
                     item = item.suffix(move |_, _| {
                         let weak_del = weak_del.clone();
                         let del_id = del_id.clone();
+                        let del_title = del_title.clone();
                         Button::new(SharedString::from(format!("del-{}", del_id)))
                             .ghost()
                             .xsmall()
                             .icon(IconName::Trash)
-                            .on_click(move |_, _, cx| {
-                                if let Some(root) = weak_del.clone().upgrade() {
-                                    root.update(cx, |this, cx| {
-                                        this.chat_store.update(cx, |store, cx| {
-                                            store.delete_session(del_id.clone(), cx);
-                                        });
-                                    });
-                                }
+                            .tooltip("删除会话")
+                            .on_click(move |_, window, cx| {
+                                let weak_ok = weak_del.clone();
+                                let del_id_ok = del_id.clone();
+                                let title = del_title.clone();
+                                window.open_alert_dialog(cx, move |alert, _, _| {
+                                    let weak_ok = weak_ok.clone();
+                                    let del_id_ok = del_id_ok.clone();
+                                    alert
+                                        .title("删除会话？")
+                                        .description(SharedString::from(format!(
+                                            "将删除会话「{title}」及其全部消息，操作不可恢复。"
+                                        )))
+                                        .ok_text("删除")
+                                        .cancel_text("取消")
+                                        .show_cancel(true)
+                                        .on_ok(move |_, _, cx| {
+                                            if let Some(root) = weak_ok.clone().upgrade() {
+                                                root.update(cx, |this, cx| {
+                                                    this.chat_store.update(cx, |store, cx| {
+                                                        store.delete_session(del_id_ok.clone(), cx);
+                                                    });
+                                                });
+                                            }
+                                            true
+                                        })
+                                });
                             })
                     });
                 }
@@ -852,14 +874,24 @@ impl AppRoot {
             None => "新会话".to_string(),
         };
         let layout_name = self.layout_model.read(cx).active_layout().name.clone();
-        let bar = StatusBar::new()
-            .left(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(Icon::new(IconName::Cpu).size(px(12.)))
-                    .child(format!("OpenATrading v{}", env!("CARGO_PKG_VERSION"))),
-            )
+        let stock_label = self.active_stock.read(cx).stock.as_ref().map(|stock| {
+            if stock.name.trim().is_empty() {
+                stock.code.clone()
+            } else {
+                format!("{} {}", stock.name, stock.code)
+            }
+        });
+        let mut bar = StatusBar::new().left(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(Icon::new(IconName::Cpu).size(px(12.)))
+                .child(format!("OpenATrading v{}", env!("CARGO_PKG_VERSION"))),
+        );
+        if let Some(stock) = stock_label {
+            bar = bar.left(format!("标的：{stock}"));
+        }
+        let bar = bar
             .left(format!("布局：{layout_name}"))
             .left(format!("{count} 个会话"))
             .child(center);
