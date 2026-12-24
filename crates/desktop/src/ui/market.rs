@@ -27,6 +27,7 @@ use gpui_kit::component::{
     slider::{Slider, SliderEvent, SliderState},
     tab::{Tab, TabBar},
     table::{Table, TableCell, TableRow},
+    tooltip::Tooltip,
     v_flex, Disableable as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
@@ -907,13 +908,38 @@ impl MarketView {
             .gap(px(14.))
             .items_center()
             .flex_wrap()
-            .child(common_stat("上涨", format!("{rise:.0}"), c.up))
-            .child(common_stat("下跌", format!("{fall:.0}"), c.down))
-            .child(common_stat("涨停", format!("{limit_up:.0}"), c.up))
-            .child(common_stat("跌停", format!("{limit_down:.0}"), c.down))
-            .child(common_stat("炸板率", format!("{:.1}%", bomb * 100.0), c.fg))
-            .child(common_stat("情绪温度", format!("{temp:.1}"), c.primary))
-            .child(common_stat("风险", risk.to_string(), c.warning))
+            .child(common_stat("上涨", format!("{rise:.0}"), c.up, c.muted_fg))
+            .child(common_stat(
+                "下跌",
+                format!("{fall:.0}"),
+                c.down,
+                c.muted_fg,
+            ))
+            .child(common_stat(
+                "涨停",
+                format!("{limit_up:.0}"),
+                c.up,
+                c.muted_fg,
+            ))
+            .child(common_stat(
+                "跌停",
+                format!("{limit_down:.0}"),
+                c.down,
+                c.muted_fg,
+            ))
+            .child(common_stat(
+                "炸板率",
+                format!("{:.1}%", bomb * 100.0),
+                c.fg,
+                c.muted_fg,
+            ))
+            .child(common_stat(
+                "情绪温度",
+                format!("{temp:.1}"),
+                c.primary,
+                c.muted_fg,
+            ))
+            .child(common_stat("风险", risk.to_string(), c.warning, c.muted_fg))
             .when(!date.is_empty(), |this| {
                 this.child(
                     div()
@@ -3677,7 +3703,22 @@ impl MarketView {
                 TableCell::new()
                     .w(px(72.))
                     .child(common::chip(kind_label, kind_color, c.muted)),
-                common::cell_text(title, c.fg, 0., false),
+                {
+                    let title_tip = title.clone();
+                    TableCell::new().min_w_0().child(
+                        div()
+                            .id(SharedString::from(format!("timeline-title-{idx}")))
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(c.fg)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(title_tip.clone()).build(window, cx)
+                            })
+                            .child(title),
+                    )
+                },
                 common::cell_text(
                     if plate.is_empty() {
                         "—".into()
@@ -5974,11 +6015,11 @@ fn parse_picker_date(text: &str) -> Option<jiff::civil::Date> {
     jiff::civil::Date::new(year, month, day).ok()
 }
 
-fn common_stat(label: &'static str, value: String, color: Hsla) -> AnyElement {
+fn common_stat(label: &'static str, value: String, color: Hsla, muted: Hsla) -> AnyElement {
     v_flex()
         .gap(px(1.))
-        .child(div().text_xs().text_color(color).child(value))
-        .child(div().text_xs().child(label))
+        .child(div().text_sm().font_medium().text_color(color).child(value))
+        .child(div().text_xs().text_color(muted).child(label))
         .into_any_element()
 }
 
