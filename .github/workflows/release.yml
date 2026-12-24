@@ -3,7 +3,7 @@ name: Release
 # 一次发版 = 一次 workflow：
 #   1. Linux 每个架构一个 job：先构建 CLI 再构建 GPUI 桌面端，共享 target/ 增量编译；
 #   2. macOS 只构建 Apple Silicon（aarch64）：GPUI 桌面端，打包 .app / DMG / 更新包；
-#   3. Windows 只构建 GPUI 桌面端（默认关闭，可通过 workflow_dispatch 或 vars.WINDOWS_BUILD 打开）；
+#   3. Windows 只构建 GPUI 桌面端（随 tag 默认构建，可通过 workflow_dispatch 关闭）；
 #   4. latest.json 在 publish-release 统一生成，Mac DMG 同步到 Homebrew tap。
 #
 # 产物去向：
@@ -31,7 +31,7 @@ on:
       windows:
         description: 构建 Windows（GPUI 桌面端）
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: release
@@ -177,7 +177,7 @@ jobs:
   # ── Windows：只有 GPUI 桌面端（CLI 不发布 Windows） ───────────────
   build-windows:
     needs: meta
-    if: inputs.windows || (github.event_name == 'push' && vars.WINDOWS_BUILD == 'true')
+    if: github.event_name == 'push' || inputs.windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
