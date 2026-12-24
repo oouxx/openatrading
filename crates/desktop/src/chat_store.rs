@@ -65,26 +65,29 @@ impl ChatStore {
             let _ = this.update(cx, |store, cx| {
                 store.loading_sessions = false;
                 match res {
-                    Ok(value) => {
-                        let mut list: Vec<ChatSession> =
-                            serde_json::from_value(value).unwrap_or_default();
-                        // 保留尚未落盘的乐观新会话（正在发送第一条消息或刚执行完会话级命令时）
-                        for session in &store.sessions {
-                            let missing = !list.iter().any(|s| s.id == session.id);
-                            let keep = store.streaming.contains(&session.id)
-                                || store.active.as_deref() == Some(session.id.as_str())
-                                || store
-                                    .turns
-                                    .get(&session.id)
-                                    .map(|turns| !turns.is_empty())
-                                    .unwrap_or(false);
-                            if missing && keep {
-                                list.insert(0, session.clone());
+                    Ok(value) => match serde_json::from_value::<Vec<ChatSession>>(value) {
+                        Ok(mut list) => {
+                            // 保留尚未落盘的乐观新会话（正在发送第一条消息或刚执行完会话级命令时）
+                            for session in &store.sessions {
+                                let missing = !list.iter().any(|s| s.id == session.id);
+                                let keep = store.streaming.contains(&session.id)
+                                    || store.active.as_deref() == Some(session.id.as_str())
+                                    || store
+                                        .turns
+                                        .get(&session.id)
+                                        .map(|turns| !turns.is_empty())
+                                        .unwrap_or(false);
+                                if missing && keep {
+                                    list.insert(0, session.clone());
+                                }
                             }
+                            store.sessions = list;
+                            store.sessions_error = None;
                         }
-                        store.sessions = list;
-                        store.sessions_error = None;
-                    }
+                        Err(e) => {
+                            store.sessions_error = Some(format!("会话列表解析失败：{e}"));
+                        }
+                    },
                     Err(e) => store.sessions_error = Some(e),
                 }
                 cx.notify();

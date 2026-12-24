@@ -12,16 +12,31 @@ fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ChatSession {
+    #[serde(deserialize_with = "null_as_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub created: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub modified: String,
     pub message_count: u64,
+    #[serde(deserialize_with = "null_as_default")]
     pub status: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub path: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub cwd: String,
     pub first_message: Option<String>,
     pub parent_session_path: Option<String>,
@@ -829,4 +844,29 @@ pub fn parse_history(value: &Value) -> Vec<Turn> {
         .as_array()
         .map(|items| history_to_turns(items))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn session_with_null_name_keeps_first_message_as_title() {
+        let sessions: Vec<ChatSession> = serde_json::from_value(json!([{
+            "id": "sess-1",
+            "name": null,
+            "created": "2026-12-01T01:00:00Z",
+            "modified": "2026-12-01T01:01:00Z",
+            "message_count": 2,
+            "status": "idle",
+            "path": "/tmp/session.jsonl",
+            "cwd": "/tmp",
+            "first_message": "你好\n第二行",
+            "parent_session_path": null
+        }]))
+        .unwrap_or_else(|e| panic!("session json should parse: {e}"));
+        assert_eq!(sessions[0].name, "");
+        assert_eq!(sessions[0].title(), "你好");
+    }
 }
