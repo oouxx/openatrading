@@ -1561,7 +1561,7 @@ impl SettingsView {
             alert
                 .title("清除临时缓存？")
                 .description(SharedString::from(format!(
-                    "将删除行情接口缓存、附件落盘缓存与临时文件，共 {}。会话记录、角色与模拟盘数据不会被删除。",
+                    "将删除行情接口缓存、附件落盘缓存、临时文件与历史图片缓存，共 {}。会话记录、角色与模拟盘数据不会被删除。",
                     format::format_file_size(total)
                 )))
                 .ok_text("确认清除")

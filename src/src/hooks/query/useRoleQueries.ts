@@ -72,7 +72,7 @@ export function pnlCalendarQueryOptions(name: string, from: string, to: string) 
     queryKey: roleKeys.pnlCalendar(name, from, to, "day"),
     queryFn: async () => {
       const res = await fetchJson<PnlCalendarResponse>(
-        `/api/roles/${encodeURIComponent(name)}/pnl-calendar?from=${from}&to=${to}&granularity=day`,
+        `/api/roles/${encodeURIComponent(name)}/pnl-calendar?from=${from}&to=${to}&granularity=day`
       )
       return res.calendar
     },

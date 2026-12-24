@@ -1,48 +1,91 @@
 # openatrading-desktop（GPUI Kit 原生桌面端）
 
-基于 [`gpui-kit`](https://github.com/longbridge/gpui-kit) 重写的 OpenATrading 原生桌面端。
+基于 Rust + [`gpui-kit`](https://github.com/longbridge/gpui-kit) 的原生桌面客户端，不依赖系统 WebView。
 直接调用 `openatrading-web` / `openatrading-core` 的数据层，以及进程内的 `SessionPool` 与
 `MarketStreamHub`，不经过本地 HTTP 桥接，不重复实现业务逻辑。
 
-## 运行
+## 运行与构建
 
-需要 Rust **1.100+**（`gpui-kit` 的 `gpui-macros` 在 debug 构建下使用了较新的标准库能力）。
+需要 Rust **1.100+**（`gpui-kit` 的 `gpui-macros` 在当前版本使用了较新的标准库能力）。
 
 ```bash
 cargo run -p openatrading-desktop
+cargo test -p openatrading-desktop
 ```
+
+平台说明：
+
+- **macOS**：发布物只提供 Apple Silicon（arm64）包；本地打包见下方「打包与发版」。
+- **Linux**：构建需要 GTK3 / AppIndicator、xkbcommon、Wayland、XCB、Fontconfig 与 FreeType
+  的开发包（完整 apt 列表见 [`.github/workflows/release.yml`](../../.github/workflows/release.yml)）。
+- **Windows**：发布物为包含 `openatrading-desktop.exe` 的 zip 压缩包。
 
 ## 功能
 
 - 工作台：按布局树渲染可拖拽分割的多面板工作区；面板支持任意拆分（左右 / 上下）、删除、切换内容、最大化 / 还原；看盘面板可跟随当前股票或固定标的；面板宽度本机持久化
 - 布局管理：内置布局（复盘 / 记账）、新建空白布局、克隆内置布局并编辑、重命名、删除、恢复默认内容；导入 / 导出 JSON 支持粘贴、选择文件、复制与保存为文件；与 Web 共用 `workspace-layouts.json` 快照
 - 布局快捷键：默认 ⌘1–9 切换布局，支持在设置里点击快捷键录制自定义组合（Esc 取消、Backspace 清除、可恢复默认）；⌘E 编辑当前布局、⌘S 完成编辑、⌘↵ 放大/还原当前面板、⌘, 打开设置（非 macOS 使用 Ctrl）
-- 对话：会话列表（搜索 / 新建 / 删除）、虚拟滚动消息列表（Markdown、思考过程、工具调用、系统提示、权限请求）、斜杠命令补全、停止生成、附件（文件选择 / 拖拽 / 粘贴图片，支持图片与任意文件）
-- 行情：市场总览（涨跌家数 / 涨停跌停 / 炸板率 / 情绪温度 / 风险等级），11 个行情视图（强势股、晋级分析、板块排行、板块资金、个股排行、个股资金、龙虎榜、时间线、情绪筹码、资讯、行情回放）
-- 个股详情：实时行情、K 线（分时 / 日 / 周 / 月，蜡烛 + 成交量副图 + MA5/10/20/30 + 十字光标图例，支持滚轮缩放与拖拽平移）、五档盘口、所属板块、主力资金
-- 自选：实时行情列表、搜索添加（List 组件）、删除、点击查看个股详情
-- 模拟盘：角色切换 / 新建 / 重置 / 删除，账户概览、持仓、成交流水、平仓记录、手动买卖下单（T+1 由后端校验）
-- 设置：外观（浅色 / 深色主题）、布局管理、Agent（默认模型 / 思考级别 / Provider API Key）、技能 CRUD、内置扩展开关与设置、通知（Telegram / Discord / 桌面服务）、MCP 服务器管理（添加 / 启停 / 测试 / 删除）、缓存统计与清理、关于与应用更新
-- 窗口与桌面集成：自定义 TitleBar、底部 StatusBar、系统托盘（关窗后台常驻）、应用内自动检查 / 下载 / 安装更新
+- 对话：会话列表（搜索 / 新建 / 删除）、虚拟滚动消息列表（Markdown、思考过程、工具调用卡片、系统提示、权限请求）、斜杠命令补全、停止生成、附件（文件选择 / 拖拽 / 粘贴图片）；支持活动时间线折叠与复制
+- 行情：市场总览（涨跌家数 / 涨停跌停 / 炸板率 / 情绪温度 / 风险等级）与 11 个行情视图（强势股、晋级分析、板块排行与成分下钻、板块资金、个股排行、个股资金与详情、龙虎榜与席位详情、时间线、情绪筹码、资讯、行情回放）；各视图按周期自动轮询刷新，支持缓存数据与失败重试
+- 个股详情：实时行情、K 线（分时 / 日 / 周 / 月，蜡烛 + 成交量副图 + MA5/10/20/30 + 十字光标图例，支持滚轮缩放与拖拽平移）、五档盘口、所属板块、主力资金；指数标的跳过盘口与交易入口
+- 自选：实时行情列表、搜索添加、删除、排序与搜索、点击查看个股详情
+- 模拟盘：角色切换 / 新建 / 重置 / 删除，账户概览、持仓（含可卖股数）、成交流水、平仓记录、区间收益曲线与日历、手动买卖下单（快捷仓位、可用资金 / 可卖数量校验、T+1 由后端校验）
+- 设置：外观（浅色 / 深色主题）、布局与快捷键、Agent（默认模型 / 思考级别 / Provider API Key）、技能 CRUD、内置扩展开关与设置、通知（Telegram / Discord / 桌面端行为）、MCP 服务器管理（添加 / 编辑 / 启停 / 测试 / 删除）、缓存统计与清理、关于与应用更新
+- 系统托盘与后台常驻：关闭窗口默认隐藏到系统托盘并保持进程运行（`[desktop].close_to_tray`，设置页可切换）；托盘左键唤回主窗口，右键菜单提供「显示主窗口 / 重启应用 / 退出」；点击 Dock 图标或系统通知也可唤回窗口
+- 应用内更新：检查 GitHub Releases 的 `latest.json`，后台在启动约 4 秒后检查一次、此后每 6 小时检查一次；发现新版本自动下载并安装，完成后发送系统通知，可在设置或托盘重启应用。macOS 替换 `.app`，Linux 替换可执行文件，Windows 使用自带脚本替换 exe 并重启
 
 ## 代码结构
 
 | 文件 | 职责 |
 |------|------|
-| `src/main.rs` | 应用引导、主题初始化、主窗口 |
-| `src/backend.rs` | Tokio runtime、进程内网关、HTTP / SSE / WebSocket 客户端、桌面配置与可选服务 |
+| `src/main.rs` | 应用引导、主题初始化、主窗口与托盘 / 更新控制器启动 |
+| `src/backend.rs` | Tokio runtime、进程内网关初始化、数据层调用、桌面配置与可选服务（MCP / Telegram） |
 | `src/chat_model.rs` | 会话转写数据模型与事件 reducer |
-| `src/chat_store.rs` | 会话状态中心（会话列表、流式订阅、发送 / 停止 / 删除） |
+| `src/chat_store.rs` | 会话状态中心（会话列表、流式订阅、发送 / 停止 / 删除、断线重连） |
 | `src/layout.rs` | 工作区布局模型、预设、分割树编辑、快照持久化与导入导出 |
-| `src/ui/workspace.rs` | 工作台：按布局树渲染 `Resizable` 多面板、面板工具条与编辑操作 |
+| `src/tray.rs` | 系统托盘图标、菜单、关窗后台常驻与窗口唤回 |
+| `src/updater.rs` | 更新清单检查、下载、平台安装（macOS `.app` / Linux 可执行文件 / Windows zip） |
+| `src/update_store.rs` | 更新状态机与后台自动更新调度 |
 | `src/theme.rs` / `src/format.rs` / `src/prefs.rs` / `src/state.rs` | 暖灰极简主题、格式化、界面偏好、共享当前股票状态 |
 | `src/ui/shell.rs` | 应用外壳与侧栏导航 |
-| `src/ui/chat.rs` | 对话页 |
-| `src/ui/market.rs` / `src/ui/stock_detail.rs` / `src/ui/watchlist.rs` | 行情、个股详情、自选 |
-| `src/ui/roles.rs` | 模拟盘 |
-| `src/ui/settings.rs` | 设置 |
+| `src/ui/workspace.rs` | 工作台：按布局树渲染 `Resizable` 多面板、面板工具条与编辑操作 |
+| `src/ui/chat.rs` | 对话页、活动时间线与工具调用卡片 |
+| `src/ui/market.rs` | 市场总览与 11 个行情视图（含回放、晋级分析、龙虎榜等） |
+| `src/ui/stock_detail.rs` | 个股详情、盘口、所属板块与下单面板 |
+| `src/ui/kline_chart.rs` | 自绘 K 线 / 分时图 |
+| `src/ui/watchlist.rs` | 自选页 |
+| `src/ui/roles.rs` | 模拟盘、持仓 / 流水 / 区间收益 |
+| `src/ui/settings.rs` | 设置页（外观、布局、Agent、技能、扩展、通知、MCP、缓存、关于） |
+| `src/ui/common.rs` / `src/ui/streams.rs` | 通用展示辅助与行情 SSE payload 解析 |
+| `updater.json` | 更新清单地址（编译时内嵌，默认指向 GitHub Releases `latest.json`） |
+| `icons/` | 托盘图标 `64x64.png`、macOS `icon.icns` 与源 SVG `app-icon.svg` |
+
+## 持久化
+
+- 共享布局快照：`~/.atrading/workspace-layouts.json`（与 Web 共用）
+- 桌面偏好：`~/.atrading/desktop-ui.json`（主题、上次模式）
+- 布局快捷键：`~/.atrading/desktop-layout-shortcuts.json`
+- 桌面行为配置：`~/.atrading/config.toml` 的 `[desktop]`（`close_to_tray` / `mcp_server` / `telegram_bot`）
+
+## 打包与发版
+
+macOS 本地打包（生成 `.app`、DMG 与自动更新包到 `dist/`）：
+
+```bash
+VERSION=$(grep '^version' Cargo.toml | head -1 | sed -E 's/.*"([0-9.]+)".*/\1/')
+cargo build --release -p openatrading-desktop
+bash scripts/package-macos.sh target/release/openatrading-desktop "$VERSION"
+```
+
+GitHub Actions 的 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 会：
+
+- 构建 Linux x86_64 / aarch64（CLI + 桌面端 tar.gz）、macOS aarch64（`.app.tar.gz` + DMG）、Windows x86_64（zip）；
+- 用 `scripts/generate-latest-json.sh` 生成 `latest.json` 并发布到 GitHub Release；
+- 将 macOS DMG 同步到 Homebrew tap 并更新 cask（需要 `TAP_GITHUB_TOKEN`）。
+
+更新包只通过 HTTPS 下载，**不做额外签名校验**，因此不需要配置签名密钥。
 
 ## 说明
 
-- Web 前端（`src/`）保持独立的 React 应用；桌面端为 GPUI 原生实现。
+- Web 前端（`src/`）保持独立的 React 应用，桌面端为 GPUI 原生实现。
 - 复用 gpui-kit 组件：TitleBar、StatusBar、Sidebar、Tabs、Table、List、Form/Field、GroupBox、DescriptionList、MessageScroller、Bubble、Attachment、Alert、Tag、Chart、Empty、ToggleGroup、Switch、Checkbox、Button/Input/Textarea、AlertDialog、Progress 等。

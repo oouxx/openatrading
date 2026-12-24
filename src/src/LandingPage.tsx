@@ -82,12 +82,12 @@ const FEATURES: Feature[] = [
   {
     icon: MonitorSmartphone,
     title: "多端同步",
-    desc: "Web 与桌面端共用会话、布局与自选，数据都在网关。",
+    desc: "Web 与桌面端共用会话、布局与自选，数据都在本地数据根。",
   },
   {
     icon: ShieldCheck,
     title: "开源可控",
-    desc: "本地网关取数，配置与数据都留在自己的机器上。",
+    desc: "本地取数与存储，配置和数据都留在自己的机器上。",
   },
 ]
 
@@ -133,7 +133,7 @@ export default function LandingPage() {
               从一句话开始。
             </h1>
             <p className="text-secondary text-h2 mt-6 max-w-lg leading-[1.7] font-normal">
-              对话式复盘、Skill 复用、实时行情与模拟盘，收在同一个界面里。 数据走本地网关，Web
+              对话式复盘、Skill 复用、实时行情与模拟盘，收在同一个界面里。 数据留在本地， Web
               与桌面端共用一套会话。
             </p>
             <div className="mt-9 flex flex-wrap items-center gap-3">
@@ -190,7 +190,9 @@ export default function LandingPage() {
               <p className="text-tertiary text-caption">安装</p>
               <h2 className={`text-primary mt-3 ${SECTION_TITLE}`}>三分钟跑起来</h2>
             </div>
-            <p className="text-tertiary text-caption">桌面端连本地网关，Web 可连远程网关。</p>
+            <p className="text-tertiary text-caption">
+              桌面端为原生 GPUI 应用，Web 可自托管并连接远程网关。
+            </p>
           </div>
 
           <div className="mt-10 grid gap-5 md:grid-cols-2">
@@ -222,7 +224,7 @@ export default function LandingPage() {
                 CLI / Gateway
               </h3>
               <p className="text-secondary text-caption mt-2">
-                行情网关与定时任务，桌面端和 Web 都连它。
+                行情网关与定时任务；Web 通过它访问数据，桌面端内置同一套数据层。
               </p>
               <CopyCodeBlock
                 className="mt-5"

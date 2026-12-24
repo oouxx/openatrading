@@ -11,8 +11,8 @@
 //! 这样 PDF、几百 MB 的日志、Office 文档都不需要我们自己解析：不抽取就不会
 //! 有"截断丢内容"，也不会把全文塞进历史让之后每一轮都重发。
 //!
-//! 粘贴的字节在 webview 里没有路径，落盘到 `<数据根>/attachments/<会话>/` 后
-//! 再引用，保证 prompt 里出现的每个路径都真实可读。
+//! 粘贴的文件字节没有路径，落盘到 `<数据根>/attachments/<会话>/` 后再引用；
+//! 粘贴的图片直接转成 image block。这样 prompt 里出现的每个路径都真实可读。
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

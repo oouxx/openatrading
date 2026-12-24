@@ -66,7 +66,6 @@ interface ImagePreview {
   name: string
 }
 
-
 /**
  * 一条消息最多带几个附件（图片与文件共用名额）。
  *
@@ -488,14 +487,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       // 用户可以直接接着打字。
       textareaRef.current?.focus()
     },
-    [
-      input,
-      activeThreadId,
-      onActiveThreadChange,
-      setSessionStreaming,
-      wsAgent,
-      replaceAttachments,
-    ]
+    [input, activeThreadId, onActiveThreadChange, setSessionStreaming, wsAgent, replaceAttachments]
   )
 
   // ── Attachment handlers (multimodal) ─────────────────────────────────

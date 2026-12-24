@@ -1,6 +1,6 @@
 //! 设置页「缓存」：临时缓存的用量统计与手动清理。
 //!
-//! 覆盖三类可随时重新生成的数据：
+//! 覆盖四类可随时重新生成的数据：
 //!
 //! 1. 行情/舆情响应缓存（内存 moka，进程内唯一）
 //! 2. 附件落盘缓存（`<data_dir>/attachments`）
@@ -30,7 +30,7 @@ use crate::AppState;
 /// 一个待清理的缓存目录。
 #[derive(Debug, Clone)]
 pub struct CacheTarget {
-    /// 展示用的短名（`attachments` / `temp`）。
+    /// 展示用的短名（`attachments` / `temp` / `images`）。
     pub name: &'static str,
     pub path: PathBuf,
     /// 统计口径。附件目录要排除元信息/半成品，普通临时目录直接量磁盘。

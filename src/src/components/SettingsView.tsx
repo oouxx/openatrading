@@ -60,7 +60,6 @@ import { formatFileSize } from "@/lib/composer-attachments"
 import { formatRelativeTime } from "@/lib/format"
 import type { SettingsTab } from "@/stores/ui"
 
-
 /**
  * 凭据类字段永远不写 localStorage。
  *
@@ -195,7 +194,7 @@ interface CacheDirStats {
   path: string
 }
 
-/** `GET /api/cache/stats`：三类临时缓存的当前占用 + 上次清理记录。 */
+/** `GET /api/cache/stats`：四类临时缓存的当前占用 + 上次清理记录。 */
 interface CacheStats {
   httpCache: { entries: number; bytes: number }
   attachments: CacheDirStats
@@ -595,7 +594,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                   }
                 />
               </SettingsSection>
-
             </>
           )}
 
@@ -1065,7 +1063,7 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                   <DialogHeader className="pr-8">
                     <DialogTitle>清除临时缓存？</DialogTitle>
                     <DialogDescription>
-                      将删除行情接口缓存、附件落盘缓存与临时文件，共{" "}
+                      将删除行情接口缓存、附件落盘缓存、临时文件与历史图片缓存，共{" "}
                       {cacheStats ? formatFileSize(cacheStats.totalBytes) : "—"}
                       。会话记录、角色与模拟盘数据不会被删除。
                     </DialogDescription>

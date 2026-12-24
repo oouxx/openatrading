@@ -1,13 +1,14 @@
 # OpenATrading
 
-A 股短线行情与舆情工作台。聚合选股宝、韭研公社、财联社等五个数据源，agent 在对话里做行情与舆情分析，模拟盘交易由你在 Web 面板手动记账。
+A 股短线行情与舆情工作台。聚合选股宝、韭研公社、财联社等五个数据源，agent 在对话里做行情与舆情分析，模拟盘交易由你在 Web / 桌面端手动记账。
 
 ## Features
 
 - 多源数据聚合：选股宝（涨停跌停/板块涨跌榜/大盘异动/K 线/分时）、东方财富（全市场个股涨跌排行/龙虎榜）、财联社电报、新浪集合竞价
-- 多模态输入：图片经 pi-rs 归一化后作为图片输入；其余文件只把**绝对路径**交给 agent，由 pi-rs 内置的 `read` 工具按需分页读取（≤64KB 的纯文本内联省一次往返）。附件字节数不限，消息体只带路径
+- 多模态输入：图片经 pi-rs 归一化后作为图片块；非图片文件只把**绝对路径**交给 agent，由 pi-rs 内置的 `read` 工具按需分页读取（≤64KB 的 UTF-8 文本内联省一次往返）。文件附件不设字节上限
 - 项目 Skill：韭研板块异动与市场情报由 agent 按需获取，动态 token 和浏览器侧凭证不进入 Rust 运行链路
-- 模拟盘手动记账：在 Web 面板按角色记录买卖，你填成交价与股数，系统只记账不撮合、不计手续费、按 T+1 限制当日买入的卖出，持仓按实时行情估值
+- 模拟盘手动记账：在 Web / 桌面端按角色记录买卖，你填成交价与股数，系统只记账不撮合、不计手续费、按 T+1 限制当日买入的卖出，持仓按实时行情估值，并提供区间收益曲线与日历
+- 原生桌面端（GPUI）：工作台、对话、行情、自选、模拟盘、系统托盘常驻与应用内自动更新；不依赖系统 WebView
 - 定时自动化：内置 cron 调度器，盘中采集数据、推送财联社 A/B 级电报
 - 多平台通知：Telegram / Discord / Slack / Lark 单向推送，双向对话仅 Telegram / Discord
 - MCP 双向：作为客户端连接外部数据源，也作为 server 对外暴露行情工具
@@ -130,7 +131,7 @@ cd src && bun install && bun run dev
 
 附件怎么工作（谁读文件、上限、文件落在哪、什么时候被清理）见 [docs/attachments.md](docs/attachments.md)。
 
-「设置 → 缓存」可以查看并手动清理四类可重新生成的临时数据：行情接口的内存缓存（moka）、`~/.atrading/attachments`（附件落盘）、`~/.atrading/tmp`（工具中间文件）与 `~/.atrading/image-cache`（历史图片缓存，删了下次加载历史会从会话文件重建）。会话记录、角色与模拟盘数据不受影响。
+「设置 → 缓存」（Web 与桌面端设置页均提供）可以查看并手动清理四类可重新生成的临时数据：行情接口的内存缓存（moka）、`~/.atrading/attachments`（附件落盘）、`~/.atrading/tmp`（工具中间文件）与 `~/.atrading/image-cache`（历史图片缓存，删了下次加载历史会从会话文件重建）。会话记录、角色与模拟盘数据不受影响。
 
 ### Docker
 
@@ -145,7 +146,7 @@ docker compose up -d --no-build
 ### 桌面端（GPUI）
 
 基于 Rust + [`gpui-kit`](https://github.com/longbridge/gpui-kit) 的原生桌面客户端，不依赖系统 WebView。
-macOS 桌面端只提供 **Apple Silicon（arm64）** 包；Intel Mac 自 v0.29 起不再发布。
+macOS 桌面端只提供 **Apple Silicon（arm64）** 包；Intel Mac 自 v0.29 起不再发布。实现细节、Linux 构建依赖与代码结构见 [`crates/desktop/README.md`](crates/desktop/README.md)。
 
 从 Homebrew 安装（推荐）：
 
@@ -158,14 +159,20 @@ cask 安装时会自动清除 macOS 隔离属性，装完直接双击打开即�
 
 不用 Homebrew 的话，直接到
 [Releases](https://github.com/oouxx/openatrading/releases/latest) 下载对应平台的
-`openatrading-darwin-aarch64.dmg` / `openatrading-linux-x86_64.tar.gz` / `openatrading-windows-x86_64.zip`。
-自行编译桌面端：
+`openatrading-darwin-aarch64.dmg` / `openatrading-linux-x86_64.tar.gz` / `openatrading-windows-x86_64.zip`
+（Linux 解压得到 `openatrading-desktop` 可执行文件；Windows 解压得到
+`openatrading-desktop.exe`）。也可以运行 `bash install.sh --desktop` 自动安装到本机。
+
+自行编译桌面端（需要 Rust 1.100+）：
 
 ```bash
 cargo build --release -p openatrading-desktop
 # macOS 打包 .app / DMG / 自动更新包（产物在 dist/）
-bash scripts/package-macos.sh target/release/openatrading-desktop 0.29.12
+VERSION=$(grep '^version' Cargo.toml | head -1 | sed -E 's/.*"([0-9.]+)".*/\1/')
+bash scripts/package-macos.sh target/release/openatrading-desktop "$VERSION"
 ```
+
+Linux 构建需要 GTK3 / AppIndicator、xkbcommon、Wayland、XCB、Fontconfig 与 FreeType 的开发包，完整列表见 [`.github/workflows/release.yml`](.github/workflows/release.yml)。
 
 > **从网页下载 DMG 的用户注意**：安装包只做 ad-hoc 签名（未经 Apple 公证），首次打开需要手动授权（「系统设置 → 隐私与安全性 → 仍要打开」）。如果系统提示「应用已损坏」而没有授权入口，执行一次下面的命令清除下载隔离标记，之后启动不会再提示：
 >
@@ -173,8 +180,11 @@ bash scripts/package-macos.sh target/release/openatrading-desktop 0.29.12
 > xattr -dr com.apple.quarantine /Applications/openatrading.app
 > ```
 
-应用内更新：打开「设置 → 关于 → 应用更新」检查并安装新版本，后台也会定期自动检查并下载安装。
-更新包从 GitHub Releases 的 `latest.json` 获取，安装完成后按提示重启客户端即可。
+关闭窗口默认隐藏到系统托盘并保持后台运行（托盘菜单提供「显示主窗口 / 重启应用 / 退出」，点击 Dock 图标或系统通知也会唤回窗口），可在「设置 → 通知 → 桌面端行为」里关闭这个行为。
+
+应用内更新：打开「设置 → 关于 → 应用更新」可以手动检查、下载、安装并重启；应用启动约 4 秒后也会自动检查一次，此后每 6 小时检查一次，发现新版本会自动下载安装并发送系统通知。更新包从 GitHub Releases 的 `latest.json` 获取（macOS 替换 `.app`、Linux 替换可执行文件、Windows 覆盖 `openatrading-desktop.exe`），安装完成后按提示重启客户端即可。更新包仅通过 HTTPS 传输，未做额外签名校验。
+
+> **发版维护者**：`.github/workflows/release.yml` 负责构建各平台桌面产物、生成 `latest.json`、发布 GitHub Release 并同步 DMG 到 Homebrew tap；只需要 `TAP_GITHUB_TOKEN`（更新 cask），不再需要更新包签名密钥。
 
 ## Configuration
 
@@ -185,7 +195,8 @@ bash scripts/package-macos.sh target/release/openatrading-desktop 0.29.12
 ├── config.toml      openatrading 配置
 ├── data.db          记忆 / 交易 / 自动化
 ├── roles/  watchlist.json  .env
-├── attachments/  tmp/            临时缓存（设置 → 缓存 可清理）
+├── workspace-layouts.json  desktop-ui.json  desktop-layout-shortcuts.json  桌面端与 Web 共用/本机偏好
+├── attachments/  tmp/  image-cache/   临时缓存（设置 → 缓存 可清理）
 └── agent/           pi-rs 的家
     ├── settings.json  auth.json      LLM provider / model / API Key
     ├── sessions/  skills/  mcp.json  会话 / 技能 / 外部 MCP server
@@ -212,6 +223,11 @@ chat_id   = "${TELEGRAM_CHAT_ID}"
 [mcp_server]                   # 本服务对外暴露的 MCP server
 enabled = true
 bind    = "0.0.0.0:8082"
+
+[desktop]                      # 只对 GPUI 桌面端生效
+close_to_tray = true           # 关闭窗口后隐藏到系统托盘，进程继续后台运行
+mcp_server    = false          # 桌面端内置 MCP server（复用 [mcp_server].bind）
+telegram_bot  = false          # 桌面端内置 Telegram 交互 bot（复用 [social.telegram]）
 ```
 
 环境变量按 `~/.atrading/.env` → `{cwd}/.atrading/.env` 顺序加载（后者覆盖前者），`config.toml` 中用 `${VAR}` 引用：
@@ -268,7 +284,7 @@ bind    = "0.0.0.0:8082"
 
 | 作用域 | 路径 |
 |--------|------|
-| 全局 | `~/.atrading/agent/mcp.json`（Web 面板「设置 → MCP 服务器」写入） |
+| 全局 | `~/.atrading/agent/mcp.json`（Web / 桌面端「设置 → MCP 服务器」写入） |
 | 项目 | `{cwd}/.pi-rs/mcp.json`（界面中只读，需直接编辑） |
 
 ```json
@@ -284,7 +300,7 @@ bind    = "0.0.0.0:8082"
 
 省略 `type` 或写 `"http"` = streamable HTTP，`"sse"` = 旧版 HTTP+SSE，有 `command` = stdio。鉴权写 `headers`（值支持 `${VAR}` 与 `!命令`），`enabled: false` 保留配置但不连接。配置在每次创建会话时读取，改动后新建会话即生效。设置页每张服务器卡片可以「测试连接」：走 pi-rs 的同一套客户端完成握手并显示工具数与耗时，不修改配置。
 
-pi-rs 原生支持的进阶字段同样可用：`exposure`（`direct` / `deferred` / `codemode` / `hidden`，默认 `codemode`）、`toolExposure`、`timeout`、`oauth`、`auth`。MCP 工具在会话里以 `mcp__<server>__<tool>` 命名；`deferred` / `codemode` 条目由 `tool_search` 按需加载。Web 面板新建的条目默认 `exposure: "direct"`，编辑时可切换「直接可用 / 按需搜索 / 隐藏」；旧条目若未设置 `exposure`，卡片会提示当前处于按需加载状态。
+pi-rs 原生支持的进阶字段同样可用：`exposure`（`direct` / `deferred` / `codemode` / `hidden`，默认 `codemode`）、`toolExposure`、`timeout`、`oauth`、`auth`。MCP 工具在会话里以 `mcp__<server>__<tool>` 命名；`deferred` / `codemode` 条目由 `tool_search` 按需加载。设置页新建的条目默认 `exposure: "direct"`，编辑时可切换「直接可用 / 按需搜索 / 隐藏」；旧条目若未设置 `exposure`，卡片会提示当前处于按需加载状态。
 
 外部 server 在运行时新增/移除工具（`tools/list_changed`）会同步到会话。MCP resources 由 pi-rs 的三个工具（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`）消费。
 
@@ -299,7 +315,7 @@ openatrading mcp serve --transport http --bind 0.0.0.0:8082  # 远程调用
 
 ## 内置扩展
 
-pi-rs 内置的扩展可以在 Web 面板「设置 → 扩展」里逐个开关，开关写入 pi-rs 的 `$PI_RS_HOME/agent/settings.json`（字段 `extensionsEnabled`）：
+pi-rs 内置的扩展可以在 Web / 桌面端「设置 → 扩展」里逐个开关，开关写入 pi-rs 的 `$PI_RS_HOME/agent/settings.json`（字段 `extensionsEnabled`）：
 
 | 扩展 | id | 提供的能力 |
 |------|----|-----------|
@@ -315,7 +331,7 @@ pi-rs 内置的扩展可以在 Web 面板「设置 → 扩展」里逐个开关�
 省略的 id 视为启用；本应用不管理的扩展 key 会原样保留。停用后 Agent 立即失去该扩展的工具；已打开的会话不需要重启，下一轮就按新的工具集工作。
 
 `subagent` 没有 `settings.json` 配置项（它的配置就是 `$PI_RS_HOME/agent/agents/*.md`）。
-`web_search` 与 `web_fetch` 的后端在同一个页面的「设置」里各配各的，写入同一份
+`web_search` 与 `web_fetch` 的后端在扩展设置里各配各的，写入同一份
 `settings.json` 的 `webSearch` / `webFetch` 两段（pi-rs v1.87.17 起拆分）：
 
 | 设置 | settings.json | 默认 |
@@ -335,18 +351,18 @@ pi-rs 内置的扩展可以在 Web 面板「设置 → 扩展」里逐个开关�
 `CRAWL4AI_BASE_URL`）与内置默认。DeepSeek 密钥不在这里配：显式设置 `webSearch.deepseek.apiKey`
 （支持 `${ENV}` 模板）优先，否则用「Agent」页保存的 DeepSeek 凭据（pi-rs `auth.json`）或
 `DEEPSEEK_API_KEY`（搜索走 SearXNG 时也用它兼作抓取后备）。SearXNG / Crawl4AI 的 Token 可以在
-面板里直接填（密码框，落在 `settings.json`），留空则回落到 `SEARXNG_API_KEY` / `CRAWL4AI_TOKEN`
+设置页直接填（密码框，落在 `settings.json`），留空则回落到 `SEARXNG_API_KEY` / `CRAWL4AI_TOKEN`
 （也认 `CRAWL4AI_API_KEY`）。`webSearch.searxng` 的 `language` / `categories` / `safeSearch` 与
 `webFetch.crawl4ai` 的 `filter` / `query` 只在 `settings.json` 里手写。扩展设置在建
 会话时读取，因此对之后新建的会话生效。
 
 ## Automation
 
-对话内让 agent 创建定时任务（工具 `create_automation` / `list_automations` / `update_automation`），也可用 REST `/api/automations` 或桌面端面板。任务持久化在 `data.db`。
+对话内让 agent 创建定时任务（工具 `create_automation` / `list_automations` / `update_automation`），也可用 REST `/api/automations` 管理。任务持久化在 `data.db`。
 
-桌面端和 gateway 都可以作为调度宿主：桌面端关闭窗口后隐藏到菜单栏、进程继续运行（可在「设置 → 后台运行」关闭）；与 gateway 共用同一份数据库时，由 `scheduler_lease` 租约保证同一时刻只有一个宿主执行，另一个待命并在租约释放/过期后自动接管。跨进程的增删改由调度器每 60s 指纹比对 reconcile。桌面端只执行用户自定义自动化，内置采集/新闻任务仅在 gateway 宿主上运行。
+桌面端和 gateway 都可以作为调度宿主：桌面端关闭窗口后默认隐藏到系统托盘、进程继续运行（可在「设置 → 通知 → 桌面端行为」关闭）；与 gateway 共用同一份数据库时，由 `scheduler_lease` 租约保证同一时刻只有一个宿主执行，另一个待命并在租约释放/过期后自动接管。跨进程的增删改由调度器每 60s 指纹比对 reconcile。桌面端只执行用户自定义自动化，内置采集/新闻任务仅在 gateway 宿主上运行。
 
-桌面端还可在「设置 → 远程访问」按需开启 MCP 服务与 Telegram 机器人（默认关闭）：MCP 复用 `[mcp_server].bind`，Telegram 复用 `[social.telegram]` 凭据。两者都运行在桌面进程内，关闭开关立即停止。
+桌面端还可在「设置 → 通知 → 桌面端行为」按需开启 MCP 服务与 Telegram 交互 bot（默认关闭）：MCP 复用 `[mcp_server].bind`，Telegram 复用 `[social.telegram]` 凭据。两者都运行在桌面进程内，关闭开关立即停止。
 
 Telegram 机器人保持一条持续对话：会话由 pi-rs 落盘到 `$PI_RS_HOME/agent/sessions`（Web 会话列表里能看到并续上），直接发消息即可对话，`/new` 开新对话（旧对话留在列表中），`/model` 切换模型（对当前对话立即生效，同时写进默认值）。答复默认**流式**刷新同一条消息（生成中用纯文本、结束后转 HTML 渲染），长答复自动拆成多条；`[social.telegram] streaming = false` 可关掉流式。
 
@@ -364,6 +380,8 @@ Telegram 机器人保持一条持续对话：会话由 pi-rs 落盘到 `$PI_RS_H
 | 新闻推送（盘后） | 每日 16:00–次日 8:59 每 30 分钟 | 同上 |
 
 ## Development
+
+需要 Rust **1.100+**（`crates/desktop` 依赖的 `gpui-kit` 宏在旧工具链上会编译失败）。
 
 ```bash
 cargo build
