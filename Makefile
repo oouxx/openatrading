@@ -51,15 +51,16 @@ clean:
 #
 # 构建 GPUI 桌面端并打包，然后把 .app 复制到 /Applications/openatrading.app。
 # 本地不会签名/公证：package-macos.sh 只做 ad-hoc 签名，更新包由发版流程生成。
+CARGO ?= cargo
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP_PATH ?= /Applications/openatrading.app
 BUNDLE_SRC := dist/openatrading-darwin-aarch64.app.tar.gz
 SUDO := $(shell [ -w "/Applications" ] || echo sudo)
 
 install:
-	cargo build --release -p openatrading-desktop
+	$(CARGO) build --release -p openatrading-desktop
 	bash scripts/package-macos.sh target/release/openatrading-desktop "$(VERSION)"
-	@if pgrep -f "$(APP_PATH)/Contents/MacOS" >/dev/null; then \
+	@if pgrep -f "/Applications/OpenATrading.app/Contents/MacOS" >/dev/null || pgrep -f "/Applications/openatrading.app/Contents/MacOS" >/dev/null; then \
 		echo "→ 正在运行的 $(notdir $(APP_PATH)) 先退出"; \
 		osascript -e 'quit app id "com.openatrading.app"' >/dev/null 2>&1 || true; \
 		sleep 1; \
