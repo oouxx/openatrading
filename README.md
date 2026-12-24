@@ -129,8 +129,6 @@ openatrading update                  # 从 GitHub Releases 自更新
 cd src && bun install && bun run dev
 ```
 
-附件怎么工作（谁读文件、上限、文件落在哪、什么时候被清理）见 [docs/attachments.md](docs/attachments.md)。
-
 「设置 → 缓存」（Web 与桌面端设置页均提供）可以查看并手动清理四类可重新生成的临时数据：行情接口的内存缓存（moka）、`~/.atrading/attachments`（附件落盘）、`~/.atrading/tmp`（工具中间文件）与 `~/.atrading/image-cache`（历史图片缓存，删了下次加载历史会从会话文件重建）。会话记录、角色与模拟盘数据不受影响。
 
 ### Docker
