@@ -72,8 +72,7 @@
    * "starting" and "processing" phases.
    *
    * 只动 transform：旧实现动的是 width + translateX，每帧都要重排状态栏所在
-   * 的消息流。Tauri 在 macOS 走 WKWebView，这类重排直接吃掉同屏过渡的帧预算；
-   * scaleX 与位移在合成阶段完成，不触发布局。 */
+   * 的消息流。scaleX 与位移在合成阶段完成，不触发布局。 */
   @keyframes agent-progress {
     0% {
       transform: translateX(-100%) scaleX(0.35);

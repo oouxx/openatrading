@@ -3,7 +3,7 @@ import { fetchJson } from "@/stores/data"
 import type { McpServerListResponse, McpServerPayload, McpServerTestResult } from "@/types/mcp"
 import { mcpKeys } from "./queryKeys"
 
-/** 后端错误 → 用户可读文案（web 端只带状态码，Tauri 端带原始字符串） */
+/** 后端错误 → 用户可读文案（兼容状态码与原始错误字符串） */
 export function mcpErrorMessage(raw: string): string {
   if (raw === "409" || raw === "MCP server already exists") return "已存在同名服务器"
   if (raw === "404" || raw === "MCP server not found") return "服务器不存在或已被删除"

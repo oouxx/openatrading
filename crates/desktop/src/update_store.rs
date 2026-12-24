@@ -16,7 +16,6 @@ pub enum UpdatePhase {
     Latest,
     Available,
     Downloading { received: u64, total: Option<u64> },
-    Verifying,
     Installing,
     Ready,
     Error(String),
@@ -95,7 +94,6 @@ impl UpdateController {
                 UpdatePhase::Checking
                     | UpdatePhase::Available
                     | UpdatePhase::Downloading { .. }
-                    | UpdatePhase::Verifying
                     | UpdatePhase::Installing
                     | UpdatePhase::Ready
             ) {
@@ -103,10 +101,7 @@ impl UpdateController {
             }
         } else if matches!(
             self.phase,
-            UpdatePhase::Checking
-                | UpdatePhase::Downloading { .. }
-                | UpdatePhase::Verifying
-                | UpdatePhase::Installing
+            UpdatePhase::Checking | UpdatePhase::Downloading { .. } | UpdatePhase::Installing
         ) {
             return;
         }
@@ -176,15 +171,10 @@ impl UpdateController {
                 .get("download_url")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            let signature = info
-                .get("signature")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            self.package = match (url, signature, self.can_install) {
-                (Some(url), Some(signature), true) => Some(UpdatePackage {
+            self.package = match (url, self.can_install) {
+                (Some(url), true) => Some(UpdatePackage {
                     version: latest.clone(),
                     url,
-                    signature,
                 }),
                 _ => None,
             };
@@ -217,11 +207,9 @@ impl UpdateController {
         };
         cx.notify();
 
-        let mut receiver = self.backend.download_and_install_update(
-            package.version.clone(),
-            package.url.clone(),
-            package.signature.clone(),
-        );
+        let mut receiver = self
+            .backend
+            .download_and_install_update(package.version.clone(), package.url.clone());
         cx.spawn(async move |this, cx| {
             while let Some(event) = receiver.recv().await {
                 let _ = this.update(cx, |this, cx| {
@@ -231,9 +219,6 @@ impl UpdateController {
                     match event {
                         UpdateEvent::Downloading { received, total } => {
                             this.phase = UpdatePhase::Downloading { received, total };
-                        }
-                        UpdateEvent::Verifying => {
-                            this.phase = UpdatePhase::Verifying;
                         }
                         UpdateEvent::Installing => {
                             this.phase = UpdatePhase::Installing;

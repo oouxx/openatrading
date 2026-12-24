@@ -12,7 +12,7 @@ pub struct AppConfig {
     pub cron: Option<CronTomlConfig>,
     pub social: Option<SocialConfig>,
     pub mcp_server: McpServerTomlConfig,
-    /// 桌面端行为（`[desktop]`），只对 Tauri 客户端生效。
+    /// 桌面端行为（`[desktop]`），对 GPUI 桌面端生效。
     pub desktop: Option<DesktopTomlConfig>,
 }
 

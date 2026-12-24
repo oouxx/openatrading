@@ -9,7 +9,7 @@ RELEASES_LATEST="https://github.com/oouxx/openatrading/releases/latest"
 usage() {
   echo "Usage:"
   echo "  ./install.sh              安装 openatrading CLI"
-  echo "  ./install.sh --desktop    下载桌面客户端 (Tauri)"
+  echo "  ./install.sh --desktop    下载桌面客户端 (GPUI)"
   echo "  ./install.sh --uninstall  卸载 openatrading"
   echo ""
   echo "环境变量:"
@@ -27,24 +27,12 @@ case "${1:-}" in
 esac
 
 # ── 下载基地址 ────────────────────────────────────────────
-# CLI 资产在 GitHub Releases 上是固定文件名（openatrading-x86_64-unknown-linux-gnu），
-# 可以直接拼 URL；桌面包名带版本号（openatrading_0.15.14_amd64.deb），走 Releases
-# 需要额外解析，所以 --desktop 仍要求自建下载服务器（或直接去 Releases 页面下）。
+# CLI 与桌面端产物都使用固定文件名，可直接拼 GitHub Releases latest/download URL。
 if [ -n "${DL_SERVER:-}" ]; then
   DL_BASE="${DL_SERVER%/}/downloads"
 else
-  case "$MODE" in
-    uninstall) DL_BASE="" ;;
-    desktop)
-      echo "❌ --desktop 需要 DL_SERVER（Releases 上的桌面包名带版本号，无法直接拼 URL）"
-      echo "   直接从 ${RELEASES_LATEST} 下载即可；"
-      echo "   或设置 DL_SERVER=https://<your-domain> 使用自建下载目录。"
-      exit 1 ;;
-    *)
-      DL_BASE="${RELEASES_LATEST}/download"
-      echo "⬇ 未指定 DL_SERVER，CLI 从 GitHub Releases 下载"
-      ;;
-  esac
+  DL_BASE="${RELEASES_LATEST}/download"
+  [ "$MODE" = "uninstall" ] || echo "⬇ 未指定 DL_SERVER，从 GitHub Releases 下载"
 fi
 
 # ── Detect platform ────────────────────────────────────
@@ -144,7 +132,7 @@ if [ "$MODE" = "desktop" ]; then
       echo "   Intel Mac 自 v0.29 起不再发布；旧版本见 ${RELEASES_LATEST}"
       exit 1
     fi
-    ASSET_NAME="openatrading_${ARCH}.dmg"
+    ASSET_NAME="openatrading-darwin-aarch64.dmg"
 
     if ! try_download "$ASSET_NAME" "$TMP_DIR/$ASSET_NAME"; then
       echo ""
@@ -154,59 +142,61 @@ if [ "$MODE" = "desktop" ]; then
     fi
 
     echo "📦 挂载 DMG..."
-    hdiutil attach "$TMP_DIR/$ASSET_NAME" -quiet
+    MOUNT_DIR="$TMP_DIR/mnt"
+    mkdir -p "$MOUNT_DIR"
+    hdiutil attach "$TMP_DIR/$ASSET_NAME" -nobrowse -mountpoint "$MOUNT_DIR" -quiet
 
     echo "📦 安装到 /Applications..."
-    cp -R "/Volumes/openatrading/openatrading.app" /Applications/ 2>/dev/null || \
-      cp -R /Volumes/openatrading/*.app /Applications/ 2>/dev/null || true
-
-    hdiutil detach "/Volumes/openatrading" -quiet 2>/dev/null || true
+    APP_SRC="$MOUNT_DIR/openatrading.app"
+    [ -d "$APP_SRC" ] || APP_SRC=$(find "$MOUNT_DIR" -maxdepth 1 -name '*.app' -print -quit)
+    if [ -n "$APP_SRC" ] && [ -d "$APP_SRC" ]; then
+      if [ -w /Applications ]; then
+        rm -rf "/Applications/openatrading.app"
+        cp -R "$APP_SRC" "/Applications/openatrading.app"
+      else
+        sudo rm -rf "/Applications/openatrading.app"
+        sudo cp -R "$APP_SRC" "/Applications/openatrading.app"
+      fi
+      xattr -dr com.apple.quarantine "/Applications/openatrading.app" 2>/dev/null || true
+    else
+      echo "❌ DMG 中未找到 openatrading.app"
+      hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || true
+      exit 1
+    fi
+    hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || true
 
     echo ""
-    echo "✅ 桌面客户端已安装到 /Applications"
-    echo "   首次打开可能需要在「系统设置 → 隐私与安全性」中允许"
+    echo "✅ 桌面客户端已安装到 /Applications/openatrading.app"
 
   elif [ "$UNAME_S" = "Linux" ]; then
-    if [ "$ARCH" = "x86_64" ]; then
-      DEB_NAME="openatrading_amd64.deb"
-      APPIMG_NAME="openatrading_amd64.AppImage"
-    else
-      DEB_NAME="openatrading_${ARCH}.deb"
-      APPIMG_NAME="openatrading_${ARCH}.AppImage"
-    fi
-
-    if try_download "$DEB_NAME" "$TMP_DIR/$DEB_NAME"; then
-      echo "📦 安装 .deb..."
-      sudo dpkg -i "$TMP_DIR/$DEB_NAME" || sudo apt-get install -f -y
-      echo ""
-      echo "✅ 桌面客户端已安装"
-    elif try_download "$APPIMG_NAME" "$TMP_DIR/$APPIMG_NAME"; then
-      chmod +x "$TMP_DIR/$APPIMG_NAME"
-      mkdir -p "$HOME/Applications"
-      mv "$TMP_DIR/$APPIMG_NAME" "$HOME/Applications/"
-      echo ""
-      echo "✅ 桌面客户端已安装到 ~/Applications/$APPIMG_NAME"
-    else
+    ASSET_NAME="openatrading-linux-${ARCH}.tar.gz"
+    if ! try_download "$ASSET_NAME" "$TMP_DIR/$ASSET_NAME"; then
       echo ""
       echo "❌ 未找到 Linux 桌面客户端 (${ARCH})"
       echo "   请访问 ${RELEASES_LATEST} 查看可用版本"
       exit 1
     fi
+    tar -xzf "$TMP_DIR/$ASSET_NAME" -C "$TMP_DIR"
+    BIN_PATH=$(find "$TMP_DIR" -type f -name 'openatrading-desktop' -print -quit)
+    if [ -z "$BIN_PATH" ]; then
+      echo "❌ 更新包中未找到 openatrading-desktop"
+      exit 1
+    fi
+    mkdir -p "$HOME/.local/bin"
+    install -m 755 "$BIN_PATH" "$HOME/.local/bin/openatrading-desktop"
+    echo ""
+    echo "✅ 桌面客户端已安装到 ~/.local/bin/openatrading-desktop"
+    case ":$PATH:" in
+      *":$HOME/.local/bin:"*) ;;
+      *) echo "   请将 ~/.local/bin 加入 PATH 后运行 openatrading-desktop" ;;
+    esac
 
   elif [[ "$UNAME_S" == MINGW* ]] || [[ "$UNAME_S" == MSYS* ]] || [[ "$UNAME_S" == CYGWIN* ]]; then
-    EXE_NAME="openatrading_x64-setup.exe"
-    MSI_NAME="openatrading_x64_en-US.msi"
-
-    if try_download "$EXE_NAME" "$TMP_DIR/$EXE_NAME"; then
+    ASSET_NAME="openatrading-windows-x86_64.zip"
+    if try_download "$ASSET_NAME" "$PWD/$ASSET_NAME"; then
       echo ""
-      echo "✅ 已下载到 $TMP_DIR/$EXE_NAME"
-      echo "   请手动运行安装程序"
-      trap - EXIT
-    elif try_download "$MSI_NAME" "$TMP_DIR/$MSI_NAME"; then
-      echo ""
-      echo "✅ 已下载到 $TMP_DIR/$MSI_NAME"
-      echo "   请手动运行安装程序"
-      trap - EXIT
+      echo "✅ 已下载到 $PWD/$ASSET_NAME"
+      echo "   解压后运行 openatrading-desktop.exe"
     else
       echo ""
       echo "❌ 未找到 Windows 桌面客户端"

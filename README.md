@@ -33,9 +33,9 @@ crates/
 ├── agent/       pi-rs 会话生命周期与事件协议
 ├── web/         Axum REST + SSE + WebSocket
 ├── channels/    通知渠道（Telegram / Discord / Slack / Lark）
+├── desktop/     GPUI 原生桌面端
 └── cli/         CLI 入口与 gateway 生命周期
-src/            React 19 + Vite 前端
-src-tauri/      Tauri 桌面端
+src/            React 19 + Vite Web 前端
 ```
 
 所有交付方式（CLI / Web / Desktop）都是对 `core` 的薄封装层。LLM 调用、会话管理、MCP 客户端、技能加载等能力复用 [pi-rs](https://github.com/oouxx/pi-rs)。
@@ -142,8 +142,9 @@ docker compose up -d --no-build
 
 本地改代码需要重新构建时用 `docker compose up -d --build`。
 
-### 桌面端（Tauri）
+### 桌面端（GPUI）
 
+基于 Rust + [`gpui-kit`](https://github.com/longbridge/gpui-kit) 的原生桌面客户端，不依赖系统 WebView。
 macOS 桌面端只提供 **Apple Silicon（arm64）** 包；Intel Mac 自 v0.29 起不再发布。
 
 从 Homebrew 安装（推荐）：
@@ -157,20 +158,23 @@ cask 安装时会自动清除 macOS 隔离属性，装完直接双击打开即�
 
 不用 Homebrew 的话，直接到
 [Releases](https://github.com/oouxx/openatrading/releases/latest) 下载对应平台的
-`.dmg` / `.deb` / `.AppImage` / `.msi` / `.exe`。自行编译则在
-`src-tauri/target/release/bundle/` 获取安装包。
+`openatrading-darwin-aarch64.dmg` / `openatrading-linux-x86_64.tar.gz` / `openatrading-windows-x86_64.zip`。
+自行编译桌面端：
 
-> **从网页下载 DMG 的用户注意**：安装包是 ad-hoc 签名（未经 Apple 公证），首次打开需要手动授权（「系统设置 → 隐私与安全性 → 仍要打开」）。如果系统提示「应用已损坏」而没有授权入口，执行一次下面的命令清除下载隔离标记，之后启动不会再提示：
+```bash
+cargo build --release -p openatrading-desktop
+# macOS 打包 .app / DMG / 自动更新包（产物在 dist/）
+bash scripts/package-macos.sh target/release/openatrading-desktop 0.29.12
+```
+
+> **从网页下载 DMG 的用户注意**：安装包只做 ad-hoc 签名（未经 Apple 公证），首次打开需要手动授权（「系统设置 → 隐私与安全性 → 仍要打开」）。如果系统提示「应用已损坏」而没有授权入口，执行一次下面的命令清除下载隔离标记，之后启动不会再提示：
 >
 > ```bash
-> xattr -dr com.apple.quarantine /Applications/OpenATrading.app
+> xattr -dr com.apple.quarantine /Applications/openatrading.app
 > ```
 
-应用内更新：打开「设置 → 关于 → 更新」检查并安装新版本。更新包只从 GitHub
-Releases 读取，安装前会用编译进客户端的公钥校验 minisign 签名；安装完成后按提示
-重启客户端即可。Windows 安装器会自动重启；Linux 仅 AppImage 安装支持应用内更新。
-
-> **发版维护者**：CI 需要仓库 secret `TAURI_SIGNING_PRIVATE_KEY`（`bunx @tauri-apps/cli signer generate` 生成，私钥不要入库，丢失后已发布客户端将无法验证后续更新）。对应公钥在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。
+应用内更新：打开「设置 → 关于 → 应用更新」检查并安装新版本，后台也会定期自动检查并下载安装。
+更新包从 GitHub Releases 的 `latest.json` 获取，安装完成后按提示重启客户端即可。
 
 ## Configuration
 
@@ -370,7 +374,7 @@ cargo test
 cd src && bun install && bun run dev     # 前端
 ```
 
-常用 Makefile 目标：`make check`（fmt + lint + test）、`make run-web`、`make run-frontend`、`make run-tauri`。
+常用 Makefile 目标：`make check`（fmt + lint + test）、`make run-web`、`make run-frontend`、`make run-desktop`。
 
 ## License
 

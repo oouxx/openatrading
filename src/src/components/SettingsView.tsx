@@ -35,7 +35,6 @@ import { McpTemplateGrid } from "./McpTemplateGrid"
 import { ExtensionCard } from "./ExtensionCard"
 import ModelPicker from "./ModelPicker"
 import { AgentApiKeySection } from "./AgentApiKeySection"
-import { AppUpdaterSection } from "./AppUpdater"
 import { SettingRow, SettingsSection, SelectField } from "./settings-ui"
 import LayoutsSettings from "./LayoutsSettings"
 
@@ -61,7 +60,6 @@ import { formatFileSize } from "@/lib/composer-attachments"
 import { formatRelativeTime } from "@/lib/format"
 import type { SettingsTab } from "@/stores/ui"
 
-import { isTauri } from "@/lib/env"
 
 /**
  * 凭据类字段永远不写 localStorage。
@@ -77,10 +75,6 @@ import { isTauri } from "@/lib/env"
 const SENSITIVE_KEY_RE = /(token|secret|password|passwd|api[-_]?key|chat_id|channel_id|phone)/i
 
 async function setConfig(section: string, key: string, value: string) {
-  if (isTauri) {
-    const { invoke } = await import("@tauri-apps/api/core")
-    await invoke("update_config", { section, key, value })
-  }
   if (SENSITIVE_KEY_RE.test(key)) return
   // localStorage key 包含 section 信息避免冲突（social.telegram + bot_token → telegram_bot_token）
   const lsKey = section.includes(".") ? `${section.split(".").pop()}_${key}` : key
@@ -227,14 +221,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
 
   const apiUrl = useSettingsStore((s) => s.apiUrl)
   const setApiUrl = useSettingsStore((s) => s.setApiUrl)
-  const [restarting, setRestarting] = useState(false)
-  // 关闭窗口后是否隐藏到托盘继续运行（桌面端）
-  const [closeToTray, setCloseToTray] = useState(true)
-  // 桌面端可选远程入口（默认关闭）
-  const [mcpServerEnabled, setMcpServerEnabled] = useState(false)
-  const [telegramBotEnabled, setTelegramBotEnabled] = useState(false)
-  const [mcpBind, setMcpBind] = useState("")
-  const [serviceError, setServiceError] = useState<string | null>(null)
   // Social notification state
   const [social, setSocial] = useState<SocialConfig>({
     notify_channel: "telegram",
@@ -403,97 +389,29 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
   // 换回原模型时用户原来的偏好仍然在，会话侧 pi-rs 本来也会做同样的 clamp。
   const thinkingLevel = clampThinkingLevel(agentSettings.thinkingLevel, supportedLevels)
 
-  // 关闭窗口后继续后台运行：立刻更新窗口行为，同时持久化到 [desktop] 配置。
-  const saveCloseToTray = useCallback(
-    async (enabled: boolean) => {
-      const previous = closeToTray
-      setCloseToTray(enabled)
-      try {
-        const { invoke } = await import("@tauri-apps/api/core")
-        await invoke("set_close_to_tray", { enabled })
-      } catch (e) {
-        console.error("保存后台运行设置失败", e)
-        setCloseToTray(previous)
-      }
-    },
-    [closeToTray]
-  )
-
-  // 开启会立即启动/停止对应服务；失败时回滚开关并把原因显示出来。
-  const saveDesktopService = useCallback(
-    async (kind: "mcp" | "telegram", enabled: boolean) => {
-      setServiceError(null)
-      const setter = kind === "mcp" ? setMcpServerEnabled : setTelegramBotEnabled
-      const previous = kind === "mcp" ? mcpServerEnabled : telegramBotEnabled
-      setter(enabled)
-      try {
-        const { invoke } = await import("@tauri-apps/api/core")
-        await invoke(kind === "mcp" ? "set_desktop_mcp" : "set_desktop_telegram", { enabled })
-      } catch (e) {
-        setter(previous)
-        setServiceError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e))
-      }
-    },
-    [mcpServerEnabled, telegramBotEnabled]
-  )
-
   // Load on mount — initialization fetch outside React data flow
 
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect -- 初始化加载，不在 React 数据流内 */
     loadAbout()
     loadAgentSettings()
-    if (isTauri) {
-      ;(async () => {
-        const { invoke } = await import("@tauri-apps/api/core")
-        try {
-          const cfg = (await invoke("get_config")) as {
-            social?: Partial<SocialConfig>
-            desktop?: {
-              close_to_tray?: boolean
-              mcp_server?: boolean
-              telegram_bot?: boolean
-              mcp_bind?: string
-            }
-          }
-          if (cfg?.social) {
-            setSocial((s) => ({ ...s, ...cfg.social }))
-          }
-          if (typeof cfg?.desktop?.close_to_tray === "boolean") {
-            setCloseToTray(cfg.desktop.close_to_tray)
-          }
-          if (typeof cfg?.desktop?.mcp_server === "boolean") {
-            setMcpServerEnabled(cfg.desktop.mcp_server)
-          }
-          if (typeof cfg?.desktop?.telegram_bot === "boolean") {
-            setTelegramBotEnabled(cfg.desktop.telegram_bot)
-          }
-          if (typeof cfg?.desktop?.mcp_bind === "string") {
-            setMcpBind(cfg.desktop.mcp_bind)
-          }
-        } catch {
-          /* ignore */
-        }
-      })()
-    } else {
-      // ponytail: 非敏感项从 localStorage 读回（由 setConfig 写入）。
-      // 凭据类（bot_token / chat_id）不读——它们不该有本地副本。
-      const keys = [
-        "notify_channel",
-        "notify_on_collect",
-        "notify_on_news",
-        "telegram_streaming",
-      ] as const
-      const stored: Record<string, string | boolean> = {}
-      for (const key of keys) {
-        const val = localStorage.getItem(`openatrading-${key}`)
-        if (val !== null) {
-          const isBool = key.startsWith("notify_on_") || key === "telegram_streaming"
-          stored[key] = isBool ? val === "true" : val
-        }
+    // 非敏感项从 localStorage 读回（由 setConfig 写入）。
+    // 凭据类（bot_token / chat_id）不读——它们不该有本地副本。
+    const keys = [
+      "notify_channel",
+      "notify_on_collect",
+      "notify_on_news",
+      "telegram_streaming",
+    ] as const
+    const stored: Record<string, string | boolean> = {}
+    for (const key of keys) {
+      const val = localStorage.getItem(`openatrading-${key}`)
+      if (val !== null) {
+        const isBool = key.startsWith("notify_on_") || key === "telegram_streaming"
+        stored[key] = isBool ? val === "true" : val
       }
-      if (Object.keys(stored).length > 0) setSocial((s) => ({ ...s, ...stored }))
     }
+    if (Object.keys(stored).length > 0) setSocial((s) => ({ ...s, ...stored }))
   }, [loadAbout, loadAgentSettings])
 
   // 进入缓存页时拉一次用量：只在需要看的时候算，不让设置页启动时白白发请求。
@@ -505,7 +423,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
   // 一次性清除旧版本在浏览器里留下的凭据副本（旧版 setConfig 什么都往
   // localStorage 写）。发现即删，不需要用户操作。
   useEffect(() => {
-    if (isTauri) return
     try {
       const prefix = "openatrading-"
       Object.keys(localStorage)
@@ -679,80 +596,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                 />
               </SettingsSection>
 
-              {isTauri && (
-                <>
-                  <SettingsSection title="后台运行">
-                    <SettingRow
-                      label="关闭窗口后继续运行"
-                      hint="隐藏到菜单栏，agent 在后台继续执行"
-                      control={
-                        <Switch
-                          checked={closeToTray}
-                          onCheckedChange={(enabled) => void saveCloseToTray(enabled)}
-                        />
-                      }
-                    />
-                  </SettingsSection>
-
-                  <SettingsSection title="远程访问">
-                    <SettingRow
-                      label="MCP 服务"
-                      hint={
-                        mcpBind
-                          ? `允许其他 agent 通过 MCP 使用本机能力（监听 ${mcpBind}）`
-                          : "允许其他 agent 通过 MCP 使用本机能力"
-                      }
-                      control={
-                        <Switch
-                          checked={mcpServerEnabled}
-                          onCheckedChange={(enabled) => void saveDesktopService("mcp", enabled)}
-                        />
-                      }
-                    />
-                    <SettingRow
-                      label="Telegram 机器人"
-                      hint="用 Telegram 对话管理 agent（使用通知渠道里的凭据）"
-                      control={
-                        <Switch
-                          checked={telegramBotEnabled}
-                          onCheckedChange={(enabled) =>
-                            void saveDesktopService("telegram", enabled)
-                          }
-                        />
-                      }
-                    />
-                  </SettingsSection>
-
-                  {serviceError && <p className="text-danger text-caption">{serviceError}</p>}
-                </>
-              )}
-
-              {isTauri && (
-                <SettingsSection title="操作">
-                  <SettingRow
-                    label="重启客户端"
-                    hint="修改 Provider / Model 后重启生效"
-                    control={
-                      <Button
-                        size="sm"
-                        disabled={restarting}
-                        onClick={async () => {
-                          setRestarting(true)
-                          try {
-                            const { invoke } = await import("@tauri-apps/api/core")
-                            await invoke("restart_app")
-                          } catch (e) {
-                            console.error("重启失败", e)
-                            setRestarting(false)
-                          }
-                        }}
-                      >
-                        {restarting ? "重启中…" : "重启"}
-                      </Button>
-                    }
-                  />
-                </SettingsSection>
-              )}
             </>
           )}
 
@@ -1260,7 +1103,6 @@ export default function SettingsView({ activeTab }: { activeTab: SettingsTab }) 
                   </div>
                 ))}
               </SettingsSection>
-              <AppUpdaterSection />
             </>
           )}
         </div>

@@ -34,7 +34,7 @@ const DEFAULT_POOL_CAPACITY: usize = 128;
 /// Manages multiple concurrent LLM agent sessions with LRU eviction.
 ///
 /// The public API intentionally stays close to the previous
-/// mutex-guarded-runtime pool so the web / Tauri / social layers only need
+/// mutex-guarded-runtime pool so the web / desktop / social layers only need
 /// mechanical updates (the returned handles replace raw runtime access).
 pub struct SessionPool {
     /// Active session actors with LRU eviction, keyed by session ID.

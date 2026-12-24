@@ -8,8 +8,6 @@ export default defineConfig(async ({ mode }) => {
 
   const plugins: PluginOption[] = [react(), tailwindcss()]
 
-  const isTauri = !!process.env.TAURI_ENV_PLATFORM
-
   return {
     resolve: {
       alias: {
@@ -22,10 +20,7 @@ export default defineConfig(async ({ mode }) => {
       // 注意：不要把任何凭据（API key / 手机号 / 密码）注入 __XXX__ 常量。
       // vite 的 define 会在构建时把值**字面量内联**进产物，任何人打开
       // dist/assets/*.js 就能读到。凭据一律留在服务端，前端只调本地 /api。
-      __API_BASE_URL__: JSON.stringify(
-        rootEnv.VITE_API_BASE_URL ??
-          (mode === "production" && isTauri ? "http://localhost:8080" : "")
-      ),
+      __API_BASE_URL__: JSON.stringify(rootEnv.VITE_API_BASE_URL ?? ""),
     },
     build: {
       sourcemap: false,

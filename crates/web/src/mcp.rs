@@ -30,7 +30,7 @@ pub struct McpServerListResponse {
 /// `McpConfigError` → HTTP 状态码。
 ///
 /// 状态码与文案要和前端 `mcpErrorMessage` 的映射保持一致（浏览器路径只拿得到
-/// 状态码，Tauri 路径拿得到错误原文）。
+/// 状态码，桌面端直接调用拿得到错误原文）。
 fn status_for(err: &McpConfigError) -> StatusCode {
     match err {
         McpConfigError::Exists => StatusCode::CONFLICT,
@@ -46,7 +46,7 @@ pub async fn list_handler(State(state): State<Arc<AppState>>) -> Json<McpServerL
     Json(list_mcp_servers_data(&state))
 }
 
-/// Data-layer variant shared by the HTTP handler and the Tauri IPC dispatch.
+/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
 pub fn list_mcp_servers_data(state: &Arc<AppState>) -> McpServerListResponse {
     let (servers, errors) = state.mcp.servers();
     for error in &errors {
@@ -68,7 +68,7 @@ pub async fn add_handler(
     Ok(StatusCode::CREATED)
 }
 
-/// Data-layer variant shared by the HTTP handler and the Tauri IPC dispatch.
+/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
 ///
 /// # Errors
 /// See [`McpConfigStore::create`](openatrading_core::llm::McpConfigStore::create).
@@ -92,7 +92,7 @@ pub async fn delete_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Data-layer variant shared by the HTTP handler and the Tauri IPC dispatch.
+/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
 ///
 /// # Errors
 /// See [`McpConfigStore::delete`](openatrading_core::llm::McpConfigStore::delete).
@@ -114,7 +114,7 @@ pub async fn update_handler(
     Ok(StatusCode::OK)
 }
 
-/// Data-layer variant shared by the HTTP handler and the Tauri IPC dispatch.
+/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
 ///
 /// # Errors
 /// See [`McpConfigStore::update`](openatrading_core::llm::McpConfigStore::update).
@@ -139,7 +139,7 @@ pub async fn toggle_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Data-layer variant shared by the HTTP handler and the Tauri IPC dispatch.
+/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
 ///
 /// # Errors
 /// See [`McpConfigStore::toggle`](openatrading_core::llm::McpConfigStore::toggle).
@@ -164,7 +164,7 @@ pub async fn test_handler(
         .map_err(|e| status_for(&e))
 }
 
-/// Data-layer variant shared by the HTTP handler and the Tauri IPC dispatch.
+/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
 ///
 /// # Errors
 /// See [`McpConfigStore::test`](openatrading_core::llm::McpConfigStore::test).

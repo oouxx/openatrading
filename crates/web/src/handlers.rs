@@ -1,7 +1,7 @@
-//! Tauri-compatible handler wrappers.
+//! 桌面端复用的 handler 包装。
 //!
 //! Each function takes `&Arc<AppState>` and returns `Result<serde_json::Value, String>`,
-//! making them callable from both axum route handlers and Tauri IPC commands.
+//! 供 axum 路由与桌面端直接调用，不经过本地 HTTP 桥接。
 //! The axum handlers in `handlers.rs` and `chat.rs` are thin wrappers around these.
 
 use std::sync::Arc;
@@ -127,9 +127,9 @@ fn ensure_stock_ranking_limit(limit: usize) -> Result<(), String> {
 
 // ── Cache helper ──────────────────────────────────────────────────────────
 
-/// Tauri-compatible version of `cache::get_or_fetch_json` that returns
+/// Cache helper that returns
 /// `Result<serde_json::Value, String>` instead of `Result<Json<...>, StatusCode>`.
-async fn get_or_fetch_json_tauri<F, Fut, T>(
+async fn get_or_fetch_json_cached<F, Fut, T>(
     cache: &crate::cache::AppCache,
     key: &str,
     policy: CachePolicy,
@@ -189,7 +189,7 @@ fn humanize_upstream_error(error: &str) -> String {
 
 /// GET /api/overview — market overview + risk level + decision summary
 pub async fn get_overview_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "overview",
         CachePolicy::overview(),
@@ -243,7 +243,7 @@ pub async fn get_overview_data(state: &Arc<AppState>) -> Result<serde_json::Valu
 
 /// GET /api/limit-up
 pub async fn get_limit_up_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "limit_up",
         CachePolicy::realtime(),
@@ -263,7 +263,7 @@ pub async fn get_limit_up_data(state: &Arc<AppState>) -> Result<serde_json::Valu
 
 /// GET /api/limit-down
 pub async fn get_limit_down_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "limit_down",
         CachePolicy::realtime(),
@@ -283,7 +283,7 @@ pub async fn get_limit_down_data(state: &Arc<AppState>) -> Result<serde_json::Va
 
 /// GET /api/super-stock
 pub async fn get_super_stock_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "super_stock",
         CachePolicy::realtime(),
@@ -305,7 +305,7 @@ pub async fn get_super_stock_data(state: &Arc<AppState>) -> Result<serde_json::V
 pub async fn get_yesterday_limit_up_data(
     state: &Arc<AppState>,
 ) -> Result<serde_json::Value, String> {
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "yesterday_limit_up",
         CachePolicy::realtime(),
@@ -327,7 +327,7 @@ pub async fn get_yesterday_limit_up_data(
 pub async fn get_index_quotes_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
     use openatrading_core::api::xuangubao::XuanguBaoClient;
 
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "index_quotes",
         CachePolicy::realtime(),
@@ -345,7 +345,7 @@ pub async fn get_index_quotes_data(state: &Arc<AppState>) -> Result<serde_json::
 
 /// GET /api/dapan-abnormal
 pub async fn get_dapan_abnormal_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "dapan_abnormal",
         CachePolicy::realtime(),
@@ -383,7 +383,7 @@ pub async fn get_telegraph_all_data(
         return Ok(serde_json::to_value(data).unwrap_or_default());
     }
 
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "telegraph_all",
         CachePolicy::telegraph(),
@@ -453,7 +453,7 @@ pub async fn get_sentiment_history_data(
 ) -> Result<serde_json::Value, String> {
     use openatrading_core::api::xuangubao::XuanguBaoClient;
 
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         "sentiment_history",
         // 10 日历史是日频数据，用 60 秒快照就够；以前按 10 秒实时缓存，
@@ -519,7 +519,7 @@ pub async fn get_plate_abnormal_data(
 ) -> Result<serde_json::Value, String> {
     let count = if count <= 0 { 30 } else { count.min(500) };
 
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         &format!("plate_abnormal_{count}"),
         CachePolicy::realtime(),
@@ -639,7 +639,7 @@ pub async fn get_plate_detail_data(
     if plate_code.is_empty() {
         return Err("板块代码不能为空".to_string());
     }
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         &format!("plate_detail_{plate_code}"),
         CachePolicy::snapshot(),
@@ -888,7 +888,7 @@ pub async fn get_market_trend_data(
 ) -> Result<serde_json::Value, String> {
     use openatrading_core::api::xuangubao::XuanguBaoClient;
 
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         &format!("market_trend_{symbol}"),
         CachePolicy::realtime(),
@@ -917,7 +917,7 @@ pub async fn get_plates_by_any_stock_data(
         return Err("股票代码不能为空".to_string());
     }
 
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         &format!("plates_by_any_stock_{symbol}"),
         // 板块涨幅跟着盘面走：和盘口同档 3 秒，前端也是 3 秒一轮
@@ -954,7 +954,7 @@ pub async fn get_kline_data(
         _ => KlinePeriod::Day,
     };
     let cache_key = format!("kline_{symbol}_{period}_{count}");
-    get_or_fetch_json_tauri(&state.cache, &cache_key, CachePolicy::daily(), || async {
+    get_or_fetch_json_cached(&state.cache, &cache_key, CachePolicy::daily(), || async {
         let client = XuanguBaoClient::new();
         let data = client
             .fetch_kline(symbol, kline_period, count)
@@ -973,7 +973,7 @@ pub async fn get_realtime_data(
     use openatrading_core::api::xuangubao::XuanguBaoClient;
 
     let cache_key = format!("realtime_{symbol}");
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         &cache_key,
         CachePolicy::realtime(),
@@ -995,7 +995,7 @@ pub async fn get_order_book_data(
     symbol: &str,
 ) -> Result<serde_json::Value, String> {
     let cache_key = format!("order_book_{symbol}");
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         &cache_key,
         CachePolicy::order_book(),
@@ -1018,7 +1018,7 @@ pub async fn get_telegraph_data(
     category: &str,
 ) -> Result<serde_json::Value, String> {
     let cache_key = format!("telegraph_{category}");
-    get_or_fetch_json_tauri(
+    get_or_fetch_json_cached(
         &state.cache,
         &cache_key,
         CachePolicy::telegraph(),
@@ -1600,7 +1600,7 @@ async fn load_dragon_tiger_dataset(
         CachePolicy::daily()
     };
     let cache_key = format!("dragon_tiger_dataset_v4_{date}");
-    let cached = get_or_fetch_json_tauri(&state.cache, &cache_key, policy, || {
+    let cached = get_or_fetch_json_cached(&state.cache, &cache_key, policy, || {
         fetch_dragon_tiger_dataset(state, date)
     })
     .await?;
@@ -1904,9 +1904,9 @@ pub async fn place_order_data(
 
 /// GET /api/ai/sessions/:id/messages — read messages from a session.
 ///
-/// Thin Tauri-side wrapper that delegates to the shared history reader
+/// Thin desktop-side wrapper that delegates to the shared history reader
 /// (`chat::read_messages_from_disk` + `chat::messages_to_session_messages`),
-/// so the web and Tauri paths produce identical history shapes and neither
+/// so the web and desktop paths produce identical history shapes and neither
 /// materializes an `AgentSessionRuntime` in the LRU pool just to read past
 /// messages. Tool results are joined onto their `ToolUse` block here too.
 pub async fn get_session_messages_data(
@@ -2066,7 +2066,7 @@ pub async fn get_tool_result_data(
     Err("not found".to_string())
 }
 
-// ── Skills (Tauri-compatible wrappers) ────────────────────────────────────
+// ── Skills（桌面端复用的包装） ───────────────────────────────────────────
 
 pub fn get_skills_data() -> Vec<openatrading_core::skills::SkillEntry> {
     openatrading_core::skills::list_skill_entries()

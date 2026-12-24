@@ -967,24 +967,22 @@ impl Backend {
         self.run_future(async move { Ok(openatrading_web::web::get_about().await.0) })
     }
 
-    /// 检查 GitHub Releases 的 `latest.json`（与 Web/Tauri 更新清单同一来源）。
-    /// 同时返回当前平台对应的下载地址与 minisign 签名，供应用内更新使用。
+    /// 检查 GitHub Releases 的 `latest.json`，同时返回当前平台对应的下载地址。
     pub fn check_update(
         &self,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
         self.run_future(async move { crate::updater::check_for_update().await })
     }
 
-    /// 在后台下载、校验并安装更新，通过通道回报进度与结果。
+    /// 在后台下载并安装更新，通过通道回报进度与结果。
     pub fn download_and_install_update(
         &self,
         version: String,
         url: String,
-        signature: String,
     ) -> mpsc::UnboundedReceiver<crate::updater::UpdateEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.rt.spawn(async move {
-            crate::updater::download_and_install(version, url, signature, tx).await;
+            crate::updater::download_and_install(version, url, tx).await;
         });
         rx
     }

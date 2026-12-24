@@ -1,8 +1,7 @@
 // ── Transcript rendering data model (docs/agentTransport.md §5) ────────────
 //
 // The frontend renders a conversation as a list of *turns*, each turn a list
-// of *blocks*. This model is shared 1:1 between the WebSocket (Web) and Tauri
-// IPC (desktop) transports; only the transport layer differs.
+// of *blocks*. The WebSocket transport feeds transcript events into this model.
 
 /** A single renderable unit inside a turn. */
 export type TranscriptBlock =
@@ -10,7 +9,7 @@ export type TranscriptBlock =
   /**
    * 图片来源三选一：
    * - `url`：乐观渲染的本地 blob，或 Web 端 `/api/images/<hash>`；
-   * - `path`：桌面端磁盘缓存路径（走 Tauri asset 协议）；
+   * - `path`：磁盘缓存路径（兼容字段，Web 端渲染用 url/data）；
    * - `data`：后端落盘失败时的 base64 兜底。
    */
   | {
@@ -188,7 +187,7 @@ export type HistoryBlock =
       data?: string
       /** Media type, e.g. `image/png`. */
       mimeType: string
-      /** 图片缓存里的绝对路径（桌面端 asset 协议用）。 */
+      /** 图片缓存里的绝对路径（兼容字段，Web 渲染用 url/data）。 */
       path?: string
       /** Web 端相对地址 `/api/images/<name>`。 */
       url?: string

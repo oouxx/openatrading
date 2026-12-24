@@ -7,7 +7,7 @@ import type { StockSearchItem } from "@/stores/data"
 
 /**
  * 按名称或代码搜索 A 股（后端 `/api/search-stocks`，数据源为东方财富 suggest 接口）。
- * web 与 Tauri 两个运行时的差异由 `fetchJson` 统一抹平，调用方不需要分支。
+ * 请求细节由 `fetchJson` 统一处理，调用方不需要分支。
  */
 export async function searchStocks(keyword: string): Promise<StockSearchItem[]> {
   const q = keyword.trim()

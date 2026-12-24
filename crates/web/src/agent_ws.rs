@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use crate::AppState;
 
-// Re-export the event protocol for the Tauri layer and other consumers.
+// Re-export the event protocol for desktop and other consumers.
 pub use openatrading_core::llm::{convert_agent_event, convert_session_event, SessionEventState};
 
 // ── WS handler ────────────────────────────────────────────────────────────

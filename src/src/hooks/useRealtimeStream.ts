@@ -1,6 +1,5 @@
 import { getApiBaseUrl } from "@/stores/data"
 
-import { isTauri } from "@/lib/env"
 import { toYahooSymbol } from "@/lib/stock-utils"
 import { pickSymbolPayload } from "@/lib/stream-payload"
 
@@ -19,67 +18,6 @@ function safeParse(raw: string, context: string): Record<string, unknown> | null
   } catch (e) {
     console.warn(`[${context}] failed to parse SSE payload:`, raw, e)
     return null
-  }
-}
-
-// Desktop polls the one-shot IPC stream command on the same cadence the
-// backend used to push (3s). Keeps no long-lived invoke/channel alive.
-const TAURI_STREAM_POLL_MS = 3000
-
-/**
- * 桌面端轮询骨架：四个 subscribe* 共用。
- *
- * - **单飞**：上一轮 invoke 还没回来就跳过本轮。上游变慢时旧实现会让请求
- *   叠加（每个 tick 都新发一次），排队回来的响应会把主线程连着刷成一片卡顿。
- * - **后台不轮询**：窗口收进托盘 / 最小化时没必要继续拉行情，恢复可见时
- *   立刻补一次。
- *
- * 返回清理函数。
- */
-function startTauriPoll(
-  command: string,
-  args: Record<string, unknown>,
-  onMessage: (text: string) => void,
-  onError?: (err: string) => void
-): () => void {
-  let active = true
-  let inFlight = false
-  let timer: ReturnType<typeof setInterval> | null = null
-
-  // 非浏览器环境（测试 / 服务端导入）直接什么都不做。
-  if (typeof document === "undefined") return () => {}
-
-  const hidden = () => typeof document !== "undefined" && document.hidden
-
-  const poll = async () => {
-    if (!active || inFlight || hidden()) return
-    inFlight = true
-    try {
-      const { invoke, Channel } = await import("@tauri-apps/api/core")
-      const channel = new Channel<string>()
-      channel.onmessage = (text) => {
-        if (active) onMessage(text)
-      }
-      await invoke(command, { ...args, channel })
-    } catch (e: unknown) {
-      // 网络抖动不该打断轮询：报错交给调用方，下一轮照常重试。
-      if (active) onError?.(String(e))
-    } finally {
-      inFlight = false
-    }
-  }
-
-  const onVisibility = () => {
-    if (!document.hidden) void poll()
-  }
-
-  void poll()
-  timer = setInterval(() => void poll(), TAURI_STREAM_POLL_MS)
-  document.addEventListener("visibilitychange", onVisibility)
-  return () => {
-    active = false
-    if (timer) clearInterval(timer)
-    document.removeEventListener("visibilitychange", onVisibility)
   }
 }
 
@@ -104,8 +42,7 @@ export interface RealtimeQuote {
 /**
  * Subscribe to realtime quotes, updated every 3 seconds.
  *
- * - Web: uses EventSource (SSE) via /api/realtime/stream?symbols=...
- * - Tauri: uses Channel via api_realtime_stream
+ * - uses EventSource (SSE) via /api/realtime/stream?symbols=...
  *
  * Returns a cleanup function — call it to unsubscribe.
  */
@@ -117,26 +54,6 @@ export function subscribeRealtime<T = unknown>(
   if (!symbol) return () => {}
   const normalized = normalizeSymbolSafe(symbol)
 
-  if (isTauri) {
-    return startTauriPoll(
-      "api_realtime_stream",
-      { symbol: normalized },
-      (text) => {
-        const parsed = safeParse(text, "realtime")
-        if (!parsed) return
-        if (parsed.error) {
-          onError?.(String(parsed.error))
-          return
-        }
-        // Backend returns { "symbol": {...}, ... } — extract the one we asked for
-        const found = pickSymbolPayload(parsed, normalized)
-        if (found) onData(found as T)
-      },
-      onError
-    )
-  }
-
-  // Web: EventSource
   const es = new EventSource(
     `${getApiBaseUrl()}/api/realtime/stream?symbols=${encodeURIComponent(normalized)}`
   )
@@ -206,30 +123,6 @@ function subscribeRealtimeBatchChunk<T = unknown>(
   const normalizedSymbols = symbols.map(normalizeSymbolSafe)
   const code = normalizedSymbols.join(",")
 
-  if (isTauri) {
-    // Backend `api_realtime_stream` is one-shot, so we must re-invoke on the
-    // same cadence as the single-symbol `subscribeRealtime` to keep the batch
-    // (watchlist) quotes live on desktop.
-    return startTauriPoll(
-      "api_realtime_stream",
-      { symbol: code },
-      (text) => {
-        const parsed = safeParse(text, "realtime-batch")
-        if (!parsed) return
-        if (parsed.error) {
-          onError?.(String(parsed.error))
-          return
-        }
-        for (let i = 0; i < symbols.length; i++) {
-          const found = pickSymbolPayload(parsed, normalizedSymbols[i])
-          if (found) onData(symbols[i], found as T)
-        }
-      },
-      onError
-    )
-  }
-
-  // Web: EventSource
   const es = new EventSource(
     `${getApiBaseUrl()}/api/realtime/stream?symbols=${encodeURIComponent(code)}`
   )
@@ -281,8 +174,7 @@ function sseStream(
 
 /**
  * 订阅盘口五档，与 K 线用同一条通道（交易时段每 3 秒一帧）。
- * - Web: EventSource at `/api/order-book/stream?symbols=X`
- * - Tauri: `api_order_book_stream` 的 Channel，按同一节奏重新 invoke
+ * - EventSource at `/api/order-book/stream?symbols=X`
  *
  * 返回清理函数。
  */
@@ -292,26 +184,6 @@ export function subscribeOrderBook<T = unknown>(
   onError?: (err: string) => void
 ): () => void {
   if (!symbol) return () => {}
-
-  if (isTauri) {
-    return startTauriPoll(
-      "api_order_book_stream",
-      { symbol },
-      (text) => {
-        const parsed = safeParse(text, "order-book")
-        if (!parsed) return
-        if (parsed.error) {
-          onError?.(String(parsed.error))
-          return
-        }
-        // 批量形状 { "000001": OrderBook }；payload 是全站订阅的并集，
-        // 匹配不到自己那只时**不能**退回第一条（那会是别人的盘口）
-        const found = pickSymbolPayload(parsed, symbol)
-        if (found) onData(found as T)
-      },
-      onError
-    )
-  }
 
   return sseStream(
     `/api/order-book/stream?symbols=${encodeURIComponent(symbol)}`,
@@ -327,8 +199,7 @@ export function subscribeOrderBook<T = unknown>(
 
 /**
  * Subscribe to kline data via SSE, updated every 3 seconds.
- * - Web: EventSource at /api/kline/stream?symbols=X&period=X&count=256
- * - Tauri: Channel via api_kline_stream
+ * - EventSource at /api/kline/stream?symbols=X&period=X&count=256
  *
  * Returns a cleanup function.
  */
@@ -341,28 +212,7 @@ export function subscribeKline<T = unknown>(
 ): () => void {
   if (!symbol) return () => {}
 
-  if (isTauri) {
-    return startTauriPoll(
-      "api_kline_stream",
-      { symbol, period, count },
-      (text) => {
-        const parsed = safeParse(text, "kline")
-        if (!parsed) return
-        if (parsed.error) {
-          onError?.(String(parsed.error))
-          return
-        }
-        // 与 Web 端一致：接口返回 { "600519.SS": <kline> }，按 symbol 取出来。
-        // 共享行情流回放的上一帧可能只含别的票：找不到就忽略，等自己那帧
-        // （服务端在新符号加入时会立刻补拉），不要把它当成这只票的数据。
-        const found = pickSymbolPayload(parsed, symbol)
-        if (found) onData(found as T)
-      },
-      onError
-    )
-  }
-
-  // Web: sseStream passes raw JSON — unwrap batch map to extract single symbol data
+  // sseStream passes raw JSON — unwrap batch map to extract single symbol data
   const wrappedOnData = (data: unknown) => {
     const map = data as Record<string, unknown>
     const found = pickSymbolPayload(map, symbol)

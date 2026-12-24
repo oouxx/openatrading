@@ -1,6 +1,5 @@
 import { lazy, Suspense } from "react"
 import { MotionConfig } from "motion/react"
-import { isTauri } from "@/lib/env"
 import { Routes, Route, Navigate } from "react-router-dom"
 import { AppModeProvider } from "@/contexts/AppModeProvider"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -27,22 +26,16 @@ export default function App() {
         <div className="bg-canvas min-h-screen">
           <Suspense fallback={<PageFallback />}>
             <Routes>
-              {isTauri ? (
-                <Route path="/" element={<AppShell />} />
-              ) : (
-                <>
-                  <Route path="/" element={<LandingPage />} />
-                  {/* `/app` 默认不暴露：带对的 `?secret=` 才渲染，否则回落地页。 */}
-                  <Route
-                    path="/app"
-                    element={
-                      <AppGate>
-                        <AppShell />
-                      </AppGate>
-                    }
-                  />
-                </>
-              )}
+              <Route path="/" element={<LandingPage />} />
+              {/* `/app` 默认不暴露：带对的 `?secret=` 才渲染，否则回落地页。 */}
+              <Route
+                path="/app"
+                element={
+                  <AppGate>
+                    <AppShell />
+                  </AppGate>
+                }
+              />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>

@@ -52,7 +52,7 @@ pub struct AppState {
     ///
     /// 只用于 `/api/app/*` 的入口校验，**不是** API 鉴权：其余 `/api/*` 仍然开放。
     pub app_secret: Option<String>,
-    /// Tauri-only: sessions that already have a background event-forward task.
+    /// Desktop-only: sessions that already have a background event-forward task.
     /// Guards against creating a new subscription + forward task on every
     /// `send_prompt`, which would deliver every event N times (WebSocket path
     /// relies on the actor's fan-out dropping dead subscriber channels).
@@ -61,9 +61,8 @@ pub struct AppState {
 
 /// 唯一的 API 路由表。
 ///
-/// Web 模式由 `Gateway` 直接 serve 这个 Router；Tauri 桌面端通过
-/// `api_request` 命令在进程内 `oneshot` 同一个 Router。新增/修改接口只改这里，
-/// 不要再去 `src-tauri` 里维护第二份路径匹配。
+/// Web 模式由 `Gateway` 直接 serve 这个 Router；桌面端直接调用同一套 handler
+/// 数据层。新增/修改接口只改这里，避免多端再维护第二份路径匹配。
 pub fn build_router(state: Arc<AppState>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)

@@ -423,7 +423,7 @@ impl AutomationStore {
 
     /// 任务表变更指纹(行数 + 最大 updated_at)。
     ///
-    /// 用于调度器周期性 reconcile:跨进程(tauri 桌面端)的 CRUD 无法
+    /// 用于调度器周期性 reconcile:跨进程(桌面端)的 CRUD 无法
     /// 直接触发本进程 reload,靠指纹比对感知变更。
     ///
     /// # Errors

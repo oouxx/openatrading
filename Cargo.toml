@@ -6,7 +6,6 @@ members = [
     "crates/cli",
     "crates/channels",
     "crates/web",
-    "src-tauri",
     "crates/agent",
     "crates/extension",
     "crates/desktop",

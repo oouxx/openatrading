@@ -12,10 +12,10 @@ COPY crates/channels/Cargo.toml crates/channels/
 COPY crates/web/Cargo.toml crates/web/
 COPY crates/agent/Cargo.toml crates/agent/
 COPY crates/extension/Cargo.toml crates/extension/
-COPY src-tauri/Cargo.toml src-tauri/
+COPY crates/desktop/Cargo.toml crates/desktop/
 
 # 为所有 workspace member 创建 dummy src，让 cargo metadata 能解析
-RUN mkdir -p crates/api/src crates/core/src crates/cli/src crates/channels/src crates/web/src crates/agent/src crates/extension/src src-tauri/src && \
+RUN mkdir -p crates/api/src crates/core/src crates/cli/src crates/channels/src crates/web/src crates/agent/src crates/extension/src crates/desktop/src && \
     echo '' > crates/api/src/lib.rs && \
     echo '' > crates/core/src/lib.rs && \
     echo 'fn main() {}' > crates/cli/src/main.rs && \
@@ -23,7 +23,7 @@ RUN mkdir -p crates/api/src crates/core/src crates/cli/src crates/channels/src c
     echo '' > crates/web/src/lib.rs && \
     echo '' > crates/agent/src/lib.rs && \
     echo '' > crates/extension/src/lib.rs && \
-    echo 'fn main() {}' > src-tauri/src/main.rs
+    echo 'fn main() {}' > crates/desktop/src/main.rs
 
 RUN cargo chef prepare --recipe-path recipe.json
 
@@ -53,9 +53,8 @@ COPY Cargo.toml Cargo.lock ./
 # so it must exist in the build context alongside the source.
 COPY config.example.toml ./
 COPY crates/ crates/
-# src-tauri is a workspace member; its manifest must be present for workspace
+# crates/desktop is a workspace member; its manifest must be present for workspace
 # resolution, but we never build it here (only openatrading-cli).
-COPY src-tauri/Cargo.toml src-tauri/
 
 # Default is unset — build.rs falls back to the version in Cargo.toml.
 # Override with: docker build --build-arg GIT_VERSION=v0.x.x ...

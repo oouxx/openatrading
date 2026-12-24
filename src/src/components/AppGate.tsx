@@ -3,7 +3,6 @@ import { Navigate } from "react-router-dom"
 
 import { gateAllows, isUnlocked, markUnlocked } from "@/lib/app-secret"
 import { getApiBaseUrl } from "@/stores/data"
-import { isTauri } from "@/lib/env"
 import { Skeleton } from "@/components/ui/skeleton"
 
 /**
@@ -13,14 +12,9 @@ import { Skeleton } from "@/components/ui/skeleton"
  * 判定逻辑在 `gateAllows`（纯函数、有单测）；这里只负责发请求与状态切换。
  */
 export default function AppGate({ children }: { children: ReactNode }) {
-  // 桌面端不走 HTTP，也没有 `/app` 路由。
-  const [state, setState] = useState<"checking" | "allowed" | "denied">(
-    isTauri ? "allowed" : "checking"
-  )
+  const [state, setState] = useState<"checking" | "allowed" | "denied">("checking")
 
   useEffect(() => {
-    if (isTauri) return
-
     let cancelled = false
     const decide = async () => {
       const base = getApiBaseUrl()

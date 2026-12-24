@@ -1,8 +1,8 @@
-//! Shared chat-session logic for the WebSocket (web) and Tauri IPC (desktop)
+//! Shared chat-session logic for the WebSocket (web) and desktop
 //! backends.
 //!
 //! Centralizes session lifecycle (`ensure_session_with_events`) so the
-//! WebSocket handler and the Tauri IPC layer share one source of truth.
+//! WebSocket handler and the desktop layer share one source of truth.
 //!
 //! With the actor architecture the pool never hands out the raw
 //! `AgentSessionRuntime` — callers get a [`SessionHandle`] (mailbox) and a
@@ -28,7 +28,7 @@ pub struct SessionWithEvents {
 /// event channel.
 ///
 /// Returns the session handle and the event receiver. This is the shared
-/// session lifecycle logic used by both the WebSocket handler and the Tauri
+/// session lifecycle logic used by both the WebSocket handler and the desktop
 /// IPC layer.
 pub async fn ensure_session_with_events(
     pool: &openatrading_core::llm::SessionPool,

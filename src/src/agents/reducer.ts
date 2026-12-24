@@ -1,7 +1,7 @@
 // ── Pure transcript reducer (docs/agentTransport.md §5, §10.2, §16.1) ──────
 //
-// `applyEvent` is a pure function: (turns, event) -> turns. Both the Web and
-// Tauri transports feed events through it, so the rendering logic is shared.
+// `applyEvent` is a pure function: (turns, event) -> turns. Transport events
+// feed through it so the rendering logic stays single-sourced.
 // Unknown event variants are silently ignored (forward-compat with future
 // pi-rs enum variants).
 

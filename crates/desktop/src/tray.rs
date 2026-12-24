@@ -1,6 +1,6 @@
 //! 系统托盘与后台常驻：关闭主窗口时隐藏到托盘，托盘/ Dock 唤回，退出时释放。
 //!
-//! 托盘图标、菜单与点击事件使用 `tray-icon`（与 Tauri 相同的底层实现）。
+//! 托盘图标、菜单与点击事件使用 `tray-icon`。
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -172,7 +172,7 @@ pub fn init(cx: &mut App) {
 }
 
 fn decode_tray_icon() -> Result<TrayIconImage, String> {
-    const ICON_PNG: &[u8] = include_bytes!("../../../src-tauri/icons/64x64.png");
+    const ICON_PNG: &[u8] = include_bytes!("../icons/64x64.png");
     let decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
     let mut reader = decoder
         .read_info()

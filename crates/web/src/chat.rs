@@ -469,7 +469,7 @@ pub fn parse_session_slash_command(text: &str) -> Option<(String, String)> {
 }
 
 /// Run a session-level slash command against the pooled session, returning a
-/// `Notice` payload. Shared by the WebSocket and Tauri paths.
+/// `Notice` payload. Shared by the WebSocket and desktop paths.
 pub async fn run_session_slash_command(
     pool: &openatrading_core::llm::SessionPool,
     session_id: &str,
@@ -545,7 +545,7 @@ pub enum HistoryBlock {
         /// Media type, e.g. `image/png`.
         #[serde(rename = "mimeType")]
         mime_type: String,
-        /// 图片缓存里的绝对路径（桌面端走 Tauri asset 协议）。
+        /// 图片缓存里的绝对路径（桌面端直接读取本地文件）。
         #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<String>,
         /// Web 端的相对地址 `/api/images/<name>`。
@@ -857,7 +857,7 @@ pub async fn get_tool_result(
         .map_err(|_| axum::http::StatusCode::NOT_FOUND)
 }
 
-/// Data-layer variant shared by the HTTP handler and the Tauri IPC dispatch.
+/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
 pub fn get_tool_result_data(
     session_id: &str,
     tool_call_id: &str,
@@ -906,7 +906,7 @@ pub fn get_tool_result_data(
     Err("tool result not found".to_string())
 }
 
-// ── Inner functions for Tauri compatibility ─────────────────────────────
+// ── Inner functions shared with desktop ───────────────────────────────────
 
 /// Inner version of `get_ai_commands` that returns `Vec<CommandSpec>`.
 pub async fn get_ai_commands_inner() -> Vec<CommandSpec> {

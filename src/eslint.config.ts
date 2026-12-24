@@ -12,7 +12,7 @@ export default defineConfig([
   // 忽略
   // ----------------------------
   {
-    ignores: ["dist", "node_modules", "coverage", ".vite", "src-tauri/target"],
+    ignores: ["dist", "node_modules", "coverage", ".vite"],
   },
 
   // ----------------------------

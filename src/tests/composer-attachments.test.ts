@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test"
 
 import {
   attachmentLimitMessage,
-  attachmentsFromPaths,
   formatFileSize,
   isImageFile,
   mergeComposerAttachments,
@@ -204,7 +203,7 @@ describe("prompt payloads", () => {
     expect(result.files[0].data).toBeUndefined()
   })
 
-  test("without an uploader (desktop paste) the bytes are inlined", async () => {
+  test("without an uploader the bytes are inlined", async () => {
     const result = await uploadComposerAttachments([attachment({})], "sess-1")
 
     expect(result.files[0].path).toBeUndefined()

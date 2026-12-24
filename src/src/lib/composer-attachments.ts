@@ -12,11 +12,11 @@ export interface ComposerImageAttachment {
   name: string
   size: number
   mimeType: string
-  /** 浏览器选择/粘贴/拖拽拿到的文件；桌面端按路径拖入时为空。 */
+  /** 浏览器选择/粘贴/拖拽拿到的文件。 */
   file?: File
-  /** 桌面端拖拽得到的绝对路径：直接进 prompt，字节不进 IPC。 */
+  /** 已由调用方提供的本地路径：直接进 prompt，不上传字节。 */
   path?: string
-  /** 没有本地文件时的预览地址（桌面端拖拽图片暂无缩略图，置空）。 */
+  /** 本地预览地址。 */
   previewUrl: string
 }
 
@@ -175,51 +175,6 @@ export function readComposerAttachments(
   return { attachments, rejected }
 }
 
-/** 桌面拖拽得到的路径元信息（由 `inspect_attachment_paths` 提供）。 */
-export interface InspectedPath {
-  path: string
-  name: string
-  size: number
-  mimeType?: string
-  isFile: boolean
-}
-
-/**
- * 把「拖入的路径」变成输入框附件。
- *
- * 桌面端拖拽没有 `File` 对象（Tauri 拦截了 OS 事件，只给绝对路径），所以这里
- * 不读内容、也不生成缩略图：图片直接显示文件名与大小，换来的是大文件不占内存。
- */
-export function attachmentsFromPaths(
-  inspected: InspectedPath[],
-  options: { createId: () => string }
-): ComposerAttachment[] {
-  return inspected
-    .filter((item) => item.isFile && item.size > 0)
-    .map((item) => {
-      const mimeType = item.mimeType ?? ""
-      if (mimeType.startsWith("image/")) {
-        return {
-          kind: "image" as const,
-          id: options.createId(),
-          name: item.name,
-          size: item.size,
-          mimeType,
-          path: item.path,
-          previewUrl: "",
-        }
-      }
-      return {
-        kind: "file" as const,
-        id: options.createId(),
-        name: item.name,
-        size: item.size,
-        mimeType: mimeType || undefined,
-        path: item.path,
-      }
-    })
-}
-
 /** 释放图片预览 URL：移除附件、发送完成、组件卸载时都要调用。 */
 export function revokeAttachmentPreviews(attachments: ComposerAttachment[]): void {
   for (const attachment of attachments) {
@@ -258,7 +213,7 @@ export type AttachmentUploader = (
 ) => Promise<{ attachments: UploadedAttachment[]; rejected: { name: string; error: string }[] }>
 
 /**
- * File → 标准 base64（无 `data:` 前缀）。桌面端没有路径时内联用。
+ * File → 标准 base64（无 `data:` 前缀）。没有现成路径时内联用。
  *
  * 用 `arrayBuffer()` + `btoa` 而不是 `FileReader`：前者在任何 JS 运行时都能
  * 用（测试跑在 Bun 里，没有 `FileReader`），也少一层事件回调。

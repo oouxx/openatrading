@@ -3,7 +3,6 @@ import { getApiBaseUrl } from "@/stores/data"
 import type {
   AttachmentUploadProgress,
   AttachmentUploader,
-  InspectedPath,
   UploadedAttachment,
 } from "./composer-attachments"
 
@@ -38,9 +37,9 @@ function errorMessage(status: number, text: string): string {
 /**
  * 浏览器上传：`POST /api/attachments` 落盘，返回服务器上的绝对路径。
  *
- * 只有 Web 端需要它——桌面端的拖拽/选择器都自带路径。用 `XMLHttpRequest`
- * 而不是 `fetch`：只有 XHR 能拿到**上传进度**（`fetch` 至今没有 request-body
- * 进度事件），一个 300MB 的日志传几十秒却只显示"上传中…"很容易被当成卡死。
+ * 用 `XMLHttpRequest` 而不是 `fetch`：只有 XHR 能拿到**上传进度**（`fetch`
+ * 至今没有 request-body 进度事件），一个 300MB 的日志传几十秒却只显示
+ * "上传中…"很容易被当成卡死。
  */
 export const uploadAttachments: AttachmentUploader = (sessionId, items, options) => {
   if (items.length === 0) return Promise.resolve({ attachments: [], rejected: [] })
@@ -79,15 +78,4 @@ export const uploadAttachments: AttachmentUploader = (sessionId, items, options)
     options?.signal?.addEventListener("abort", () => xhr.abort(), { once: true })
     xhr.send(form)
   })
-}
-
-/**
- * 探测拖入路径的元信息（桌面端拖拽）。Web 端返回空数组。
- *
- * 只读 `metadata`，不读内容——拖一个几百 MB 的文件进来也不该先把内存撑起来。
- */
-export async function inspectAttachmentPaths(paths: string[]): Promise<InspectedPath[]> {
-  if (paths.length === 0) return []
-  const { invoke } = await import("@tauri-apps/api/core")
-  return (await invoke("inspect_attachment_paths", { paths })) as InspectedPath[]
 }

@@ -25,7 +25,7 @@ pub fn parse_yaml_frontmatter(raw: &str) -> (serde_json::Value, String) {
 /// （`开` = `%E5%BC%80`），逐个 `byte as char` 只会得到三个 Latin-1 字符，
 /// 搜索词、角色名之类的中文参数就变成乱码了。
 ///
-/// 用于 path 片段；query 组件里的 `+` 表示空格，调用方自行处理（见 Tauri `extract_query`）。
+/// 用于 path 片段；query 组件里的 `+` 表示空格，调用方自行处理。
 /// 非法转义（如孤立的 `%`、非十六进制）原样保留，不猜也不丢字符。
 pub fn percent_decode(input: &str) -> String {
     let mut bytes: Vec<u8> = Vec::with_capacity(input.len());

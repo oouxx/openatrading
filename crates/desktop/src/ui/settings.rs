@@ -4683,10 +4683,9 @@ impl SettingsView {
             )
         };
         let action = match &phase {
-            UpdatePhase::Checking
-            | UpdatePhase::Downloading { .. }
-            | UpdatePhase::Verifying
-            | UpdatePhase::Installing => None,
+            UpdatePhase::Checking | UpdatePhase::Downloading { .. } | UpdatePhase::Installing => {
+                None
+            }
             UpdatePhase::Available if can_install => Some(UpdateAction::Install),
             UpdatePhase::Available => Some(UpdateAction::OpenRelease),
             UpdatePhase::Ready => Some(UpdateAction::Restart),
@@ -4698,7 +4697,6 @@ impl SettingsView {
             UpdatePhase::Available if can_install => "下载并安装",
             UpdatePhase::Available => "打开下载页",
             UpdatePhase::Downloading { .. } => "下载中…",
-            UpdatePhase::Verifying => "校验中…",
             UpdatePhase::Installing => "安装中…",
             UpdatePhase::Ready => "重启应用",
             UpdatePhase::Error(_) => "重试",
@@ -4826,14 +4824,6 @@ impl SettingsView {
                             .value(percent.unwrap_or(0.))
                             .accessibility_label("更新下载进度"),
                     );
-            }
-            UpdatePhase::Verifying => {
-                content = content.child(
-                    div()
-                        .text_xs()
-                        .text_color(c.muted_fg)
-                        .child("正在校验更新签名…"),
-                );
             }
             UpdatePhase::Installing => {
                 content = content.child(

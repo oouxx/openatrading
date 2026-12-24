@@ -26,7 +26,6 @@ base64 = "0.22"
 tray-icon = { version = "0.25", default-features = false, features = ["libappindicator"] }
 raw-window-handle = "0.6"
 png = "0.18"
-minisign-verify = "0.3"
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"

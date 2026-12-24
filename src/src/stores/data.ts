@@ -1,6 +1,5 @@
 import { useSettingsStore } from "@/stores/settingsStore"
 
-import { isTauri } from "@/lib/env"
 /**
  * A stored apiUrl pointing at localhost/127.0.0.1 is only valid when the page
  * itself is served from localhost (local dev). On a deployed site it is a stale
@@ -19,7 +18,6 @@ function resolveStoredApiUrl(): string {
 }
 
 export function getApiBaseUrl(): string {
-  if (isTauri) return ""
   return resolveStoredApiUrl() || __API_BASE_URL__
 }
 
@@ -27,8 +25,7 @@ export function getApiBaseUrl(): string {
  * 把后端错误响应转成用户可读的错误信息。
  *
  * 后端校验失败会返回 `{ "error": "股数必须是 100 的整数倍" }`，这类业务原因
- * 必须原样透出给用户；body 不是 JSON、或没有 `error` 字段时回退到兜底文案
- * （web 端是 HTTP 状态码，Tauri 端是 invoke 的原始错误串）。
+ * 必须原样透出给用户；body 不是 JSON、或没有 `error` 字段时回退到状态码。
  */
 function toErrorMessage(raw: unknown, fallback: string): string {
   const text = typeof raw === "string" ? raw.trim() : ""
@@ -47,29 +44,6 @@ function toErrorMessage(raw: unknown, fallback: string): string {
 }
 
 export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const parseBody = (): Record<string, unknown> => {
-    if (!init?.body) return {}
-    try {
-      return JSON.parse(String(init.body)) as Record<string, unknown>
-    } catch {
-      return {}
-    }
-  }
-  if (isTauri) {
-    const { invoke } = await import("@tauri-apps/api/core")
-    const method = (init?.method ?? "GET").toUpperCase()
-    try {
-      return (await invoke("api_request", {
-        method,
-        path,
-        // GET 不传 body；其余方法保持原来的行为，没有 body 时传空对象
-        body: method === "GET" || method === "HEAD" ? null : parseBody(),
-      })) as T
-    } catch (e) {
-      // Tauri 端把后端错误直接作为字符串 reject（可能带 `{ "error": ... }` 结构）
-      throw new Error(toErrorMessage(e, e instanceof Error ? e.message : "请求失败"), { cause: e })
-    }
-  }
   const base = getApiBaseUrl()
   const headers: Record<string, string> = {}
   if (init?.body) headers["Content-Type"] = "application/json"

@@ -39,7 +39,7 @@ export interface BuiltinExtension {
   settingsNote: string | null
 }
 
-/** 后端错误 → 用户可读文案（web 端只带状态码，Tauri 端带 `{ "error": ... }` 文本） */
+/** 后端错误 → 用户可读文案（兼容状态码与 `{ "error": ... }` 文本） */
 export function extensionErrorMessage(raw: string): string {
   if (raw === "404" || raw.includes("未知扩展")) return "该扩展不存在，刷新页面后重试"
   if (/^5\d{2}$/.test(raw)) return "保存失败，请查看 gateway 日志后重试"

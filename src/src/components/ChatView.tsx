@@ -17,7 +17,6 @@ import { type ActivityItem } from "@/components/chat/ActivityTimeline"
 import ActivityGroup from "@/components/chat/ActivityGroup"
 import { summarizeTool } from "@/lib/tool-summary"
 import type { AgentPhase } from "@/components/chat/AgentStatusBar"
-import type { HistoryMessage } from "@/agents/types"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import {
@@ -30,26 +29,20 @@ import {
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { defaultFilter } from "cmdk"
 
-import { fetchJson } from "@/stores/data"
 import { fetchCommands } from "@/hooks/useChatThreads"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useMultiAgentWebSocket } from "@/agents/useMultiAgentWebSocket"
-import { TauriTransport, type AgentTransport } from "@/agents/transport"
-import { TransportRegistry } from "@/agents/transportRegistry"
-import { sendWithOptimisticUserTurn } from "@/agents/promptDispatch"
-import { appendUserTurn, applyEvent, canReplaceWithHistory, historyToTurns } from "@/agents/reducer"
 import type { PromptFile, PromptImage, TranscriptBlock, TranscriptTurn } from "@/agents/types"
 import {
   formatFileSize,
   isImageAttachment,
   mergeComposerAttachments,
   readComposerAttachments,
-  attachmentsFromPaths,
   revokeAttachmentPreviews,
   uploadComposerAttachments,
   type ComposerAttachment,
 } from "@/lib/composer-attachments"
-import { inspectAttachmentPaths, uploadAttachments } from "@/lib/attachments-api"
+import { uploadAttachments } from "@/lib/attachments-api"
 import { keepValidSelection } from "@/lib/selection"
 import { imageSrc } from "@/lib/image-src"
 
@@ -73,7 +66,6 @@ interface ImagePreview {
   name: string
 }
 
-import { isTauri } from "@/lib/env"
 
 /**
  * 一条消息最多带几个附件（图片与文件共用名额）。
@@ -142,11 +134,9 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
   // Per-thread transcript turns — the single source of truth for rendering.
   const [threadTurns, setThreadTurns] = useState<Map<string, TranscriptTurn[]>>(new Map())
   // Sessions currently streaming. A Set, not a single id: several sessions can
-  // stream in the background at once (web already works this way, and the
-  // desktop transport map below now does too).
+  // stream in the background at once.
   const [streamingThreads, setStreamingThreads] = useState<Set<string>>(() => new Set())
   const streamingThreadsRef = useRef<Set<string>>(streamingThreads)
-  const transportsRef = useRef(new TransportRegistry<AgentTransport>())
 
   /** Mark/unmark a session as streaming. Keeps a ref mirror because transport
    *  callbacks run outside React's render cycle. */
@@ -299,12 +289,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       .catch((error) => console.warn("[chat] 加载 slash commands 失败", error))
   }, [])
 
-  // Tear down every live transport on unmount.
-  useEffect(() => {
-    const transports = transportsRef.current
-    return () => transports.disposeAll()
-  }, [])
-
   // ── WebSocket transport (Web) — multi-session ────────────────────────
   // Only open a live WebSocket for sessions that actually need one: the active
   // session and any session currently streaming in the background. Opening a
@@ -312,14 +296,13 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
   // session into the pool (LRU pollution) and fetched history for all of them
   // on connect. Idle sessions don't need a live socket — their history is
   // loaded on demand when the user switches to them.
-  const allSessionIds = !isTauri
-    ? [...new Set([...(activeThreadId ? [activeThreadId] : []), ...streamingThreads])]
-    : []
+  const allSessionIds = [
+    ...new Set([...(activeThreadId ? [activeThreadId] : []), ...streamingThreads]),
+  ]
 
   const wsAgent = useMultiAgentWebSocket(allSessionIds, {
     onTurnsUpdate: useCallback(
       (sessionId: string, turns: TranscriptTurn[]) => {
-        if (isTauri) return
         threadTurnsRef.current.set(sessionId, turns)
         scheduleTurnsFlush(sessionId === activeThreadId)
       },
@@ -327,7 +310,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     ),
     onTerminal: useCallback(
       (sessionId: string) => {
-        if (isTauri) return
         setSessionStreaming(sessionId, false)
         onReload?.()
       },
@@ -349,29 +331,11 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     const markLoaded = () =>
       setLoadedHistory((prev) => (prev.has(threadId) ? prev : new Set(prev).add(threadId)))
 
-    if (isTauri) {
-      fetchJson<HistoryMessage[]>(`/api/ai/sessions/${threadId}/messages`)
-        .then((msgs) => {
-          const current = threadTurnsRef.current.get(threadId) ?? []
-          // A background stream keeps updating these turns; replacing them
-          // with a persistence snapshot makes the session look stopped.
-          const streaming = streamingThreadsRef.current.has(threadId)
-          if (msgs && msgs.length > 0 && canReplaceWithHistory(current, streaming)) {
-            const turns = historyToTurns(msgs)
-            threadTurnsRef.current.set(threadId, turns)
-            commitThreadTurns()
-          }
-          scrollToBottomForced()
-        })
-        .catch((error) => console.warn("[chat] 加载历史消息失败", error))
-        .finally(markLoaded)
-    } else {
-      wsAgent
-        .loadHistory(threadId, streamingThreadsRef.current.has(threadId))
-        .then(scrollToBottomForced)
-        .finally(markLoaded)
-    }
-  }, [activeThreadId, commitThreadTurns, wsAgent, scrollToBottomForced])
+    wsAgent
+      .loadHistory(threadId, streamingThreadsRef.current.has(threadId))
+      .then(scrollToBottomForced)
+      .finally(markLoaded)
+  }, [activeThreadId, wsAgent, scrollToBottomForced])
 
   // 换会话时给消息列表一个 160ms 淡入：历史是异步到的，硬切会闪。只淡列表本体，
   // 输入框不跟着闪（它在下方的相对容器里，不参与这次过渡）。
@@ -387,100 +351,17 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     return () => cancelAnimationFrame(raf)
   }, [activeThreadId])
 
-  // ── Tauri transport ──────────────────────────────────────────────────
-  //
-  // One transport per session, mirroring the web connection map. Switching
-  // sessions or finishing a turn must never tear down a listener that a
-  // background stream (or a follow-up prompt) may still need; every transport
-  // is disposed on unmount.
-  const ensureTauriTransport = useCallback(
-    async (threadId: string): Promise<AgentTransport | null> => {
-      if (!isTauri) return null
-      const transport = transportsRef.current.getOrCreate(threadId, () => {
-        const created = new TauriTransport(threadId)
-        created.onEvent((event) => {
-          const currentTurns = threadTurnsRef.current.get(threadId) ?? []
-          const { turns: newTurns, terminal } = applyEvent(currentTurns, event)
-          threadTurnsRef.current.set(threadId, newTurns)
-          scheduleTurnsFlush(true)
-          if (terminal) {
-            // 收尾要立刻落地：停止按钮与状态条不该再多等一帧。
-            flushTurnsRef.current()
-            setSessionStreaming(threadId, false)
-            onReload?.()
-          }
-        })
-        return created
-      })
-      try {
-        await transport.ready()
-      } catch (error) {
-        // A failed init leaves a rejected ready() promise; drop it so the next
-        // attempt creates a fresh transport instead of failing forever.
-        transportsRef.current.release(threadId)
-        throw error
-      }
-      return transport
-    },
-    [scheduleTurnsFlush, setSessionStreaming, onReload]
-  )
-
   // 权限响应回调用稳定引用：它逐个传到渲染单元里，每次渲染都新建箭头函数会让
   // `TurnRenderer` 的 memo 全部失效，整段历史 Markdown 又得重新解析一遍。
   const respondToPermissionActive = useCallback(
     (id: string, approved: boolean): Promise<void> => {
       if (!activeThreadId) return Promise.resolve()
-      if (isTauri) {
-        return (
-          transportsRef.current.get(activeThreadId)?.respondToPermission(id, approved) ??
-          Promise.resolve()
-        )
-      }
       return wsAgent.respondToPermission(activeThreadId, id, approved)
     },
     [activeThreadId, wsAgent]
   )
 
   // ── Send ──────────────────────────────────────────────────────────────
-  /** Optimistically append the user's own turn (text + attachments) so
-   *  sending has immediate visual feedback before the assistant turn streams.
-   *  The turn is replaced by persisted history once the agent settles. */
-  const appendLocalUserTurn = useCallback(
-    (
-      sessionId: string,
-      text: string,
-      images: PromptImage[],
-      files: PromptFile[]
-    ): string | null => {
-      const current = threadTurnsRef.current
-      const turns = current.get(sessionId) ?? []
-      const next = appendUserTurn(turns, text, images, files)
-      const updated = new Map(current)
-      updated.set(sessionId, next)
-      threadTurnsRef.current = updated
-      commitThreadTurns()
-      scrollDown()
-      return next[next.length - 1]?.id ?? null
-    },
-    [commitThreadTurns, scrollDown]
-  )
-
-  /** Remove an optimistic user turn whose prompt never reached the agent. */
-  const removeLocalUserTurn = useCallback(
-    (sessionId: string, turnId: string) => {
-      const current = threadTurnsRef.current
-      const turns = current.get(sessionId)
-      if (!turns) return
-      const next = turns.filter((turn) => turn.id !== turnId)
-      if (next.length === turns.length) return
-      const updated = new Map(current)
-      updated.set(sessionId, next)
-      threadTurnsRef.current = updated
-      commitThreadTurns()
-    },
-    [commitThreadTurns]
-  )
-
   const send = useCallback(
     async (override?: string) => {
       if (pendingAttachmentReadsRef.current > 0) {
@@ -518,9 +399,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
           const uploaded = await uploadComposerAttachments(
             attachments,
             sessionId,
-            // Web 端没有路径，只能上传换服务器路径；桌面端拖拽自带路径，
-            // 粘贴的字节直接内联进 prompt，不经过任何传输。
-            isTauri ? undefined : uploadAttachments,
+            uploadAttachments,
             {
               signal: controller.signal,
               onProgress: (loaded, total) =>
@@ -563,30 +442,15 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       const wasStreaming = streamingThreadsRef.current.has(sessionId)
       setSessionStreaming(sessionId, true)
 
-      // 发送失败时把内容还给用户，并在输入区说明原因：两条传输通道的失败
-      // 表现不同（Tauri 抛 IPC 错误、Web 抛连接超时或在 socket 关闭时静默丢弃），
-      // 但用户侧必须看到同一件事——「没发出去，内容还在，可以重试」。
+      // 发送失败时把内容还给用户，并在输入区说明原因：可能是连接超时，
+      // 也可能在 socket 关闭时静默丢弃——用户侧必须看到同一件事：
+      // 「没发出去，内容还在，可以重试」。
       try {
-        if (isTauri) {
-          // Desktop `send_prompt` resolves only after the whole turn, while its
-          // events stream in during the turn. Record the question before the
-          // invoke so the reducer cannot append the reply ahead of it.
-          await sendWithOptimisticUserTurn(
-            () => appendLocalUserTurn(sessionId, text, images, files),
-            (turnId) => removeLocalUserTurn(sessionId, turnId),
-            async () => {
-              const transport = await ensureTauriTransport(sessionId)
-              if (!transport) throw new Error("传输未就绪")
-              await transport.sendPrompt(text, images, files)
-            }
-          )
-        } else {
-          // Use wsAgent directly with the resolved sessionId so we don't
-          // depend on wsAgent.sendPrompt being updated after onActiveThreadChange.
-          // The transport appends the optimistic user turn to its authoritative
-          // transcript so live assistant events cannot overwrite it.
-          await wsAgent.sendPrompt(sessionId, text, images, files)
-        }
+        // Use wsAgent directly with the resolved sessionId so we don't
+        // depend on wsAgent.sendPrompt being updated after onActiveThreadChange.
+        // The transport appends the optimistic user turn to its authoritative
+        // transcript so live assistant events cannot overwrite it.
+        await wsAgent.sendPrompt(sessionId, text, images, files)
       } catch (e) {
         console.error("发送失败:", e)
         // 发送期间用户可能已经输入了新内容或添加了新附件。只补回缺失的
@@ -628,11 +492,8 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       input,
       activeThreadId,
       onActiveThreadChange,
-      ensureTauriTransport,
       setSessionStreaming,
       wsAgent,
-      appendLocalUserTurn,
-      removeLocalUserTurn,
       replaceAttachments,
     ]
   )
@@ -740,11 +601,7 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
     // waiting for the terminal event: the composer flips back to Send and the
     // status bar settles right away. Late events still land in the transcript.
     setSessionStreaming(sessionId, false)
-    if (isTauri) {
-      await transportsRef.current.get(sessionId)?.interrupt()
-    } else {
-      await wsAgent.interrupt(sessionId)
-    }
+    await wsAgent.interrupt(sessionId)
   }, [wsAgent, activeThreadId, setSessionStreaming])
 
   // ── Slash commands ────────────────────────────────────────────────────
@@ -828,58 +685,6 @@ function AiCopilot({ activeThreadId, onActiveThreadChange, onReload }: AiCopilot
       document.removeEventListener("drop", preventFileNavigation)
     }
   }, [])
-
-  /**
-   * 桌面端的 OS 拖拽：Tauri 默认拦截 `drop` 事件（`dragDropEnabled`），DOM 的
-   * `onDrop` 根本不会触发，只给绝对路径。所以桌面端必须走这条监听，否则
-   * 往输入框里拖文件**什么都不会发生**；同时这也让大文件不必先进 IPC 内存。
-   */
-  useEffect(() => {
-    if (!isTauri) return
-    let dispose: (() => void) | undefined
-    let cancelled = false
-
-    void (async () => {
-      try {
-        const { getCurrentWebview } = await import("@tauri-apps/api/webview")
-        const unlisten = await getCurrentWebview().onDragDropEvent(async (event) => {
-          if (event.payload.type === "over") {
-            setDraggingFiles(true)
-            return
-          }
-          if (event.payload.type === "leave") {
-            setDraggingFiles(false)
-            return
-          }
-          if (event.payload.type !== "drop") return
-          setDraggingFiles(false)
-          const paths = event.payload.paths ?? []
-          if (paths.length === 0) return
-          const inspected = await inspectAttachmentPaths(paths)
-          const attachments = attachmentsFromPaths(inspected, {
-            createId: () => crypto.randomUUID(),
-          })
-          if (attachments.length === 0) {
-            setComposerError("拖入的文件无法识别或为空文件")
-            return
-          }
-          replaceAttachments(
-            mergeComposerAttachments(attachmentsRef.current, attachments, MAX_ATTACHMENTS)
-              .attachments
-          )
-        })
-        if (cancelled) unlisten()
-        else dispose = unlisten
-      } catch (e) {
-        console.error("桌面拖拽监听注册失败", e)
-      }
-    })()
-
-    return () => {
-      cancelled = true
-      dispose?.()
-    }
-  }, [replaceAttachments])
 
   // 点击输入区之外收起斜杠菜单；点在菜单里不算「外面」，事件仍在容器内。
   useEffect(() => {

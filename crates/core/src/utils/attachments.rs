@@ -146,7 +146,7 @@ struct ResolvedFile {
 impl AttachmentService {
     /// 校验一条 prompt 的附件，并组出 pi-rs 需要的东西。
     ///
-    /// 两个传输（WebSocket / Tauri IPC）都走这里，图片归一化与引用策略不会分叉。
+    /// WebSocket 与桌面端都走这里，图片归一化与引用策略不会分叉。
     ///
     /// # Errors
     /// 附件过多、路径不可读、图片无法解码时返回 [`AttachmentError`]。

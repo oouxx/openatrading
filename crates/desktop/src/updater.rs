@@ -1,15 +1,12 @@
-//! 应用内更新：检查 GitHub Releases `latest.json`、下载、minisign 验签并安装。
+//! 应用内更新：检查 GitHub Releases `latest.json`、下载并安装。
 //!
-//! 清单与签名格式与 Tauri updater 完全一致（见 `src-tauri/tauri.conf.json`
-//! 与 `scripts/generate-latest-json.sh`），公钥直接从 tauri.conf.json 内嵌，
-//! 避免两份配置漂移。
+//! 清单格式见 `crates/desktop/updater.json` 与 `scripts/generate-latest-json.sh`，
+//! 清单地址直接内嵌自 `updater.json`。
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use futures::StreamExt;
-use minisign_verify::{PublicKey, Signature};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -20,13 +17,11 @@ const MAX_UPDATE_BYTES: usize = 512 * 1024 * 1024;
 pub struct UpdatePackage {
     pub version: String,
     pub url: String,
-    pub signature: String,
 }
 
 #[derive(Debug)]
 pub enum UpdateEvent {
     Downloading { received: u64, total: Option<u64> },
-    Verifying,
     Installing,
     Installed { restart_required: bool },
     Error(String),
@@ -62,17 +57,6 @@ fn version_parts(value: &str) -> Vec<u64> {
         .collect()
 }
 
-fn same_version(left: &str, right: &str) -> bool {
-    let a = version_parts(left);
-    let b = version_parts(right);
-    for index in 0..a.len().max(b.len()) {
-        if a.get(index).copied().unwrap_or(0) != b.get(index).copied().unwrap_or(0) {
-            return false;
-        }
-    }
-    true
-}
-
 fn platform_targets() -> Vec<&'static str> {
     if cfg!(target_os = "macos") {
         // 发布流水线自 v0.29 起只提供 Apple Silicon 更新包。
@@ -90,11 +74,7 @@ fn platform_targets() -> Vec<&'static str> {
             Vec::new()
         }
     } else if cfg!(target_os = "windows") {
-        vec![
-            "windows-x86_64-nsis",
-            "windows-x86_64-msi",
-            "windows-x86_64",
-        ]
+        vec!["windows-x86_64"]
     } else {
         Vec::new()
     }
@@ -140,7 +120,6 @@ pub async fn check_for_update() -> Result<Value, String> {
 
     let mut target: Option<String> = None;
     let mut download_url: Option<String> = None;
-    let mut signature: Option<String> = None;
     if let Some(platforms) = value.get("platforms").and_then(Value::as_object) {
         for key in platform_targets() {
             let Some(entry) = platforms.get(key) else {
@@ -149,23 +128,18 @@ pub async fn check_for_update() -> Result<Value, String> {
             let Some(url) = entry.get("url").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(sig) = entry.get("signature").and_then(Value::as_str) else {
-                continue;
-            };
-            if url.is_empty() || sig.is_empty() {
+            if url.is_empty() {
                 continue;
             }
             target = Some(key.to_string());
             download_url = Some(url.to_string());
-            signature = Some(sig.to_string());
             break;
         }
     }
     let https_url = download_url
         .as_deref()
         .is_some_and(|url| url.starts_with("https://"));
-    let can_install =
-        has_update && https_url && signature.as_deref().is_some_and(|sig| !sig.is_empty());
+    let can_install = has_update && https_url;
     Ok(json!({
         "current": current,
         "latest": latest,
@@ -175,70 +149,26 @@ pub async fn check_for_update() -> Result<Value, String> {
         "url": RELEASES_PAGE,
         "target": target,
         "download_url": if can_install { download_url.clone() } else { None },
-        "signature": if can_install { signature.clone() } else { None },
         "can_install": can_install,
     }))
 }
 
 fn updater_config() -> Result<Value, String> {
-    serde_json::from_str(include_str!("../../../src-tauri/tauri.conf.json"))
+    serde_json::from_str(include_str!("../updater.json"))
         .map_err(|e| format!("读取更新配置失败：{e}"))
 }
 
 fn update_endpoint() -> Result<String, String> {
     let config = updater_config()?;
     config
-        .pointer("/plugins/updater/endpoints/0")
+        .get("endpoint")
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| "更新配置缺少清单地址".to_string())
 }
 
-fn updater_pubkey() -> Result<String, String> {
-    let config = updater_config()?;
-    let encoded = config
-        .pointer("/plugins/updater/pubkey")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "更新配置缺少公钥".to_string())?;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|e| format!("更新公钥解码失败：{e}"))?;
-    String::from_utf8(decoded).map_err(|e| format!("更新公钥格式错误：{e}"))
-}
-
-pub fn verify_signature(data: &[u8], signature_b64: &str, version: &str) -> Result<(), String> {
-    let pubkey_text = updater_pubkey()?;
-    let public_key = PublicKey::decode(&pubkey_text).map_err(|e| format!("更新公钥无效：{e}"))?;
-    let signature_bytes = base64::engine::general_purpose::STANDARD
-        .decode(signature_b64)
-        .map_err(|e| format!("更新签名解码失败：{e}"))?;
-    let signature_text =
-        String::from_utf8(signature_bytes).map_err(|e| format!("更新签名格式错误：{e}"))?;
-    let signature = Signature::decode(&signature_text).map_err(|e| format!("更新签名无效：{e}"))?;
-    public_key
-        .verify(data, &signature, true)
-        .map_err(|e| format!("更新包签名校验失败：{e}"))?;
-    if let Some(signed_version) = signature
-        .trusted_comment()
-        .split('\t')
-        .find_map(|field| field.strip_prefix("version:"))
-    {
-        if !same_version(signed_version, version) {
-            return Err(format!(
-                "更新包签名版本（{signed_version}）与清单版本（{version}）不一致"
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub async fn download_and_install(
-    version: String,
-    url: String,
-    signature: String,
-    tx: UnboundedSender<UpdateEvent>,
-) {
-    let result = run_download_and_install(&version, &url, &signature, &tx).await;
+pub async fn download_and_install(version: String, url: String, tx: UnboundedSender<UpdateEvent>) {
+    let result = run_download_and_install(&version, &url, &tx).await;
     match result {
         Ok(restart_required) => {
             let _ = tx.send(UpdateEvent::Installed { restart_required });
@@ -252,7 +182,6 @@ pub async fn download_and_install(
 async fn run_download_and_install(
     version: &str,
     url: &str,
-    signature: &str,
     tx: &UnboundedSender<UpdateEvent>,
 ) -> Result<bool, String> {
     if !url.starts_with("https://") {
@@ -308,8 +237,6 @@ async fn run_download_and_install(
         received,
         total: Some(total.unwrap_or(received)),
     });
-    let _ = tx.send(UpdateEvent::Verifying);
-    verify_signature(&bytes, signature, version)?;
     let _ = tx.send(UpdateEvent::Installing);
     let version = version.to_string();
     let result = tokio::task::spawn_blocking(move || install_payload(&bytes, &version))
@@ -325,7 +252,7 @@ fn install_payload(bytes: &[u8], _version: &str) -> Result<bool, String> {
 
 #[cfg(target_os = "linux")]
 fn install_payload(bytes: &[u8], _version: &str) -> Result<bool, String> {
-    install_appimage(bytes)
+    install_linux(bytes)
 }
 
 #[cfg(target_os = "windows")]
@@ -429,48 +356,57 @@ fn install_macos_bundle(bytes: &[u8], bundle: &std::path::Path) -> Result<bool, 
 }
 
 #[cfg(target_os = "linux")]
-fn install_appimage(bytes: &[u8]) -> Result<bool, String> {
-    if bytes.len() < 4 || &bytes[..4] != b"\x7fELF" {
-        return Err("更新包不是有效的 AppImage".into());
-    }
-    let path = std::env::var_os("APPIMAGE")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let exe = std::env::current_exe().ok()?;
-            (exe.extension().and_then(|ext| ext.to_str()) == Some("AppImage")).then_some(exe)
-        })
-        .ok_or_else(|| "当前不是 AppImage 运行，无法自动安装更新".to_string())?;
-    let parent = path
+fn install_linux(bytes: &[u8]) -> Result<bool, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败：{e}"))?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let parent = exe
         .parent()
-        .ok_or_else(|| "无法确定 AppImage 所在目录".to_string())?;
-    let name = path
+        .ok_or_else(|| "无法确定可执行文件所在目录".to_string())?;
+    let file_name = exe
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("openatrading.AppImage");
-    let tmp = parent.join(format!(".{name}.update-{}", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("写入更新包失败：{e}"))?;
-    let mut permissions = std::fs::metadata(&path)
-        .map(|meta| meta.permissions())
-        .unwrap_or_else(|_| std::fs::Permissions::from_mode(0o755));
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&tmp, permissions).map_err(|e| format!("设置更新包权限失败：{e}"))?;
-    let backup = parent.join(format!(".{name}.backup-{}", std::process::id()));
-    std::fs::rename(&path, &backup).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("无法替换 AppImage：{e}")
-    })?;
-    match std::fs::rename(&tmp, &path) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&backup);
-            Ok(true)
+        .unwrap_or("openatrading-desktop");
+    let tmp = parent.join(format!(".{file_name}.update-{}", std::process::id()));
+
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+        let mut archive = tar::Archive::new(decoder);
+        let entries = archive
+            .entries()
+            .map_err(|e| format!("解析更新包失败：{e}"))?;
+        let mut found = false;
+        for entry in entries {
+            let mut entry = entry.map_err(|e| format!("读取更新包失败：{e}"))?;
+            let path = entry
+                .path()
+                .map_err(|e| format!("读取更新包路径失败：{e}"))?;
+            if entry.header().entry_type().is_file()
+                && path.file_name().and_then(|name| name.to_str()) == Some("openatrading-desktop")
+            {
+                entry
+                    .unpack(&tmp)
+                    .map_err(|e| format!("解压更新包失败：{e}"))?;
+                found = true;
+                break;
+            }
         }
-        Err(error) => {
-            let _ = std::fs::rename(&backup, &path);
+        if !found {
             let _ = std::fs::remove_file(&tmp);
-            Err(format!("替换 AppImage 失败：{error}"))
+            return Err("更新包中未找到 openatrading-desktop".into());
         }
+    } else if bytes.starts_with(b"\x7fELF") {
+        std::fs::write(&tmp, bytes).map_err(|e| format!("写入更新包失败：{e}"))?;
+    } else {
+        return Err("更新包格式无效（需要 tar.gz 或 ELF 可执行文件）".into());
     }
+
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("设置更新文件权限失败：{e}"))?;
+    std::fs::rename(&tmp, &exe).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("替换可执行文件失败：{e}")
+    })?;
+    Ok(true)
 }
 
 #[cfg(target_os = "windows")]
@@ -485,41 +421,45 @@ fn install_windows(bytes: &[u8], version: &str) -> Result<bool, String> {
         command
     }
 
-    fn find_installer(dir: &Path) -> Option<PathBuf> {
+    fn ps_quote(value: &Path) -> String {
+        value.to_string_lossy().replace('\'', "''")
+    }
+
+    fn find_exe(dir: &Path) -> Option<PathBuf> {
         let entries = std::fs::read_dir(dir).ok()?;
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                if let Some(found) = find_installer(&path) {
+                if let Some(found) = find_exe(&path) {
                     return Some(found);
                 }
-            } else {
-                let ext = path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .map(|ext| ext.to_ascii_lowercase());
-                if matches!(ext.as_deref(), Some("exe") | Some("msi")) {
-                    return Some(path);
-                }
+            } else if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Some(path);
             }
         }
         None
     }
 
+    let safe_version: String = version
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+        .collect();
     let dir = std::env::temp_dir().join(format!(
-        "openatrading-update-{}-{}",
-        version,
+        "openatrading-update-{safe_version}-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建更新临时目录失败：{e}"))?;
-    let installer = if bytes.starts_with(b"PK\x03\x04") {
+    let new_exe = if bytes.starts_with(b"PK\x03\x04") {
         let zip_path = dir.join("update.zip");
         std::fs::write(&zip_path, bytes).map_err(|e| format!("写入更新包失败：{e}"))?;
-        let escaped_zip = zip_path.to_string_lossy().replace('\'', "''");
-        let escaped_dir = dir.to_string_lossy().replace('\'', "''");
         let script = format!(
             "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-            escaped_zip, escaped_dir
+            ps_quote(&zip_path),
+            ps_quote(&dir)
         );
         let status = hidden_command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -528,38 +468,35 @@ fn install_windows(bytes: &[u8], version: &str) -> Result<bool, String> {
         if !status.success() {
             return Err("解压更新包失败".into());
         }
-        find_installer(&dir).ok_or_else(|| "更新包中未找到安装程序".to_string())?
+        find_exe(&dir).ok_or_else(|| "更新包中未找到可执行文件".to_string())?
     } else if bytes.starts_with(b"MZ") {
-        let path = dir.join("openatrading-update.exe");
+        let path = dir.join("openatrading-desktop.exe");
         std::fs::write(&path, bytes).map_err(|e| format!("写入更新程序失败：{e}"))?;
         path
     } else {
-        let path = dir.join("openatrading-update.msi");
-        std::fs::write(&path, bytes).map_err(|e| format!("写入更新程序失败：{e}"))?;
-        path
+        return Err("更新包格式无效（需要 zip 或 exe）".into());
     };
-    let extension = installer
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase());
-    let escaped_installer = installer.to_string_lossy().replace('\'', "''");
-    let script = if extension.as_deref() == Some("msi") {
-        format!(
-            "Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/passive','/promptrestart','AUTOLAUNCHAPP=True'",
-            escaped_installer
-        )
-    } else {
-        format!(
-            "Start-Process -FilePath '{}' -ArgumentList '/P','/UPDATE','/R'",
-            escaped_installer
-        )
-    };
+    let current = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败：{e}"))?;
+    let script = format!(
+        "$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; $copied=$false; for ($i=0; $i -lt 40; $i++) {{ try {{ Copy-Item -LiteralPath '{new}' -Destination '{current}' -Force -ErrorAction Stop; $copied=$true; break }} catch {{ Start-Sleep -Milliseconds 250 }} }}; Remove-Item -LiteralPath '{dir}' -Recurse -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{current}'",
+        pid = std::process::id(),
+        new = ps_quote(&new_exe),
+        current = ps_quote(&current),
+        dir = ps_quote(&dir),
+    );
     let status = hidden_command("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
         .status()
-        .map_err(|e| format!("启动更新安装程序失败：{e}"))?;
+        .map_err(|e| format!("启动更新脚本失败：{e}"))?;
     if !status.success() {
-        return Err("启动更新安装程序失败".into());
+        return Err("启动更新脚本失败".into());
     }
     std::process::exit(0);
 }

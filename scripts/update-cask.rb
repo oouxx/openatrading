@@ -27,7 +27,7 @@ src.sub!(/^  sha256 :no_check\n/, "")
 
 sha_value = sha_arm.empty? ? ":no_check" : %("#{sha_arm}")
 # \#{version} 保持为 cask 内的变量插值
-url = %(#{base}/v\#{version}/openatrading_\#{version}_aarch64.dmg)
+url = %(#{base}/v\#{version}/openatrading-darwin-aarch64.dmg)
 stanza = "  depends_on arch: :arm64\n" \
          "  url \"#{url}\"\n" \
          "  sha256 #{sha_value}\n"

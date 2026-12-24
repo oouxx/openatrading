@@ -174,7 +174,7 @@ pub async fn create_automation_data(
     serde_json::to_value(created).map_err(ipc_error)
 }
 
-/// PUT /api/automations/:id — body 非空为更新,None/空为删除(与 mcp/skills 的 tauri 约定一致)
+/// PUT /api/automations/:id — body 非空为更新,None/空为删除(与 mcp/skills 的接口约定一致)
 pub async fn update_automation_data(
     hub: &Arc<AutomationHub>,
     id: &str,

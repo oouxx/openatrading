@@ -34,7 +34,6 @@ chrono-tz = "0.10"
 async-trait = "0.1"
 schemars = { version = "0.8", features = ["derive"] }
 teloxide = { version = "0.15", optional = true }
-tauri = { version = "2", optional = true }
 toml = "0.8"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
@@ -42,7 +41,6 @@ uuid = { version = "1", features = ["v4"] }
 [features]
 default = ["channel-telegram", "channel-discord", "channel-slack", "channel-lark"]
 telegram = ["dep:teloxide"]
-tauri = ["dep:tauri"]
 web = []
 channel-telegram = ["openatrading-channels/channel-telegram"]
 channel-discord = ["openatrading-channels/channel-discord"]

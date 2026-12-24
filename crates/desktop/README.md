@@ -1,8 +1,8 @@
 # openatrading-desktop（GPUI Kit 原生桌面端）
 
 基于 [`gpui-kit`](https://github.com/longbridge/gpui-kit) 重写的 OpenATrading 原生桌面端。
-进程内启动与 Web 网关同一份 Axum Router（仅绑定 `127.0.0.1` 随机端口），通过
-HTTP / SSE / WebSocket 复用现有 `crates/web` 接口协议，不重复实现业务逻辑。
+直接调用 `openatrading-web` / `openatrading-core` 的数据层，以及进程内的 `SessionPool` 与
+`MarketStreamHub`，不经过本地 HTTP 桥接，不重复实现业务逻辑。
 
 ## 运行
 
@@ -22,8 +22,8 @@ cargo run -p openatrading-desktop
 - 个股详情：实时行情、K 线（分时 / 日 / 周 / 月，蜡烛 + 成交量副图 + MA5/10/20/30 + 十字光标图例，支持滚轮缩放与拖拽平移）、五档盘口、所属板块、主力资金
 - 自选：实时行情列表、搜索添加（List 组件）、删除、点击查看个股详情
 - 模拟盘：角色切换 / 新建 / 重置 / 删除，账户概览、持仓、成交流水、平仓记录、手动买卖下单（T+1 由后端校验）
-- 设置：外观（浅色 / 深色主题）、布局管理、Agent（默认模型 / 思考级别 / Provider API Key）、技能 CRUD、内置扩展开关与设置、通知（Telegram / Discord / 桌面服务）、MCP 服务器管理（添加 / 启停 / 测试 / 删除）、缓存统计与清理、关于与应用更新检查
-- 窗口：自定义 TitleBar、底部 StatusBar（版本 / 会话数 / 当前会话 / 快捷操作）
+- 设置：外观（浅色 / 深色主题）、布局管理、Agent（默认模型 / 思考级别 / Provider API Key）、技能 CRUD、内置扩展开关与设置、通知（Telegram / Discord / 桌面服务）、MCP 服务器管理（添加 / 启停 / 测试 / 删除）、缓存统计与清理、关于与应用更新
+- 窗口与桌面集成：自定义 TitleBar、底部 StatusBar、系统托盘（关窗后台常驻）、应用内自动检查 / 下载 / 安装更新
 
 ## 代码结构
 
@@ -44,6 +44,5 @@ cargo run -p openatrading-desktop
 
 ## 说明
 
-- 旧 React 前端（`src/`）与 Tauri 外壳（`src-tauri/`）保留原样，Web 部署仍可使用；本 crate 是桌面端的原生替代实现。
-- 复用 gpui-kit 组件：TitleBar、StatusBar、Sidebar、Tabs、Table、List、Form/Field、GroupBox、DescriptionList、MessageScroller、Bubble、Attachment、Alert、Tag、Chart、Empty、ToggleGroup、Switch、Checkbox、Button/Input/Textarea、AlertDialog 等。
-- 桌面托盘尚未迁移到 GPUI 版本（关闭到托盘配置仍保存在设置中）；应用更新目前提供检查与打开下载页，不自动替换安装包。
+- Web 前端（`src/`）保持独立的 React 应用；桌面端为 GPUI 原生实现。
+- 复用 gpui-kit 组件：TitleBar、StatusBar、Sidebar、Tabs、Table、List、Form/Field、GroupBox、DescriptionList、MessageScroller、Bubble、Attachment、Alert、Tag、Chart、Empty、ToggleGroup、Switch、Checkbox、Button/Input/Textarea、AlertDialog、Progress 等。

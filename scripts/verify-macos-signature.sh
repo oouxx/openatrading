@@ -3,7 +3,7 @@ set -euo pipefail
 
 # 校验 macOS .app 是完整封装签名（ad-hoc 或 Developer ID 都算通过）。
 #
-# 背景：Tauri bundler 若跳过签名，产物只剩链接器自带的 ad-hoc 签名，表现为
+# 背景：若打包时跳过封装签名，产物只剩链接器自带的签名，表现为
 # "Sealed Resources=none" / "Info.plist=not bound"，codesign --verify 直接失败，
 # Gatekeeper 也拒绝打开。发版前校验，避免把无法运行的包推给用户。
 #
@@ -37,7 +37,7 @@ SIG_INFO="$(codesign -dv "$APP" 2>&1 || true)"
 for bad in "Sealed Resources=none" "Info.plist=not bound"; do
   if printf '%s' "$SIG_INFO" | grep -qF "$bad"; then
     echo "❌ 产物未封装签名（$bad）：$APP"
-    echo "   请确认 src-tauri/tauri.conf.json 的 bundle.macOS.signingIdentity 已设置为 \"-\""
+    echo "   请确认打包脚本已执行 codesign --force --deep --sign - 对 .app 签名"
     exit 1
   fi
 done

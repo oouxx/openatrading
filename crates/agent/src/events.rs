@@ -3,11 +3,11 @@
 //! All session events are unified into a single [`TranscriptEvent`] enum via
 //! [`SessionEventPayload`] (AgentEvent passthrough variants + session-level
 //! events), wrapped in an [`EventEnvelope`] with a monotonic `seq` and schema
-//! version, and delivered to subscribers (WebSocket connections, Tauri IPC).
+//! version, and delivered to subscribers (WebSocket connections, desktop subscribers).
 //!
 //! This module used to live in the web crate; it moved here because the
 //! session actor (per-session task) is the single producer of numbered events
-//! and needs the protocol types without a web dependency. The web / Tauri
+//! and needs the protocol types without a web dependency. The web / desktop
 //! layers consume the already-serialized envelopes.
 
 use std::collections::VecDeque;

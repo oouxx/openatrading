@@ -9,7 +9,7 @@
 //! - `SessionPool` in `pool.rs` supervises the actors with LRU eviction
 //!
 //! This file retains only the session-file lookup helper that is shared
-//! across the web and Tauri layers.
+//! across the web and desktop layers.
 
 use std::path::PathBuf;
 
