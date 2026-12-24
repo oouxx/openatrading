@@ -14,8 +14,10 @@ use gpui_kit::component::{
     button::{
         Button, ButtonVariants as _, DropdownButton, Toggle, ToggleGroup, ToggleVariants as _,
     },
+    calendar::Date as PickerDate,
     chart::LineChart,
     checkbox::Checkbox,
+    date_picker::{DatePicker, DatePickerEvent, DatePickerState},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -131,7 +133,8 @@ pub struct MarketView {
     promotion_board: u8,
     promotion_selected_board: Option<u8>,
     dragon_date: Option<String>,
-    dragon_date_input: Entity<InputState>,
+    dragon_date_picker: Entity<DatePickerState>,
+    dragon_picker_sync: Option<String>,
     dragon_search_input: Entity<InputState>,
     dragon_search_text: String,
     dragon_dept: Option<String>,
@@ -187,7 +190,12 @@ impl MarketView {
                 cx.notify();
             }
         });
-        let dragon_date_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let dragon_date_picker = cx.new(|cx| {
+            DatePickerState::new(window, cx)
+                .date_format("%Y-%m-%d")
+                .first_day_of_week(jiff::civil::Weekday::Monday)
+        });
+        let dragon_picker_sub = Self::subscribe_dragon_date_picker(&dragon_date_picker, window, cx);
         let dragon_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("名称或代码…"));
         let dragon_search_sub = cx.subscribe_in(
@@ -238,7 +246,8 @@ impl MarketView {
             promotion_board: 0,
             promotion_selected_board: None,
             dragon_date: None,
-            dragon_date_input,
+            dragon_date_picker,
+            dragon_picker_sync: None,
             dragon_search_input,
             dragon_search_text: String::new(),
             dragon_dept: None,
@@ -263,7 +272,7 @@ impl MarketView {
             dragon_seats_error: None,
             dragon_seat_date: None,
             dragon_seat_gen: 0,
-            _subs: vec![sub, slider_sub, dragon_search_sub],
+            _subs: vec![sub, slider_sub, dragon_picker_sub, dragon_search_sub],
         };
         view.load_overview(cx);
         view.load_tab(TabKey::Strong, cx);
@@ -297,7 +306,12 @@ impl MarketView {
                 cx.notify();
             }
         });
-        let dragon_date_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let dragon_date_picker = cx.new(|cx| {
+            DatePickerState::new(window, cx)
+                .date_format("%Y-%m-%d")
+                .first_day_of_week(jiff::civil::Weekday::Monday)
+        });
+        let dragon_picker_sub = Self::subscribe_dragon_date_picker(&dragon_date_picker, window, cx);
         let dragon_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("名称或代码…"));
         let dragon_search_sub = cx.subscribe_in(
@@ -349,7 +363,8 @@ impl MarketView {
             promotion_board: 0,
             promotion_selected_board: None,
             dragon_date: None,
-            dragon_date_input,
+            dragon_date_picker,
+            dragon_picker_sync: None,
             dragon_search_input,
             dragon_search_text: String::new(),
             dragon_dept: None,
@@ -374,13 +389,55 @@ impl MarketView {
             dragon_seats_error: None,
             dragon_seat_date: None,
             dragon_seat_gen: 0,
-            _subs: vec![sub, slider_sub, dragon_search_sub],
+            _subs: vec![sub, slider_sub, dragon_picker_sub, dragon_search_sub],
         };
         if tab == TabKey::Sentiment {
             view.load_overview(cx);
         }
         view.load_tab(tab, cx);
         view
+    }
+
+    fn subscribe_dragon_date_picker(
+        picker: &Entity<DatePickerState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            picker,
+            window,
+            |this, _, event: &DatePickerEvent, _window, cx| {
+                if let DatePickerEvent::Change(datetime) = event {
+                    if let Some(date) = datetime.format("%Y-%m-%d") {
+                        this.select_dragon_date(date.to_string(), cx);
+                    }
+                }
+            },
+        )
+    }
+
+    fn select_dragon_date(&mut self, date: String, cx: &mut Context<Self>) {
+        self.dragon_date = Some(date);
+        self.dragon_picker_sync = None;
+        self.dragon_dept = None;
+        self.dragon_detail = None;
+        self.data.remove(&TabKey::DragonTiger);
+        self.errors.remove(&TabKey::DragonTiger);
+        self.load_tab(TabKey::DragonTiger, cx);
+    }
+
+    fn set_dragon_picker_date(
+        &self,
+        date: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = date
+            .and_then(parse_picker_date)
+            .map_or(PickerDate::Single(None), PickerDate::from);
+        self.dragon_date_picker.update(cx, |state, cx| {
+            state.set_date(value, window, cx);
+        });
     }
 
     fn load_overview(&mut self, cx: &mut Context<Self>) {
@@ -529,6 +586,11 @@ impl MarketView {
                     if let Some(date) = first_replay_day(&value) {
                         view.replay_date = Some(date);
                         view.load_tab(TabKey::Replay, cx);
+                    }
+                }
+                if tab == TabKey::DragonTiger {
+                    if let Some(date) = value.get("date").and_then(Value::as_str) {
+                        view.dragon_picker_sync = Some(date.to_string());
                     }
                 }
                 if !value.is_null() {
@@ -2767,10 +2829,6 @@ impl MarketView {
         }
         let c = palette(cx);
         let value = self.data.get(&TabKey::DragonTiger).cloned();
-        let date = value
-            .as_ref()
-            .map(|v| s(v, "date").to_string())
-            .unwrap_or_default();
         let all_items: Vec<Value> = value
             .as_ref()
             .and_then(|v| v.get("data"))
@@ -2854,34 +2912,6 @@ impl MarketView {
                     .child("机构与游资席位"),
             )
             .child(div().flex_1())
-            .when(!date.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(c.muted_fg)
-                        .child(format!("交易日 {date}")),
-                )
-            })
-            .child(
-                div()
-                    .w(px(124.))
-                    .child(Input::new(&self.dragon_date_input).small().cleanable(true)),
-            )
-            .child(
-                Button::new("dragon-query")
-                    .outline()
-                    .xsmall()
-                    .label("查询")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let raw = this.dragon_date_input.read(cx).value().trim().to_string();
-                        this.dragon_date = if raw.is_empty() { None } else { Some(raw) };
-                        this.dragon_dept = None;
-                        this.dragon_detail = None;
-                        this.data.remove(&TabKey::DragonTiger);
-                        this.load_tab(TabKey::DragonTiger, cx);
-                        cx.notify();
-                    })),
-            )
             .when(self.dragon_date.is_some(), |this| {
                 this.child(
                     Button::new("dragon-latest")
@@ -2890,17 +2920,25 @@ impl MarketView {
                         .label("最新")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.dragon_date = None;
+                            this.dragon_picker_sync = None;
                             this.dragon_dept = None;
                             this.dragon_detail = None;
-                            this.dragon_date_input.update(cx, |state, cx| {
-                                state.set_value("", window, cx);
-                            });
+                            this.set_dragon_picker_date(None, window, cx);
                             this.data.remove(&TabKey::DragonTiger);
+                            this.errors.remove(&TabKey::DragonTiger);
                             this.load_tab(TabKey::DragonTiger, cx);
                             cx.notify();
                         })),
                 )
-            });
+            })
+            .child(
+                div().w(px(152.)).child(
+                    DatePicker::new(&self.dragon_date_picker)
+                        .small()
+                        .placeholder("选择交易日")
+                        .accessibility_label("选择龙虎榜日期"),
+                ),
+            );
 
         let stats = h_flex()
             .w_full()
@@ -2915,7 +2953,7 @@ impl MarketView {
                 if has_filter {
                     format!("筛选自 {} 只", all_items.len())
                 } else {
-                    "今日".into()
+                    "当日".into()
                 },
                 c.primary,
                 c,
@@ -3080,7 +3118,7 @@ impl MarketView {
                     div()
                         .text_xs()
                         .text_color(c.muted_fg)
-                        .child("可输入交易日 YYYY-MM-DD 查询历史数据"),
+                        .child("可选择其他交易日查询历史数据"),
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
@@ -5525,6 +5563,11 @@ fn sentiment_kv(label: &'static str, value: String, value_color: Hsla, c: Palett
 
 impl Render for MarketView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(date) = self.dragon_picker_sync.take() {
+            cx.defer_in(window, move |this, window, cx| {
+                this.set_dragon_picker_date(Some(&date), window, cx);
+            });
+        }
         let c = palette(cx);
         let cursor = self.replay_cursor as f32;
         if (self.replay_slider.read(cx).value().start() - cursor).abs() > 0.01 {
@@ -5622,6 +5665,17 @@ fn s<'a>(value: &'a Value, key: &str) -> &'a str {
 
 fn num(value: &Value, key: &str) -> Option<f64> {
     value.get(key).and_then(Value::as_f64)
+}
+
+fn parse_picker_date(text: &str) -> Option<jiff::civil::Date> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 8 {
+        return None;
+    }
+    let year = digits[0..4].parse::<i16>().ok()?;
+    let month = digits[4..6].parse::<i8>().ok()?;
+    let day = digits[6..8].parse::<i8>().ok()?;
+    jiff::civil::Date::new(year, month, day).ok()
 }
 
 fn common_stat(label: &'static str, value: String, color: Hsla) -> AnyElement {

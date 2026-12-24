@@ -7234,6 +7234,7 @@ dependencies = [
  "dotenvy",
  "futures",
  "gpui-kit",
+ "jiff 1.0.3",
  "openatrading-cli",
  "openatrading-core",
  "openatrading-web",

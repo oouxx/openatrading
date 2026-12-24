@@ -1559,8 +1559,15 @@ async fn fetch_dragon_tiger_dataset(
 
     let client = &state.ctx.api.eastmoney;
 
-    let (details, buy_seats, sell_seats) = tokio::try_join!(
-        client.lhb_detail(date, date),
+    let details = client
+        .lhb_detail(date, date)
+        .await
+        .map_err(|e| e.to_string())?;
+    if details.is_empty() {
+        return Ok(DragonTigerDataset::default());
+    }
+
+    let (buy_seats, sell_seats) = tokio::try_join!(
         client.lhb_seats_range(date, date, SeatFlag::Buy),
         client.lhb_seats_range(date, date, SeatFlag::Sell),
     )
@@ -1571,25 +1578,20 @@ async fn fetch_dragon_tiger_dataset(
     Ok(build_dragon_tiger_dataset(details, seats))
 }
 
-/// GET /api/dragon-tiger/detail?date=YYYY-MM-DD
-///
-/// 只返回指定交易日的龙虎榜数据；不传 `date` 时使用最近一个交易日。
-pub async fn get_dragon_tiger_detail_data(
+fn dragon_tiger_payload(date: &str, dataset: DragonTigerDataset) -> serde_json::Value {
+    let date_label = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
+    serde_json::json!({
+        "date": date_label,
+        "data": dataset.items,
+        "depts": dataset.depts,
+    })
+}
+
+async fn load_dragon_tiger_dataset(
     state: &Arc<AppState>,
-    date: Option<&str>,
-) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::utils::{compact_date, last_n_trading_days};
-
-    let latest = last_n_trading_days(1);
-    let latest = latest
-        .first()
-        .cloned()
-        .ok_or_else(|| "no trading days".to_string())?;
-    let date = match date.map(str::trim).filter(|date| !date.is_empty()) {
-        Some(date) => compact_date(date).map_err(|e| e.to_string())?,
-        None => latest.clone(),
-    };
-
+    date: &str,
+    latest: &str,
+) -> Result<DragonTigerDataset, String> {
     // 当日龙虎榜在收盘后才会陆续发布：短 TTL 避免盘中把空结果缓存 6 小时。
     // 历史日期数据稳定，沿用 daily 缓存。
     let policy = if date == latest {
@@ -1597,21 +1599,48 @@ pub async fn get_dragon_tiger_detail_data(
     } else {
         CachePolicy::daily()
     };
-
-    let cache_key = format!("dragon_tiger_dataset_v3_{date}");
+    let cache_key = format!("dragon_tiger_dataset_v4_{date}");
     let cached = get_or_fetch_json_tauri(&state.cache, &cache_key, policy, || {
-        fetch_dragon_tiger_dataset(state, &date)
+        fetch_dragon_tiger_dataset(state, date)
     })
     .await?;
-    let dataset: DragonTigerDataset = serde_json::from_value(cached)
-        .map_err(|e| format!("dragon tiger cache decode error: {e}"))?;
+    serde_json::from_value(cached).map_err(|e| format!("dragon tiger cache decode error: {e}"))
+}
 
-    let date_label = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
-    Ok(serde_json::json!({
-        "date": date_label,
-        "data": dataset.items,
-        "depts": dataset.depts,
-    }))
+/// GET /api/dragon-tiger/detail?date=YYYY-MM-DD
+///
+/// 只返回指定交易日的龙虎榜数据；不传 `date` 时使用最近一个已有榜单数据的交易日。
+pub async fn get_dragon_tiger_detail_data(
+    state: &Arc<AppState>,
+    date: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    use openatrading_core::api::utils::{compact_date, last_n_trading_days};
+
+    let latest = last_n_trading_days(1)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no trading days".to_string())?;
+
+    if let Some(raw) = date.map(str::trim).filter(|date| !date.is_empty()) {
+        let date = compact_date(raw).map_err(|e| e.to_string())?;
+        let dataset = load_dragon_tiger_dataset(state, &date, &latest).await?;
+        return Ok(dragon_tiger_payload(&date, dataset));
+    }
+
+    // 盘前/盘中当日榜单尚未发布，默认向前寻找最近的交易日，避免打开页面就是空表。
+    // 节假日没有数据时也沿交易日回退（覆盖春节、国庆等长假）。
+    let mut fallback: Option<(String, DragonTigerDataset)> = None;
+    for candidate in last_n_trading_days(15) {
+        let dataset = load_dragon_tiger_dataset(state, &candidate, &latest).await?;
+        if !dataset.items.is_empty() {
+            return Ok(dragon_tiger_payload(&candidate, dataset));
+        }
+        if fallback.is_none() {
+            fallback = Some((candidate, dataset));
+        }
+    }
+    let (date, dataset) = fallback.ok_or_else(|| "no trading days".to_string())?;
+    Ok(dragon_tiger_payload(&date, dataset))
 }
 
 /// GET /api/dragon-tiger/stock-seat

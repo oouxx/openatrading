@@ -34,6 +34,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            gpui_kit::component::set_locale("zh-CN");
             ui::shell::init_keybindings(cx);
             cx.set_app_identity("com.openatrading.desktop", "OpenATrading");
             if initial_theme == "dark" {
