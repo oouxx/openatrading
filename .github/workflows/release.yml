@@ -1,13 +1,15 @@
 name: Release
 
 # 一次发版 = 一次 workflow：
-#   1. Linux 每个架构一个 job：先构建 CLI 再构建 GPUI 桌面端，共享 target/ 增量编译；
+#   1. Linux 用矩阵并行构建 GPUI 桌面端（x86_64 用 ubuntu-latest，aarch64 用 ubuntu-24.04-arm）；
 #   2. macOS 只构建 Apple Silicon（aarch64）：GPUI 桌面端，打包 .app / DMG / 更新包；
 #   3. Windows 只构建 GPUI 桌面端（随 tag 默认构建，可通过 workflow_dispatch 关闭）；
 #   4. latest.json 在 publish-release 统一生成，Mac DMG 同步到 Homebrew tap。
 #
+# CLI 由独立 workflow（release-cli.yml）只构建 Linux 版本并上传二进制。
+#
 # 产物去向：
-#   本仓库 release ← CLI 二进制 + GPUI 桌面端产物（.dmg / .tar.gz / .zip）+ latest.json
+#   本仓库 release ← GPUI 桌面端产物（.dmg / .tar.gz / .zip）+ latest.json（CLI 由 release-cli.yml 上传）
 #   tap 仓库 release ← 仅 DMG（cask 的 url 指向那里）+ 更新 cask
 #
 # 应用内更新：
@@ -21,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       linux:
-        description: 构建 Linux（CLI + GPUI 桌面端）
+        description: 构建 Linux（GPUI 桌面端）
         type: boolean
         default: true
       macos:
@@ -65,18 +67,28 @@ jobs:
           echo "tag=v$V"     >> "$GITHUB_OUTPUT"
           echo "版本：v$V"
 
-  # ── Linux x86_64：CLI + GPUI 桌面端 ───────────────────────────────
-  build-linux-amd64:
+  # ── Linux：GPUI 桌面端（x86_64 / aarch64 原生并行构建） ───────────
+  build-linux:
     needs: meta
     if: github.event_name == 'push' || inputs.linux
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - archive_arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - archive_arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-          shared-key: linux-amd64
+          shared-key: linux-${{ matrix.archive_arch }}
       - name: 系统依赖（GPUI / 托盘）
         run: |
           sudo apt-get update
@@ -86,66 +98,18 @@ jobs:
             libxcb1-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxcb-xkb-dev \
             libfontconfig1-dev libfreetype-dev
-      - name: 构建 CLI
-        env:
-          GIT_VERSION: ${{ github.ref_name }}
-        run: cargo build --release -p openatrading-cli --target x86_64-unknown-linux-gnu
       - name: 构建 GPUI 桌面端
-        run: cargo build --release -p openatrading-desktop --target x86_64-unknown-linux-gnu
+        run: cargo build --release -p openatrading-desktop --target ${{ matrix.target }}
       - name: 收集产物
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp target/x86_64-unknown-linux-gnu/release/openatrading \
-            dist/openatrading-x86_64-unknown-linux-gnu
-          tar -czf dist/openatrading-linux-x86_64.tar.gz \
-            -C target/x86_64-unknown-linux-gnu/release openatrading-desktop
+          tar -czf dist/openatrading-linux-${{ matrix.archive_arch }}.tar.gz \
+            -C target/${{ matrix.target }}/release openatrading-desktop
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-amd64
-          path: dist/*
-          if-no-files-found: error
-
-  # ── Linux aarch64：CLI + GPUI 桌面端 ──────────────────────────────
-  build-linux-arm64:
-    needs: meta
-    if: github.event_name == 'push' || inputs.linux
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v4
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-          shared-key: linux-arm64
-      - name: 系统依赖（GPUI / 托盘）
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxcb-xkb-dev \
-            libfontconfig1-dev libfreetype-dev
-      - name: 构建 CLI
-        env:
-          GIT_VERSION: ${{ github.ref_name }}
-        run: cargo build --release -p openatrading-cli --target aarch64-unknown-linux-gnu
-      - name: 构建 GPUI 桌面端
-        run: cargo build --release -p openatrading-desktop --target aarch64-unknown-linux-gnu
-      - name: 收集产物
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp target/aarch64-unknown-linux-gnu/release/openatrading \
-            dist/openatrading-aarch64-unknown-linux-gnu
-          tar -czf dist/openatrading-linux-aarch64.tar.gz \
-            -C target/aarch64-unknown-linux-gnu/release openatrading-desktop
-          ls -l dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-arm64
+          name: linux-${{ matrix.archive_arch }}
           path: dist/*
           if-no-files-found: error
 
@@ -204,12 +168,11 @@ jobs:
 
   # ── 发布：汇总 latest.json → 本仓库 release ──────────────────────
   publish-release:
-    needs: [meta, build-linux-amd64, build-linux-arm64, build-macos, build-windows]
+    needs: [meta, build-linux, build-macos, build-windows]
     # 任一平台成功就发布（方便只跑单平台做验证）；有失败则整体不发
     if: |
       always() && !failure() && !cancelled() &&
-      (needs.build-linux-amd64.result == 'success' ||
-       needs.build-linux-arm64.result == 'success' ||
+      (needs.build-linux.result == 'success' ||
        needs.build-macos.result == 'success' ||
        needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
@@ -220,12 +183,6 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: 恢复可执行位（artifact 打包会丢权限）
-        run: |
-          set -euo pipefail
-          ls -l dist
-          chmod +x dist/openatrading-x86_64-unknown-linux-gnu \
-            dist/openatrading-aarch64-unknown-linux-gnu 2>/dev/null || true
       - name: 生成更新清单 latest.json
         env:
           V: ${{ needs.meta.outputs.version }}
@@ -238,8 +195,9 @@ jobs:
         run: |
           set -euo pipefail
           REPO="${{ github.repository }}"
-          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes >/dev/null 2>&1 || true
+          fi
           gh release upload "$TAG" dist/* --repo "$REPO" --clobber
           echo "--- 已上传 ---"
           gh release view "$TAG" --repo "$REPO" --json assets \
