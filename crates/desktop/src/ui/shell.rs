@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled, Subscription, Window,
+    div, px, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::component_traits::Collapsible as _;
@@ -21,6 +22,7 @@ use gpui_kit::component::{
     v_flex, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
 };
 use gpui_kit::*;
+use serde_json::Value;
 
 use crate::backend::Backend;
 use crate::chat_store::ChatStore;
@@ -100,6 +102,30 @@ impl AppMode {
     }
 }
 
+#[derive(Clone)]
+struct PaletteStock {
+    code: String,
+    name: String,
+    symbol: String,
+}
+
+#[derive(Clone)]
+enum PaletteAction {
+    Mode(AppMode),
+    NewThread,
+    Session(String),
+    Stock { code: String, name: String },
+}
+
+#[derive(Clone)]
+struct PaletteItem {
+    icon: IconName,
+    kind: &'static str,
+    title: String,
+    subtitle: String,
+    action: PaletteAction,
+}
+
 pub struct AppRoot {
     backend: Arc<Backend>,
     chat_store: Entity<ChatStore>,
@@ -118,6 +144,12 @@ pub struct AppRoot {
     collapsed: bool,
     thread_search: Entity<InputState>,
     search_text: String,
+    palette_open: bool,
+    palette_input: Entity<InputState>,
+    palette_query: String,
+    palette_selected: usize,
+    palette_stocks: Vec<PaletteStock>,
+    palette_gen: u64,
     prefs: UiPrefs,
     _subs: Vec<Subscription>,
 }
@@ -162,6 +194,20 @@ impl AppRoot {
                 }
             },
         );
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索股票、会话或页面…"));
+        let palette_sub = cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.palette_query = state.read(cx).value().to_string();
+                    this.palette_selected = 0;
+                    this.palette_search_stocks(cx);
+                    cx.notify();
+                }
+            },
+        );
         let store_sub = cx.observe(&chat_store, |_, _, cx| cx.notify());
         let stock_sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
         let mode = AppMode::from_key(&prefs.mode);
@@ -183,8 +229,14 @@ impl AppRoot {
             collapsed: prefs.collapsed,
             thread_search,
             search_text: String::new(),
+            palette_open: false,
+            palette_input,
+            palette_query: String::new(),
+            palette_selected: 0,
+            palette_stocks: Vec::new(),
+            palette_gen: 0,
             prefs,
-            _subs: vec![search_sub, store_sub, shortcut_sub, stock_sub],
+            _subs: vec![search_sub, palette_sub, store_sub, shortcut_sub, stock_sub],
         };
         crate::tray::register_window(window.window_handle());
         window.on_window_should_close(cx, move |window, cx| {
@@ -634,6 +686,353 @@ impl AppRoot {
 }
 
 impl AppRoot {
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_palette(cx);
+            return;
+        }
+        self.palette_open = true;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        self.palette_stocks.clear();
+        self.palette_gen = self.palette_gen.wrapping_add(1);
+        self.palette_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_stocks.clear();
+        self.palette_selected = 0;
+        self.palette_gen = self.palette_gen.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn palette_search_stocks(&mut self, cx: &mut Context<Self>) {
+        self.palette_gen = self.palette_gen.wrapping_add(1);
+        let gen = self.palette_gen;
+        let query = self.palette_query.trim().to_string();
+        if query.is_empty() {
+            self.palette_stocks.clear();
+            return;
+        }
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.search_stocks(query).await;
+            let _ = this.update(cx, |root, cx| {
+                if !root.palette_open || root.palette_gen != gen {
+                    return;
+                }
+                root.palette_stocks = match res {
+                    Ok(Value::Array(items)) => items
+                        .iter()
+                        .filter_map(|item| {
+                            let code = item.get("code")?.as_str()?.to_string();
+                            let name = item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let symbol = item
+                                .get("symbol")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| crate::ui::streams::normalize_symbol(&code));
+                            Some(PaletteStock { code, name, symbol })
+                        })
+                        .take(6)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let count = root.palette_items(cx).len();
+                if root.palette_selected >= count {
+                    root.palette_selected = count.saturating_sub(1);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn palette_items(&self, cx: &App) -> Vec<PaletteItem> {
+        const PAGES: [(AppMode, &str, &str, IconName); 6] = [
+            (
+                AppMode::Workspace,
+                "工作台",
+                "多面板布局工作区",
+                IconName::LayoutGrid,
+            ),
+            (
+                AppMode::Chat,
+                "对话",
+                "AI 对话与复盘",
+                IconName::MessageSquare,
+            ),
+            (
+                AppMode::Market,
+                "行情",
+                "市场总览与行情榜",
+                IconName::ChartCandlestick,
+            ),
+            (AppMode::Watchlist, "自选", "自选股", IconName::Star),
+            (
+                AppMode::Roles,
+                "模拟盘",
+                "角色账户与交易流水",
+                IconName::Wallet,
+            ),
+            (
+                AppMode::Settings,
+                "设置",
+                "外观、Agent、MCP 等",
+                IconName::Settings,
+            ),
+        ];
+        let query = self.palette_query.trim().to_lowercase();
+        let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
+        let mut items = Vec::new();
+        if query.is_empty() {
+            for (mode, label, desc, icon) in PAGES {
+                items.push(PaletteItem {
+                    icon,
+                    kind: "页面",
+                    title: label.to_string(),
+                    subtitle: desc.to_string(),
+                    action: PaletteAction::Mode(mode),
+                });
+            }
+            items.push(PaletteItem {
+                icon: IconName::Plus,
+                kind: "动作",
+                title: "新建会话".into(),
+                subtitle: "开启新的对话".into(),
+                action: PaletteAction::NewThread,
+            });
+            return items;
+        }
+        for (mode, label, desc, icon) in PAGES {
+            if matches(label) || matches(desc) {
+                items.push(PaletteItem {
+                    icon,
+                    kind: "页面",
+                    title: label.to_string(),
+                    subtitle: desc.to_string(),
+                    action: PaletteAction::Mode(mode),
+                });
+            }
+        }
+        let store = self.chat_store.read(cx);
+        for session in &store.sessions {
+            let title = session.title();
+            if matches(&title) || matches(&session.id) {
+                items.push(PaletteItem {
+                    icon: IconName::MessageSquare,
+                    kind: "会话",
+                    title,
+                    subtitle: session.id.clone(),
+                    action: PaletteAction::Session(session.id.clone()),
+                });
+                if items.len() >= 12 {
+                    break;
+                }
+            }
+        }
+        for stock in &self.palette_stocks {
+            if matches(&stock.name) || matches(&stock.code) || matches(&stock.symbol) {
+                items.push(PaletteItem {
+                    icon: IconName::ChartCandlestick,
+                    kind: "股票",
+                    title: if stock.name.is_empty() {
+                        stock.symbol.clone()
+                    } else {
+                        stock.name.clone()
+                    },
+                    subtitle: stock.symbol.clone(),
+                    action: PaletteAction::Stock {
+                        code: stock.code.clone(),
+                        name: stock.name.clone(),
+                    },
+                });
+            }
+        }
+        items.truncate(12);
+        items
+    }
+
+    fn execute_palette_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.palette_items(cx);
+        if items.is_empty() {
+            self.close_palette(cx);
+            return;
+        }
+        let index = self.palette_selected.min(items.len() - 1);
+        let action = items[index].action.clone();
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_stocks.clear();
+        self.palette_gen = self.palette_gen.wrapping_add(1);
+        match action {
+            PaletteAction::Mode(mode) => self.set_mode(mode, window, cx),
+            PaletteAction::NewThread => self.open_thread(None, window, cx),
+            PaletteAction::Session(id) => self.open_thread(Some(id), window, cx),
+            PaletteAction::Stock { code, name } => {
+                self.active_stock.update(cx, |state, cx| {
+                    state.set(code.clone(), name.clone(), cx);
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_palette(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(cx);
+        let items = self.palette_items(cx);
+        let selected = if items.is_empty() {
+            0
+        } else {
+            self.palette_selected.min(items.len() - 1)
+        };
+        let weak = cx.weak_entity();
+        let rows: Vec<AnyElement> = if items.is_empty() {
+            vec![div()
+                .px(px(10.))
+                .py(px(18.))
+                .text_sm()
+                .text_color(c.muted_fg)
+                .child(if self.palette_query.trim().is_empty() {
+                    "输入关键词搜索股票、会话或页面"
+                } else {
+                    "没有匹配结果"
+                })
+                .into_any_element()]
+        } else {
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let weak = weak.clone();
+                    let action = item.action.clone();
+                    let subtitle = item.subtitle.clone();
+                    h_flex()
+                        .id(SharedString::from(format!("palette-item-{idx}")))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{} {}", item.kind, item.title))
+                        .w_full()
+                        .gap(px(8.))
+                        .items_center()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .when(idx == selected, |this| this.bg(c.hover))
+                        .hover(|style| style.bg(c.hover))
+                        .on_click(move |_, window, cx| {
+                            if let Some(root) = weak.upgrade() {
+                                root.update(cx, |this, cx| {
+                                    this.palette_selected = idx;
+                                    let action = action.clone();
+                                    this.palette_open = false;
+                                    this.palette_query.clear();
+                                    this.palette_stocks.clear();
+                                    this.palette_gen = this.palette_gen.wrapping_add(1);
+                                    match action {
+                                        PaletteAction::Mode(mode) => {
+                                            this.set_mode(mode, window, cx);
+                                        }
+                                        PaletteAction::NewThread => {
+                                            this.open_thread(None, window, cx);
+                                        }
+                                        PaletteAction::Session(id) => {
+                                            this.open_thread(Some(id), window, cx);
+                                        }
+                                        PaletteAction::Stock { code, name } => {
+                                            this.active_stock.update(cx, |state, cx| {
+                                                state.set(code.clone(), name.clone(), cx);
+                                            });
+                                            cx.notify();
+                                        }
+                                    }
+                                });
+                            }
+                        })
+                        .child(Icon::new(item.icon).size(px(14.)).text_color(c.muted_fg))
+                        .child(
+                            div()
+                                .w(px(32.))
+                                .text_xs()
+                                .text_color(c.muted_fg)
+                                .child(item.kind),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(c.fg)
+                                .child(item.title),
+                        )
+                        .when(!subtitle.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .max_w(px(180.))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child(subtitle),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme::alpha(c.fg, 0.18))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(110.))
+            .child(
+                v_flex()
+                    .w(px(620.))
+                    .max_w_full()
+                    .gap(px(6.))
+                    .p(px(10.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(c.border)
+                    .bg(c.surface)
+                    .child(
+                        Input::new(&self.palette_input)
+                            .small()
+                            .cleanable(true)
+                            .w_full(),
+                    )
+                    .child(v_flex().w_full().gap(px(2.)).children(rows))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(10.))
+                            .px(px(4.))
+                            .pt(px(4.))
+                            .text_xs()
+                            .text_color(c.muted_fg)
+                            .child("↑↓ 选择")
+                            .child("Enter 打开")
+                            .child("Esc 关闭"),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn handle_shortcut_keystroke(
         &mut self,
         keystroke: &gpui::Keystroke,
@@ -655,17 +1054,46 @@ impl AppRoot {
             });
             return true;
         }
+        let primary = if mac {
+            keystroke.modifiers.platform
+        } else {
+            keystroke.modifiers.control
+        };
+        if primary && keystroke.key.eq_ignore_ascii_case("k") && !keystroke.modifiers.alt {
+            self.open_palette(window, cx);
+            return true;
+        }
+        if self.palette_open {
+            match keystroke.key.to_lowercase().as_str() {
+                "escape" => {
+                    self.close_palette(cx);
+                    return true;
+                }
+                "up" | "arrowup" | "down" | "arrowdown" => {
+                    let count = self.palette_items(cx).len();
+                    if count > 0 {
+                        if keystroke.key.to_lowercase().ends_with("up") {
+                            self.palette_selected = (self.palette_selected + count - 1) % count;
+                        } else {
+                            self.palette_selected = (self.palette_selected + 1) % count;
+                        }
+                        cx.notify();
+                    }
+                    return true;
+                }
+                "enter" => {
+                    self.execute_palette_selection(window, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let has_context = |name: &str| {
             context_stack.iter().any(|context| {
                 context
                     .primary()
                     .is_some_and(|entry| entry.key.as_ref() == name)
             })
-        };
-        let primary = if mac {
-            keystroke.modifiers.platform
-        } else {
-            keystroke.modifiers.control
         };
         if primary
             && keystroke.key.eq_ignore_ascii_case("s")
@@ -826,28 +1254,45 @@ impl AppRoot {
                     .child(div().text_sm().font_medium().child("OpenATrading")),
             )
             .child(
-                h_flex().gap(px(6.)).items_center().child(
-                    Button::new("titlebar-theme")
-                        .ghost()
-                        .xsmall()
-                        .icon(if dark { IconName::Sun } else { IconName::Moon })
-                        .tooltip(if dark {
-                            "切换到浅色主题"
-                        } else {
-                            "切换到深色主题"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let dark = theme::is_dark(cx);
-                            let next = if dark {
-                                gpui_kit::component::ThemeMode::Light
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        Button::new("titlebar-search")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Search)
+                            .tooltip(if cx.platform_info().is_mac() {
+                                "全局搜索（⌘K）"
                             } else {
-                                gpui_kit::component::ThemeMode::Dark
-                            };
-                            theme::set_theme(next, cx);
-                            this.prefs.theme = if dark { "light" } else { "dark" }.into();
-                            this.prefs.save();
-                        })),
-                ),
+                                "全局搜索（Ctrl+K）"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_palette(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("titlebar-theme")
+                            .ghost()
+                            .xsmall()
+                            .icon(if dark { IconName::Sun } else { IconName::Moon })
+                            .tooltip(if dark {
+                                "切换到浅色主题"
+                            } else {
+                                "切换到深色主题"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let dark = theme::is_dark(cx);
+                                let next = if dark {
+                                    gpui_kit::component::ThemeMode::Light
+                                } else {
+                                    gpui_kit::component::ThemeMode::Dark
+                                };
+                                theme::set_theme(next, cx);
+                                this.prefs.theme = if dark { "light" } else { "dark" }.into();
+                                this.prefs.save();
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -928,6 +1373,7 @@ impl Render for AppRoot {
         let c = palette(cx);
         let _ = &self.backend;
         v_flex()
+            .relative()
             .size_full()
             .bg(c.bg)
             .text_color(c.fg)
@@ -946,5 +1392,8 @@ impl Render for AppRoot {
                     .child(self.render_content(cx)),
             )
             .child(self.render_status_bar(cx))
+            .when(self.palette_open, |this| {
+                this.child(self.render_palette(cx))
+            })
     }
 }
