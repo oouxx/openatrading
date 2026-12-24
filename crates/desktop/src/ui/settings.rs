@@ -198,6 +198,8 @@ pub struct SettingsView {
     mcp_search: Entity<InputState>,
     mcp_search_text: String,
     mcp_test: Option<(String, bool, String)>,
+    mcp_testing: Option<String>,
+    mcp_saving: bool,
     cache_stats: Option<Value>,
     cache_message: Option<(bool, String)>,
     about: Option<Value>,
@@ -347,6 +349,8 @@ impl SettingsView {
             mcp_search,
             mcp_search_text: String::new(),
             mcp_test: None,
+            mcp_testing: None,
+            mcp_saving: false,
             cache_stats: None,
             cache_message: None,
             about: None,
@@ -1363,10 +1367,17 @@ impl SettingsView {
     }
 
     fn test_mcp(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.mcp_testing.is_some() {
+            return;
+        }
+        self.mcp_testing = Some(name.clone());
+        self.mcp_test = None;
+        cx.notify();
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             let res = backend.test_mcp_server(name.clone()).await;
             let _ = this.update(cx, |view, cx| {
+                view.mcp_testing = None;
                 match res {
                     Ok(value) => {
                         let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -1394,6 +1405,9 @@ impl SettingsView {
     }
 
     fn save_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mcp_saving {
+            return;
+        }
         let name = self.mcp_name.read(cx).value().trim().to_string();
         let transport = self.mcp_transport;
         let command = self.mcp_command.read(cx).value().trim().to_string();
@@ -1486,12 +1500,15 @@ impl SettingsView {
         });
         let editing_original = self.mcp_editing_original.clone();
         let backend = self.backend.clone();
+        self.mcp_saving = true;
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = match editing_original.clone() {
                 Some(original) => backend.update_mcp_server(original, payload).await,
                 None => backend.add_mcp_server(payload).await,
             };
             let _ = this.update_in(cx, |view, window, cx| {
+                view.mcp_saving = false;
                 match res {
                     Ok(_) => {
                         let verb = if editing_original.is_some() {
@@ -4153,6 +4170,8 @@ impl SettingsView {
                                             .primary()
                                             .small()
                                             .label("保存服务器")
+                                            .loading(self.mcp_saving)
+                                            .disabled(self.mcp_saving)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.save_mcp(window, cx);
                                             })),
@@ -4349,6 +4368,8 @@ impl SettingsView {
                                         .outline()
                                         .xsmall()
                                         .label("测试")
+                                        .loading(self.mcp_testing.as_deref() == Some(name.as_str()))
+                                        .disabled(self.mcp_testing.is_some())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.test_mcp(name_test.clone(), cx);
                                         })),
@@ -4373,6 +4394,8 @@ impl SettingsView {
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::Trash)
+                                            .tooltip("删除 MCP 服务器")
+                                            .accessibility_label("删除 MCP 服务器")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.confirm_delete_mcp(
                                                     name_del.clone(),

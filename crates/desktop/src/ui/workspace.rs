@@ -549,6 +549,7 @@ impl WorkspaceView {
                     .xsmall()
                     .icon(IconName::Search)
                     .tooltip("搜索换股")
+                    .accessibility_label("搜索换股")
                     .when(active, |button| button.text_color(c.primary))
                     .on_click(move |_, window, cx| {
                         if let Some(view) = weak.upgrade() {
@@ -569,6 +570,7 @@ impl WorkspaceView {
                     .xsmall()
                     .icon(IconName::RefreshCw)
                     .tooltip("刷新")
+                    .accessibility_label("刷新")
                     .on_click(move |_, _, cx| {
                         if let Some(view) = weak.upgrade() {
                             let leaf_id = leaf_id_refresh.clone();
@@ -600,6 +602,7 @@ impl WorkspaceView {
                         .xsmall()
                         .icon(IconName::PinOff)
                         .tooltip("恢复跟随当前标的")
+                        .accessibility_label("恢复跟随当前标的")
                         .on_click(move |_, _, cx| {
                             if let Some(view) = weak.upgrade() {
                                 view.update(cx, |this, cx| {
@@ -623,6 +626,7 @@ impl WorkspaceView {
                         .xsmall()
                         .icon(IconName::Pin)
                         .tooltip("固定当前标的")
+                        .accessibility_label("固定当前标的")
                         .disabled(!has_stock)
                         .on_click(move |_, _, cx| {
                             if let Some(view) = weak.upgrade() {
@@ -670,6 +674,11 @@ impl WorkspaceView {
                     } else {
                         "放大面板"
                     })
+                    .accessibility_label(if maximized {
+                        "还原面板"
+                    } else {
+                        "放大面板"
+                    })
                     .on_click(move |_, _, cx| {
                         if let Some(view) = weak.upgrade() {
                             view.update(cx, |this, cx| {
@@ -707,6 +716,7 @@ impl WorkspaceView {
                         .xsmall()
                         .icon(IconName::SquareSplitHorizontal)
                         .tooltip("左右拆分")
+                        .accessibility_label("左右拆分")
                         .on_click(move |_, _, cx| {
                             if let Some(view) = weak.upgrade() {
                                 view.update(cx, |this, cx| {
@@ -728,6 +738,7 @@ impl WorkspaceView {
                         .xsmall()
                         .icon(IconName::SquareSplitVertical)
                         .tooltip("上下拆分")
+                        .accessibility_label("上下拆分")
                         .on_click(move |_, _, cx| {
                             if let Some(view) = weak_v.upgrade() {
                                 view.update(cx, |this, cx| {
@@ -749,6 +760,7 @@ impl WorkspaceView {
                         .xsmall()
                         .icon(IconName::Trash)
                         .tooltip("删除面板")
+                        .accessibility_label("删除面板")
                         .disabled(!can_remove)
                         .on_click(move |_, _, cx| {
                             if let Some(view) = weak_remove.upgrade() {

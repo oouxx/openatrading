@@ -504,6 +504,7 @@ impl AppRoot {
                             .xsmall()
                             .icon(IconName::Trash)
                             .tooltip("删除会话")
+                            .accessibility_label("删除会话")
                             .on_click(move |_, window, cx| {
                                 let weak_ok = weak_del.clone();
                                 let del_id_ok = del_id.clone();
@@ -545,6 +546,7 @@ impl AppRoot {
                 .xsmall()
                 .icon(IconName::Plus)
                 .tooltip("新建会话")
+                .accessibility_label("新建会话")
                 .on_click(move |_, window, cx| {
                     if let Some(root) = weak_new.clone().upgrade() {
                         root.update(cx, |this, cx| this.open_thread(None, window, cx));
@@ -999,43 +1001,61 @@ impl AppRoot {
                 .collect()
         };
 
+        let backdrop_weak = weak.clone();
         div()
             .absolute()
             .inset_0()
             .occlude()
-            .bg(theme::alpha(c.fg, 0.18))
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(110.))
             .child(
-                v_flex()
-                    .w(px(620.))
-                    .max_w_full()
-                    .gap(px(6.))
-                    .p(px(10.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.surface)
+                div()
+                    .id("palette-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(theme::alpha(c.fg, 0.18))
+                    .occlude()
+                    .on_click(move |_, _, cx| {
+                        if let Some(root) = backdrop_weak.upgrade() {
+                            root.update(cx, |this, cx| this.close_palette(cx));
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(110.))
                     .child(
-                        Input::new(&self.palette_input)
-                            .small()
-                            .cleanable(true)
-                            .w_full(),
-                    )
-                    .child(v_flex().w_full().gap(px(2.)).children(rows))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(10.))
-                            .px(px(4.))
-                            .pt(px(4.))
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child("↑↓ 选择")
-                            .child("Enter 打开")
-                            .child("Esc 关闭"),
+                        v_flex()
+                            .w(px(620.))
+                            .max_w_full()
+                            .gap(px(6.))
+                            .p(px(10.))
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(c.border)
+                            .bg(c.surface)
+                            .child(
+                                Input::new(&self.palette_input)
+                                    .small()
+                                    .cleanable(true)
+                                    .w_full(),
+                            )
+                            .child(v_flex().w_full().gap(px(2.)).children(rows))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(10.))
+                                    .px(px(4.))
+                                    .pt(px(4.))
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child("↑↓ 选择")
+                                    .child("Enter 打开")
+                                    .child("Esc 关闭"),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1093,6 +1113,7 @@ impl AppRoot {
                     self.execute_palette_selection(window, cx);
                     return true;
                 }
+                "tab" => return true,
                 _ => {}
             }
         }
@@ -1275,6 +1296,7 @@ impl AppRoot {
                             } else {
                                 "全局搜索（Ctrl+K）"
                             })
+                            .accessibility_label("全局搜索")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_palette(window, cx);
                             })),
@@ -1285,6 +1307,11 @@ impl AppRoot {
                             .xsmall()
                             .icon(if dark { IconName::Sun } else { IconName::Moon })
                             .tooltip(if dark {
+                                "切换到浅色主题"
+                            } else {
+                                "切换到深色主题"
+                            })
+                            .accessibility_label(if dark {
                                 "切换到浅色主题"
                             } else {
                                 "切换到深色主题"
