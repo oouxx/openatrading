@@ -626,7 +626,7 @@ impl MarketView {
                                     .filter(|item| {
                                         item.get("id")
                                             .and_then(Value::as_i64)
-                                            .is_none_or(|id| !existing_ids.contains(&id))
+                                            .map_or(true, |id| !existing_ids.contains(&id))
                                     })
                                     .collect();
                                 if !fresh.is_empty() {
@@ -788,7 +788,7 @@ impl MarketView {
                     }
                 } else {
                     let mut map = serde_json::Map::new();
-                    for (name, res) in names.into_iter().zip(results.into_iter()) {
+                    for (name, res) in names.into_iter().zip(results) {
                         match res {
                             Ok(v) => {
                                 map.insert(name.to_string(), v);
@@ -3746,7 +3746,7 @@ impl MarketView {
             let kind = num(item, "bk_yi_dong_type").unwrap_or(0.);
             let (kind_label, kind_color) = if kind > 0. && kind < 1.5 {
                 ("拉升", c.up)
-            } else if kind >= 1.5 && kind < 2.5 {
+            } else if (1.5..2.5).contains(&kind) {
                 ("跳水", c.down)
             } else {
                 ("异动", c.primary)
@@ -5934,7 +5934,7 @@ fn build_promotion_ladder(items: &[PromotionItem]) -> Vec<PromotionLadderRow> {
             }
         })
         .collect();
-    rows.sort_by(|a, b| b.yesterday_days.cmp(&a.yesterday_days));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.yesterday_days));
     rows
 }
 
@@ -6399,6 +6399,7 @@ fn stock_flow_row(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stock_row(
     weak: &WeakEntity<MarketView>,
     prefix: &'static str,

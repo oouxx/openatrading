@@ -505,6 +505,10 @@ fn install_windows(bytes: &[u8], version: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+        result.unwrap_or_else(|e| panic!("updater 测试失败: {e:?}"))
+    }
+
     #[test]
     fn version_ordering() {
         assert!(version_greater("0.30.0", "0.29.12"));
@@ -514,35 +518,42 @@ mod tests {
 
     #[test]
     fn macos_bundle_swap() {
-        let root = tempfile::tempdir().unwrap();
+        let root = must(tempfile::tempdir());
         let bundle = root.path().join("Fake.app");
-        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
-        std::fs::write(bundle.join("Contents/Info.plist"), "old").unwrap();
-        std::fs::write(bundle.join("Contents/MacOS/openatrading"), "oldbin").unwrap();
+        must(std::fs::create_dir_all(bundle.join("Contents/MacOS")));
+        must(std::fs::write(bundle.join("Contents/Info.plist"), "old"));
+        must(std::fs::write(
+            bundle.join("Contents/MacOS/openatrading"),
+            "oldbin",
+        ));
 
         let src = root.path().join("src").join("Fake.app");
-        std::fs::create_dir_all(src.join("Contents/MacOS")).unwrap();
-        std::fs::write(src.join("Contents/Info.plist"), "new").unwrap();
-        std::fs::write(src.join("Contents/MacOS/openatrading"), "newbin").unwrap();
+        must(std::fs::create_dir_all(src.join("Contents/MacOS")));
+        must(std::fs::write(src.join("Contents/Info.plist"), "new"));
+        must(std::fs::write(
+            src.join("Contents/MacOS/openatrading"),
+            "newbin",
+        ));
 
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         {
             let mut tar = tar::Builder::new(&mut gz);
-            tar.append_dir_all("Fake.app", &src).unwrap();
-            tar.finish().unwrap();
+            must(tar.append_dir_all("Fake.app", &src));
+            must(tar.finish());
         }
-        let bytes = gz.finish().unwrap();
-        install_macos_bundle(&bytes, &bundle).unwrap();
+        let bytes = must(gz.finish());
+        must(install_macos_bundle(&bytes, &bundle));
         assert_eq!(
-            std::fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap(),
+            must(std::fs::read_to_string(bundle.join("Contents/Info.plist"))),
             "new"
         );
         assert_eq!(
-            std::fs::read_to_string(bundle.join("Contents/MacOS/openatrading")).unwrap(),
+            must(std::fs::read_to_string(
+                bundle.join("Contents/MacOS/openatrading")
+            )),
             "newbin"
         );
-        let names: Vec<String> = std::fs::read_dir(root.path())
-            .unwrap()
+        let names: Vec<String> = must(std::fs::read_dir(root.path()))
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().to_string())
             .collect();

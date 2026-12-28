@@ -941,13 +941,10 @@ impl LayoutModel {
         orientation: SplitOrientation,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let Some(layout) = self
+        let layout = self
             .layouts
             .iter_mut()
-            .find(|l| l.id == layout_id && !l.builtin)
-        else {
-            return None;
-        };
+            .find(|l| l.id == layout_id && !l.builtin)?;
         let (kind, _, _) = layout.root.find_leaf(leaf_id)?;
         let _ = kind;
         let used: Vec<PaneKind> = {

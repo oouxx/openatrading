@@ -114,9 +114,9 @@ struct SkillEditor {
 
 impl SkillEditor {
     fn is_dirty(&self, cx: &App) -> bool {
-        self.name.read(cx).value().to_string() != self.baseline_name
-            || self.description.read(cx).value().to_string() != self.baseline_description
-            || self.content.read(cx).value().to_string() != self.baseline_content
+        self.name.read(cx).value() != self.baseline_name
+            || self.description.read(cx).value() != self.baseline_description
+            || self.content.read(cx).value() != self.baseline_content
             || self.disable_invocation != self.baseline_disable_invocation
     }
 

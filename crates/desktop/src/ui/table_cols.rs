@@ -25,10 +25,8 @@ thread_local! {
 fn with_widths<R>(f: impl FnOnce(&mut HashMap<String, Vec<f32>>) -> R) -> R {
     WIDTHS.with(|cell| {
         let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(UiPrefs::load().table_columns);
-        }
-        f(slot.as_mut().expect("table widths initialized"))
+        let map = slot.get_or_insert_with(|| UiPrefs::load().table_columns);
+        f(map)
     })
 }
 

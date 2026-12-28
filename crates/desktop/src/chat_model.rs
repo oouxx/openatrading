@@ -180,14 +180,15 @@ fn start_turn_if_idle(turns: &mut Vec<Turn>) {
 }
 
 fn ensure_active_turn(turns: &mut Vec<Turn>) -> &mut Turn {
-    let need_new = turns
-        .last()
-        .map(|t| t.status == TurnStatus::Complete || t.role == Role::User)
-        .unwrap_or(true);
+    let need_new = turns.last().map_or(true, |t| {
+        t.status == TurnStatus::Complete || t.role == Role::User
+    });
     if need_new {
         turns.push(Turn::new(Role::Assistant, TurnStatus::InProgress));
     }
-    turns.last_mut().expect("turn exists")
+    // 上面保证至少有一轮，取最后一个。
+    let last = turns.len() - 1;
+    &mut turns[last]
 }
 
 fn append_delta(turns: &mut Vec<Turn>, is_thinking: bool, delta: &str) {
@@ -195,9 +196,11 @@ fn append_delta(turns: &mut Vec<Turn>, is_thinking: bool, delta: &str) {
         return;
     }
     let turn = ensure_active_turn(turns);
-    let found = turn.blocks.iter().rposition(|b| match (b, is_thinking) {
-        (Block::Text { .. }, false) | (Block::Thinking { .. }, true) => true,
-        _ => false,
+    let found = turn.blocks.iter().rposition(|b| {
+        matches!(
+            (b, is_thinking),
+            (Block::Text { .. }, false) | (Block::Thinking { .. }, true)
+        )
     });
     if let Some(idx) = found {
         let streaming = match &mut turn.blocks[idx] {
@@ -242,14 +245,16 @@ fn new_text_block(is_thinking: bool, content: &str, streaming: bool) -> Block {
     }
 }
 
-fn finalize_block(turns: &mut Vec<Turn>, is_thinking: bool, content: &str) {
+fn finalize_block(turns: &mut [Turn], is_thinking: bool, content: &str) {
     let Some(turn) = turns.last_mut() else { return };
     if turn.status == TurnStatus::Complete || turn.role == Role::User {
         return;
     }
-    let found = turn.blocks.iter().rposition(|b| match (b, is_thinking) {
-        (Block::Text { .. }, false) | (Block::Thinking { .. }, true) => true,
-        _ => false,
+    let found = turn.blocks.iter().rposition(|b| {
+        matches!(
+            (b, is_thinking),
+            (Block::Text { .. }, false) | (Block::Thinking { .. }, true)
+        )
     });
     if let Some(idx) = found {
         match &mut turn.blocks[idx] {
@@ -311,7 +316,7 @@ fn append_toolcall_delta(turns: &mut Vec<Turn>, delta: &str) {
     }));
 }
 
-fn finalize_toolcall(turns: &mut Vec<Turn>, id: &str, name: &str, args: &str) {
+fn finalize_toolcall(turns: &mut [Turn], id: &str, name: &str, args: &str) {
     let Some(turn) = turns.last_mut() else { return };
     if turn.status == TurnStatus::Complete || turn.role == Role::User {
         return;
@@ -392,7 +397,7 @@ fn add_tool_call(turns: &mut Vec<Turn>, id: &str, name: &str, input: &str) {
     }));
 }
 
-fn update_tool_call<F: FnOnce(&mut ToolCallBlock)>(turns: &mut Vec<Turn>, id: &str, f: F) {
+fn update_tool_call<F: FnOnce(&mut ToolCallBlock)>(turns: &mut [Turn], id: &str, f: F) {
     let Some(turn) = turns.last_mut() else { return };
     if turn.status == TurnStatus::Complete || turn.role == Role::User {
         return;
@@ -407,7 +412,7 @@ fn update_tool_call<F: FnOnce(&mut ToolCallBlock)>(turns: &mut Vec<Turn>, id: &s
     }
 }
 
-fn mark_all_complete(turns: &mut Vec<Turn>) {
+fn mark_all_complete(turns: &mut [Turn]) {
     let Some(turn) = turns.last_mut() else { return };
     if turn.status == TurnStatus::Complete || turn.role == Role::User {
         return;
@@ -447,7 +452,7 @@ fn append_system_notice(
     }));
 }
 
-fn update_notice<F: FnOnce(&mut NoticeBlock)>(turns: &mut Vec<Turn>, kind: &str, f: F) {
+fn update_notice<F: FnOnce(&mut NoticeBlock)>(turns: &mut [Turn], kind: &str, f: F) {
     let Some(turn) = turns.last_mut() else { return };
     for block in turn.blocks.iter_mut().rev() {
         if let Block::SystemNotice(n) = block {

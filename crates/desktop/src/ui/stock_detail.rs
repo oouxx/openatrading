@@ -81,7 +81,7 @@ impl StockDetailView {
         active_stock: Entity<ActiveStockState>,
         section: DetailSection,
     ) -> Self {
-        let chart = cx.new(|cx| KlineChartView::new(cx));
+        let chart = cx.new(KlineChartView::new);
         let mut view = Self {
             backend,
             active_stock: active_stock.clone(),
@@ -746,10 +746,10 @@ impl StockDetailView {
                         match (px_change, change_pct) {
                             (Some(chg), Some(pct)) => {
                                 format!(
-                                    "{} {}",
+                                    "{}{chg:.2}  {}",
                                     if chg >= 0. { "+" } else { "" },
-                                    format!("{chg:.2}")
-                                ) + &format!("  {}", format::fmt_pct(pct))
+                                    format::fmt_pct(pct)
+                                )
                             }
                             (None, Some(pct)) => format::fmt_pct(pct),
                             _ => "—".into(),
@@ -1174,7 +1174,7 @@ fn render_orderbook(
             .filter(|v| *v > 0.)
             .map(|v| format!("{v:.2}"))
             .unwrap_or_else(|| "—".into());
-        let last_color = last.map(|v| color_for(v)).unwrap_or(c.fg);
+        let last_color = last.map(color_for).unwrap_or(c.fg);
         rows.push(
             h_flex()
                 .w_full()
@@ -1191,8 +1191,7 @@ fn render_orderbook(
                 .into_any_element(),
         );
     }
-    for i in 0..bids.len().min(5) {
-        let (price, volume) = bids[i];
+    for (i, &(price, volume)) in bids.iter().enumerate().take(5) {
         rows.push(row(format!("买{}", i + 1), price, volume, true).into_any_element());
     }
     common::dense_group_box(

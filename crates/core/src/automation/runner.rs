@@ -455,8 +455,6 @@ struct Execution {
 }
 
 /// 只读模式排除的会话工具(bash/edit/write)。
-///
-
 const READ_ONLY_EXCLUDED_TOOLS: &[&str] = &["bash", "edit", "write"];
 
 /// 执行一次自动化 prompt,受 `timeout_secs` 约束。

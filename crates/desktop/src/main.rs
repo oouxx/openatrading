@@ -16,7 +16,7 @@ mod updater;
 use gpui::*;
 use gpui_kit::component::{ThemeMode, TitleBar};
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     backend::load_env();
     openatrading_core::init::bind_pi_rs_home();
     if let Err(e) = openatrading_core::init::ensure_initialized() {
@@ -27,14 +27,14 @@ fn main() {
         Ok(value) => value,
         Err(e) => {
             eprintln!("[desktop] 启动本地网关失败: {e:#}");
-            std::process::exit(1);
+            return Err(e);
         }
     };
     let prefs = prefs::UiPrefs::load();
     let initial_theme = prefs.theme.clone();
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
-    app.on_reopen(|cx| tray::show_main_window(cx));
+    app.on_reopen(tray::show_main_window);
     app.run(move |cx| {
         gpui_kit::init(cx);
         gpui_kit::component::set_locale("zh-CN");
@@ -82,4 +82,5 @@ fn main() {
         })
         .detach_and_log_err(cx);
     });
+    Ok(())
 }

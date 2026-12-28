@@ -956,6 +956,7 @@ fn paint_chart(
     let _ = abs;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_kline(
     bounds: Bounds<Pixels>,
     snapshot: &PaintSnapshot,
@@ -1097,8 +1098,7 @@ fn paint_kline(
     }
 
     let body_width = (band * 0.7).clamp(1., 14.);
-    for idx in start..=end {
-        let candle = &data.candles[idx];
+    for (idx, candle) in data.candles.iter().enumerate().take(end + 1).skip(start) {
         let x = center_x(idx);
         let color = if candle.close >= candle.open_or_close() {
             c.up
@@ -1185,8 +1185,7 @@ fn paint_kline(
     );
 
     let bar_width = (band * 0.62).clamp(1., 10.);
-    for idx in start..=end {
-        let candle = &data.candles[idx];
+    for (idx, candle) in data.candles.iter().enumerate().take(end + 1).skip(start) {
         let x = center_x(idx);
         let vol = candle.volume_or_zero();
         if vol <= 0. {
@@ -1231,6 +1230,7 @@ fn paint_kline(
     PlotLabel::new(labels).paint(&bounds, window, cx);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_intraday(
     bounds: Bounds<Pixels>,
     snapshot: &PaintSnapshot,

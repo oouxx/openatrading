@@ -9,8 +9,8 @@ fn bare(code: &str) -> String {
         for p in ["SH", "SZ", "BJ"] {
             if upper.starts_with(p) {
                 return trimmed[p.len()..]
-                    .trim_start_matches(|c| c == '.' || c == '-' || c == '_')
-                    .trim_end_matches(|c| c == '.' || c == '!' || c == '^')
+                    .trim_start_matches(['.', '-', '_'])
+                    .trim_end_matches(['.', '!', '^'])
                     .split('.')
                     .next()
                     .unwrap_or("")
@@ -20,8 +20,7 @@ fn bare(code: &str) -> String {
         trimmed.to_string()
     };
     let base = without_prefix.split('.').next().unwrap_or("");
-    base.trim_end_matches(|c: char| c == '!' || c == '^')
-        .to_string()
+    base.trim_end_matches(['!', '^']).to_string()
 }
 
 fn exchange_of(code: &str) -> Option<String> {
@@ -95,7 +94,7 @@ pub fn normalize_symbol(input: &str) -> String {
     for p in ["SH", "SZ", "BJ"] {
         if upper.starts_with(p) {
             exchange = Some(if p == "SH" { "SS" } else { p });
-            rest = trimmed[p.len()..].trim_start_matches(|c| c == '.' || c == '-' || c == '_');
+            rest = trimmed[p.len()..].trim_start_matches(['.', '-', '_']);
             break;
         }
     }

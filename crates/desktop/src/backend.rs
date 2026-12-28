@@ -1087,9 +1087,7 @@ impl Backend {
             } else {
                 self.start_desktop_telegram(&cfg).await
             };
-            if let Err(e) = start_res {
-                return Err(e);
-            }
+            start_res?;
             if let Err(e) = openatrading_cli::cli::config::AppConfig::set_bool("desktop", key, true)
             {
                 if kind == "mcp" {

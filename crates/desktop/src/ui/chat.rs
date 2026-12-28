@@ -100,15 +100,13 @@ impl ChatView {
                     this.composer_error = None;
                     cx.notify();
                 }
-                InputEvent::PressEnter { shift, .. } => {
-                    if !*shift {
-                        let value = this.input.read(cx).value().to_string();
-                        if let Some(cmd) = this.matching_commands(&value, cx).into_iter().next() {
-                            this.set_input(format!("/{} ", cmd.name), window, cx);
-                            return;
-                        }
-                        this.send(window, cx);
+                InputEvent::PressEnter { shift, .. } if !*shift => {
+                    let value = this.input.read(cx).value().to_string();
+                    if let Some(cmd) = this.matching_commands(&value, cx).into_iter().next() {
+                        this.set_input(format!("/{} ", cmd.name), window, cx);
+                        return;
                     }
+                    this.send(window, cx);
                 }
                 _ => {}
             },
