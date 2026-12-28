@@ -1008,7 +1008,9 @@ impl StockDetailView {
             .id("stock-detail-scroll")
             .size_full()
             .min_w_0()
-            .overflow_scrollbar()
+            // 只纵向滚：`overflow_scrollbar`（双向）的内容区是 auto 宽，`w_full()` 会解析成
+            // 内容宽度，关键指标的 `flex_wrap` 就永远不换行、右侧被裁掉。
+            .overflow_y_scrollbar()
             .p(px(12.))
             .gap(px(8.))
             .when(is_overview, |this| this.child(header))

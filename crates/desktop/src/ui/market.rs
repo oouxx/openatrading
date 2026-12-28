@@ -1171,7 +1171,7 @@ impl MarketView {
         v_flex()
             .size_full()
             .child(controls)
-            .child(scroll_table(cols.view(c, rows, weak)))
+            .child(scroll_table("strong-table", cols.view(c, rows, weak)))
             .into_any_element()
     }
 
@@ -2090,8 +2090,11 @@ impl MarketView {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .id(SharedString::from(format!("plate-col-{title}")))
+                // id 要给到 `Scrollable` 上（写在它前面那个 id 是底层 div 的，会被内容节点
+                // 顶掉）。两个列在同一处调用 `overflow_y_scrollbar`，默认的调用点 id 相同，
+                // 不给显式 id 就会共用一个滚动句柄——滚一个另一列跟着动。
                 .overflow_y_scrollbar()
+                .id(SharedString::from(format!("plate-col-{title}")))
                 .border_1()
                 .border_color(c.border)
                 .rounded(px(8.))
@@ -2268,7 +2271,7 @@ impl MarketView {
         v_flex()
             .size_full()
             .child(header)
-            .child(scroll_table(cols.view(c, rows, weak)))
+            .child(scroll_table("plate-detail-table", cols.view(c, rows, weak)))
             .into_any_element()
     }
 
@@ -2419,7 +2422,9 @@ impl MarketView {
             .when(items.is_empty(), |this| {
                 this.child(empty_hint("暂无板块资金数据"))
             })
-            .when(!items.is_empty(), |this| this.child(scroll_table(table)))
+            .when(!items.is_empty(), |this| {
+                this.child(scroll_table("board-flow-table", table))
+            })
             .into_any_element()
     }
 
@@ -3170,7 +3175,9 @@ impl MarketView {
             .when(items.is_empty(), |this| {
                 this.child(empty_hint("暂无个股资金数据"))
             })
-            .when(!items.is_empty(), |this| this.child(scroll_table(table)))
+            .when(!items.is_empty(), |this| {
+                this.child(scroll_table("stock-flow-table", table))
+            })
             .into_any_element()
     }
 
@@ -3805,7 +3812,7 @@ impl MarketView {
                     .text_color(c.muted_fg)
                     .child(format!("共 {} 条异动", items.len())),
             )
-            .child(scroll_table(table))
+            .child(scroll_table("timeline-table", table))
             .into_any_element()
     }
 
@@ -6091,13 +6098,15 @@ fn empty_hint(text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn scroll_table(child: AnyElement) -> AnyElement {
+/// 表格滚动区。`id` 必填：`Scrollable` 默认拿调用点当 id，所有表格都从这一处调用会
+/// 共用一个滚动句柄，换页签时上一张表的滚动位置会带过来。
+fn scroll_table(id: &'static str, child: AnyElement) -> AnyElement {
     div()
-        .id("market-scroll")
         .w_full()
         .flex_1()
         .min_h_0()
         .overflow_scrollbar()
+        .id(SharedString::from(format!("{id}-scroll")))
         .child(child)
         .into_any_element()
 }
