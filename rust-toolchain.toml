@@ -1,0 +1,5 @@
+# GPUI 0.3 的 gpui-macros 用了 `str::trim_prefix_suffix`，默认的 stable（1.97）编译到它就 E0658，
+# 整个桌面端连带工作区都编不过。固定到 1.100.1：本机已装、CI 上 rustup 也会按这个文件拉取。
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
