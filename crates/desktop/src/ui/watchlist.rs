@@ -618,7 +618,8 @@ impl WatchlistView {
         let cols = common::TableCols::new(
             "watchlist-table",
             &[
-                ("名称 / 代码", 0.0),
+                ("名称", 0.0),
+                ("代码", 64.),
                 ("最新价", 86.),
                 ("涨跌幅", 86.),
                 ("总市值", 100.),
@@ -657,21 +658,25 @@ impl WatchlistView {
                     }
                 }
             };
-            let first_content = v_flex()
-                .min_w_0()
-                .gap(px(1.))
-                .child(div().text_xs().child(item.name.clone()))
-                .child(
+            let cells = vec![
+                common::cell_clickable(
+                    SharedString::from(format!("watch-{}-name", item.code)),
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(item.name.clone()),
+                    0.0,
+                    false,
+                    make_handler(),
+                ),
+                common::cell_clickable(
+                    SharedString::from(format!("watch-{}-code", item.code)),
                     div()
                         .text_size(px(11.))
                         .text_color(c.muted_fg)
                         .child(item.code.clone()),
-                );
-            let cells = vec![
-                common::cell_clickable(
-                    SharedString::from(format!("watch-{}-name", item.code)),
-                    first_content,
-                    0.0,
+                    cols.w(1),
                     false,
                     make_handler(),
                 ),
@@ -681,7 +686,7 @@ impl WatchlistView {
                         .text_xs()
                         .text_color(c.pct(pct))
                         .child(format::fmt_price(price)),
-                    cols.w(1),
+                    cols.w(2),
                     true,
                     make_handler(),
                 ),
@@ -691,21 +696,21 @@ impl WatchlistView {
                         .text_xs()
                         .text_color(c.pct(pct))
                         .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
-                    cols.w(2),
+                    cols.w(3),
                     true,
                     make_handler(),
                 ),
                 common::cell_clickable(
                     SharedString::from(format!("watch-{}-mv", item.code)),
                     div().text_xs().child(format::fmt_compact(mv)),
-                    cols.w(3),
+                    cols.w(4),
                     true,
                     make_handler(),
                 ),
                 common::cell_clickable(
                     SharedString::from(format!("watch-{}-cv", item.code)),
                     div().text_xs().child(format::fmt_compact(cv)),
-                    cols.w(4),
+                    cols.w(5),
                     true,
                     make_handler(),
                 ),
@@ -768,10 +773,11 @@ impl WatchlistView {
         let header = TableHeader::new().child(
             TableRow::new()
                 .child(cols.head(0, c, weak.clone()))
-                .child(sort_head("最新价", "price", 1))
-                .child(sort_head("涨跌幅", "change", 2))
-                .child(sort_head("总市值", "market_value", 3))
-                .child(sort_head("流通市值", "circulation_value", 4))
+                .child(cols.head(1, c, weak.clone()))
+                .child(sort_head("最新价", "price", 2))
+                .child(sort_head("涨跌幅", "change", 3))
+                .child(sort_head("总市值", "market_value", 4))
+                .child(sort_head("流通市值", "circulation_value", 5))
                 .child(
                     TableHead::new()
                         .w(px(WATCH_DELETE_COL))

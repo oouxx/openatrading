@@ -1047,7 +1047,8 @@ impl MarketView {
         let cols = common::TableCols::new(
             "strong-table",
             &[
-                ("名称 / 代码", 0.0),
+                ("名称", 0.0),
+                ("代码", 64.),
                 ("现价", 78.),
                 ("涨幅", 78.),
                 ("连板", 60.),
@@ -1136,33 +1137,34 @@ impl MarketView {
                 } else {
                     Some(reason)
                 },
+                cols.w(1),
                 vec![
-                    (format::fmt_price(price), c.pct(pct), cols.w(1)),
+                    (format::fmt_price(price), c.pct(pct), cols.w(2)),
                     (
                         pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                         c.pct(pct),
-                        cols.w(2),
+                        cols.w(3),
                     ),
                     (
                         days.map(|d| format!("{d:.0}板"))
                             .unwrap_or_else(|| "—".into()),
                         if days.unwrap_or(0.) >= 2. { c.up } else { c.fg },
-                        cols.w(3),
+                        cols.w(4),
                     ),
                     (
                         turnover
                             .map(|v| format!("{v:.1}%"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        cols.w(4),
+                        cols.w(5),
                     ),
-                    (format::fmt_compact(capital), c.fg, cols.w(5)),
+                    (format::fmt_compact(capital), c.fg, cols.w(6)),
                     (
                         breaks
                             .map(|v| format!("{v:.0}"))
                             .unwrap_or_else(|| "—".into()),
                         c.muted_fg,
-                        cols.w(6),
+                        cols.w(7),
                     ),
                 ],
                 c,
@@ -1559,7 +1561,8 @@ impl MarketView {
             let ladder_cols = common::TableCols::new(
                 "promo-ladder-table",
                 &[
-                    ("名称 / 代码", 0.),
+                    ("名称", 0.),
+                    ("代码", 64.),
                     ("昨板→今板", 104.),
                     ("换手率", 70.),
                     ("流通市值", 86.),
@@ -1569,7 +1572,8 @@ impl MarketView {
             let first_cols = common::TableCols::new(
                 "promo-first-table",
                 &[
-                    ("名称 / 代码", 0.),
+                    ("名称", 0.),
+                    ("代码", 64.),
                     ("现价", 72.),
                     ("涨跌幅", 76.),
                     ("换手率", 70.),
@@ -1681,17 +1685,18 @@ impl MarketView {
                                 &item.name,
                                 &item.symbol,
                                 None,
+                                ladder_cols.w(1),
                                 vec![
-                                    (board_text, pct_color, ladder_cols.w(1)),
+                                    (board_text, pct_color, ladder_cols.w(2)),
                                     (
                                         item.turnover
                                             .map(|v| format!("{v:.2}%"))
                                             .unwrap_or_else(|| "—".into()),
                                         c.fg,
-                                        ladder_cols.w(2),
+                                        ladder_cols.w(3),
                                     ),
-                                    (format::fmt_compact(item.capital), c.fg, ladder_cols.w(3)),
-                                    (status_text.into(), pct_color, ladder_cols.w(4)),
+                                    (format::fmt_compact(item.capital), c.fg, ladder_cols.w(4)),
+                                    (status_text.into(), pct_color, ladder_cols.w(5)),
                                 ],
                                 c,
                             ));
@@ -1771,21 +1776,22 @@ impl MarketView {
                         &item.name,
                         &item.symbol,
                         None,
+                        first_cols.w(1),
                         vec![
-                            (format::fmt_price(item.price), c.fg, first_cols.w(1)),
+                            (format::fmt_price(item.price), c.fg, first_cols.w(2)),
                             (
                                 item.pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                                 pct_color,
-                                first_cols.w(2),
+                                first_cols.w(3),
                             ),
                             (
                                 item.turnover
                                     .map(|v| format!("{v:.2}%"))
                                     .unwrap_or_else(|| "—".into()),
                                 c.fg,
-                                first_cols.w(3),
+                                first_cols.w(4),
                             ),
-                            (format::fmt_compact(item.capital), c.fg, first_cols.w(4)),
+                            (format::fmt_compact(item.capital), c.fg, first_cols.w(5)),
                             (
                                 if item.reason.is_empty() {
                                     "—".into()
@@ -1793,7 +1799,7 @@ impl MarketView {
                                     item.reason.clone()
                                 },
                                 c.muted_fg,
-                                first_cols.w(5),
+                                first_cols.w(6),
                             ),
                         ],
                         c,
@@ -2215,7 +2221,8 @@ impl MarketView {
         let cols = common::TableCols::new(
             "plate-detail-table",
             &[
-                ("名称 / 代码", 0.0),
+                ("名称", 0.0),
+                ("代码", 64.),
                 ("最新价", 76.),
                 ("涨跌幅", 78.),
                 ("换手", 68.),
@@ -2236,33 +2243,34 @@ impl MarketView {
                 &name,
                 &symbol,
                 None,
+                cols.w(1),
                 vec![
                     (
                         format::fmt_price(num(item, "last_px")),
                         c.pct(pct),
-                        cols.w(1),
+                        cols.w(2),
                     ),
                     (
                         pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                         c.pct(pct),
-                        cols.w(2),
+                        cols.w(3),
                     ),
                     (
                         num(item, "turnover_ratio")
                             .map(|v| format!("{v:.2}%"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        cols.w(3),
+                        cols.w(4),
                     ),
                     (
                         format::fmt_compact(num(item, "market_value")),
                         c.fg,
-                        cols.w(4),
+                        cols.w(5),
                     ),
                     (
                         format::fmt_compact(num(item, "circulation_value")),
                         c.fg,
-                        cols.w(5),
+                        cols.w(6),
                     ),
                 ],
                 c,
@@ -2504,7 +2512,8 @@ impl MarketView {
         let cols = common::TableCols::new(
             "stock-rank-table",
             &[
-                ("名称 / 代码", 0.0),
+                ("名称", 0.0),
+                ("代码", 64.),
                 ("现价", 74.),
                 ("涨跌幅", 78.),
                 ("换手", 68.),
@@ -2622,29 +2631,30 @@ impl MarketView {
                 &name,
                 &symbol_display,
                 None,
+                cols.w(1),
                 vec![
-                    (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(1)),
+                    (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(2)),
                     (
                         pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                         c.pct(pct),
-                        cols.w(2),
+                        cols.w(3),
                     ),
                     (
                         num(item, "turnover_rate")
                             .map(|v| format!("{v:.2}%"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        cols.w(3),
+                        cols.w(4),
                     ),
                     (
                         format::fmt_compact(num(item, "total_market_cap")),
                         c.fg,
-                        cols.w(4),
+                        cols.w(5),
                     ),
                     (
                         format::fmt_compact(num(item, "float_market_cap")),
                         c.fg,
-                        cols.w(5),
+                        cols.w(6),
                     ),
                 ],
                 c,
@@ -3111,7 +3121,8 @@ impl MarketView {
         let cols = common::TableCols::new(
             "stock-flow-table",
             &[
-                ("名称 / 代码", 0.0),
+                ("名称", 0.0),
+                ("代码", 64.),
                 ("现价", 72.),
                 ("涨跌幅", 76.),
                 ("主力净额", 96.),
@@ -6345,52 +6356,53 @@ fn stock_flow_row(
             }
         }
     };
-    let first_content = v_flex().min_w_0().gap(px(1.)).child(
-        h_flex()
-            .min_w_0()
-            .gap(px(4.))
-            .items_baseline()
-            .child(div().min_w_0().truncate().text_xs().child(name))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.))
-                    .text_color(c.muted_fg)
-                    .child(display_code),
-            ),
-    );
+    let name_content = v_flex()
+        .min_w_0()
+        .child(div().min_w_0().truncate().text_xs().child(name));
     let data_cells = vec![
-        (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(1)),
+        (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(2)),
         (
             pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
             c.pct(pct),
-            cols.w(2),
+            cols.w(3),
         ),
         (
             format::fmt_yuan_compact(num(item, "main_net").unwrap_or(0.)),
             c.pct(num(item, "main_net")),
-            cols.w(3),
+            cols.w(4),
         ),
         (
             num(item, "main_net_ratio")
                 .map(|v| format!("{v:.2}%"))
                 .unwrap_or_else(|| "—".into()),
             c.pct(num(item, "main_net_ratio")),
-            cols.w(4),
+            cols.w(5),
         ),
         (
             format::fmt_yuan_compact(num(item, "super_large_net").unwrap_or(0.)),
             c.pct(num(item, "super_large_net")),
-            cols.w(5),
+            cols.w(6),
         ),
     ];
-    let mut cells = vec![common::cell_clickable(
-        SharedString::from(format!("flow-{idx}-name")),
-        first_content,
-        0.0,
-        false,
-        make_handler(),
-    )];
+    let mut cells = vec![
+        common::cell_clickable(
+            SharedString::from(format!("flow-{idx}-name")),
+            name_content,
+            0.0,
+            false,
+            make_handler(),
+        ),
+        common::cell_clickable(
+            SharedString::from(format!("flow-{idx}-code")),
+            div()
+                .text_size(px(11.))
+                .text_color(c.muted_fg)
+                .child(display_code),
+            cols.w(1),
+            false,
+            make_handler(),
+        ),
+    ];
     for (col, (text, color, width)) in data_cells.into_iter().enumerate() {
         cells.push(common::cell_clickable(
             SharedString::from(format!("flow-{idx}-c{col}")),
@@ -6417,6 +6429,7 @@ fn stock_row(
     name: &str,
     code_display: &str,
     subtitle: Option<String>,
+    code_width: f32,
     cells: Vec<(String, Hsla, f32)>,
     c: Palette,
 ) -> TableRow {
@@ -6432,24 +6445,12 @@ fn stock_row(
             }
         }
     };
-    // 密集行：名称与代码同一行（代码 11px 浅色），只有带涨停原因等补充信息时才占第二行。
-    let first_content = v_flex()
+    // 名称、代码各占一列：代码固定宽（11px 浅色），列宽可各自拖动；带涨停原因这类
+    // 补充信息时名称列占第二行。
+    let name_content = v_flex()
         .min_w_0()
         .gap(px(1.))
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap(px(4.))
-                .items_baseline()
-                .child(div().min_w_0().truncate().text_xs().child(name.clone()))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(11.))
-                        .text_color(c.muted_fg)
-                        .child(code_display.to_string()),
-                ),
-        )
+        .child(div().min_w_0().truncate().text_xs().child(name.clone()))
         .when_some(subtitle, |this, sub| {
             this.child(
                 div()
@@ -6460,13 +6461,25 @@ fn stock_row(
                     .child(sub),
             )
         });
-    let mut table_cells = vec![common::cell_clickable(
-        SharedString::from(format!("{prefix}-{idx}-name")),
-        first_content,
-        0.0,
-        false,
-        make_handler(),
-    )];
+    let mut table_cells = vec![
+        common::cell_clickable(
+            SharedString::from(format!("{prefix}-{idx}-name")),
+            name_content,
+            0.0,
+            false,
+            make_handler(),
+        ),
+        common::cell_clickable(
+            SharedString::from(format!("{prefix}-{idx}-code")),
+            div()
+                .text_size(px(11.))
+                .text_color(c.muted_fg)
+                .child(code_display.to_string()),
+            code_width,
+            false,
+            make_handler(),
+        ),
+    ];
     for (col, (text, color, width)) in cells.into_iter().enumerate() {
         table_cells.push(common::cell_clickable(
             SharedString::from(format!("{prefix}-{idx}-c{col}")),
