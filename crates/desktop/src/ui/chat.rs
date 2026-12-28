@@ -64,6 +64,8 @@ impl ComposerAttachment {
 
 pub struct ChatView {
     store: Entity<ChatStore>,
+    /// 嵌在工作台格里：标题已在 pane 表头上，不再重复一条 52px 的会话头。
+    embedded: bool,
     input: Entity<TextareaState>,
     composer_error: Option<String>,
     attachments: Vec<ComposerAttachment>,
@@ -77,6 +79,12 @@ pub struct ChatView {
 }
 
 impl ChatView {
+    pub fn new_pane(window: &mut Window, cx: &mut Context<Self>, store: Entity<ChatStore>) -> Self {
+        let mut view = Self::new(window, cx, store);
+        view.embedded = true;
+        view
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>, store: Entity<ChatStore>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -111,6 +119,7 @@ impl ChatView {
         let scroller_sub = cx.observe(&scroller, |_, _, cx| cx.notify());
         Self {
             store,
+            embedded: false,
             input,
             composer_error: None,
             attachments: Vec::new(),
@@ -2172,29 +2181,31 @@ impl Render for ChatView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                 this.add_paths(paths.paths(), cx);
             }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(px(52.))
-                    .flex_shrink_0()
-                    .px(px(24.))
-                    .gap(px(10.))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_medium()
-                            .child(active_title.unwrap_or_else(|| "新会话".into())),
-                    )
-                    .when(streaming, |this| {
-                        this.child(common::chip("生成中…", c.primary, c.muted))
-                    }),
-            )
+            .when(!self.embedded, |this| {
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .h(px(52.))
+                        .flex_shrink_0()
+                        .px(px(24.))
+                        .gap(px(10.))
+                        .items_center()
+                        .border_b_1()
+                        .border_color(c.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_medium()
+                                .child(active_title.unwrap_or_else(|| "新会话".into())),
+                        )
+                        .when(streaming, |this| {
+                            this.child(common::chip("生成中…", c.primary, c.muted))
+                        }),
+                )
+            })
             .when(empty, |this| this.child(hero))
             .when(!empty, |this| {
                 let status_bar = match agent_phase {

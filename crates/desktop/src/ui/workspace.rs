@@ -59,6 +59,7 @@ pub struct WorkspaceView {
     backend: Arc<Backend>,
     active_stock: Entity<ActiveStockState>,
     layout_model: Entity<LayoutModel>,
+    chat_store: Entity<ChatStore>,
     chat_view: Entity<ChatView>,
     panes: HashMap<String, PaneEntry>,
     stock_search_leaf: Option<String>,
@@ -66,6 +67,8 @@ pub struct WorkspaceView {
     stock_search_results: Vec<StockHit>,
     stock_search_error: Option<String>,
     stock_search_gen: u64,
+    /// 鼠标所在的格：只有这一格显示标题条上的次级动作（搜索/刷新/图钉/放大）。
+    hovered_pane: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -78,7 +81,9 @@ impl WorkspaceView {
         active_stock: Entity<ActiveStockState>,
         layout_model: Entity<LayoutModel>,
     ) -> Self {
-        let chat_view = cx.new(|cx| ChatView::new(window, cx, chat_store.clone()));
+        let chat_view = cx.new(|cx| ChatView::new_pane(window, cx, chat_store.clone()));
+        // 对话格的标题（会话名 / 生成中）现在长在 pane 表头上，会话状态变了要跟着重画。
+        let chat_sub = cx.observe(&chat_store, |_, _, cx| cx.notify());
         let layout_sub = cx.observe_in(&layout_model, window, |this, _, window, cx| {
             this.sync_panes(window, cx);
             cx.notify();
@@ -103,6 +108,7 @@ impl WorkspaceView {
             backend,
             active_stock,
             layout_model,
+            chat_store,
             chat_view,
             panes: HashMap::new(),
             stock_search_leaf: None,
@@ -110,7 +116,8 @@ impl WorkspaceView {
             stock_search_results: Vec::new(),
             stock_search_error: None,
             stock_search_gen: 0,
-            _subs: vec![layout_sub, stock_sub, search_sub],
+            hovered_pane: None,
+            _subs: vec![chat_sub, layout_sub, stock_sub, search_sub],
         };
         view.sync_panes(window, cx);
         view
@@ -501,6 +508,19 @@ impl WorkspaceView {
     ) -> AnyElement {
         let c = palette(cx);
         let mut title = leaf.kind.label().to_string();
+        if leaf.kind == PaneKind::Chat {
+            let store = self.chat_store.read(cx);
+            let name = store
+                .active
+                .as_ref()
+                .map(|id| store.session_title(id))
+                .unwrap_or_else(|| "新会话".into());
+            title = if store.is_active_streaming() {
+                format!("{name} · 生成中…")
+            } else {
+                name
+            };
+        }
         if leaf.kind.is_stock_pane() {
             if let Some(entry) = self.panes.get(&leaf.id) {
                 if let Some(stock_entity) = &entry.stock {
@@ -513,20 +533,23 @@ impl WorkspaceView {
         let layout_id = layout.id.clone();
         let leaf_id = leaf.id.clone();
         let pinned = leaf.symbol.is_some();
+        // 标题条只常驻图标 + 名称 + 换内容：其余动作跟随鼠标在哪一格，
+        // 和盯盘终端一样把表头压到一行 24px（4 格的网格里 34px 表头光表头就吃掉 136px）。
+        let show_actions = editing || self.hovered_pane.as_deref() == Some(leaf.id.as_str());
 
         let mut header = h_flex()
             .w_full()
-            .h(px(34.))
+            .h(px(24.))
             .flex_shrink_0()
-            .px(px(8.))
-            .gap(px(6.))
+            .px(px(6.))
+            .gap(px(4.))
             .items_center()
             .border_b_1()
             .border_color(c.hairline)
             .bg(c.elevated)
             .child(
                 Icon::new(leaf.kind.icon())
-                    .size(px(14.))
+                    .size(px(12.))
                     .text_color(c.muted_fg),
             )
             .child(
@@ -543,25 +566,28 @@ impl WorkspaceView {
             let weak = cx.weak_entity();
             let leaf_id_search = leaf.id.clone();
             let active = self.stock_search_leaf.as_deref() == Some(leaf.id.as_str());
-            header = header.child(
-                Button::new(SharedString::from(format!("pane-search-{}", leaf.id)))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Search)
-                    .tooltip("搜索换股")
-                    .accessibility_label("搜索换股")
-                    .when(active, |button| button.text_color(c.primary))
-                    .on_click(move |_, window, cx| {
-                        if let Some(view) = weak.upgrade() {
-                            view.update(cx, |this, cx| {
-                                this.toggle_stock_search(leaf_id_search.clone(), window, cx);
-                            });
-                        }
-                    }),
-            );
+            // 搜索框开着时按钮不能跟着鼠标一起消失，否则没法关。
+            if show_actions || active {
+                header = header.child(
+                    Button::new(SharedString::from(format!("pane-search-{}", leaf.id)))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Search)
+                        .tooltip("搜索换股")
+                        .accessibility_label("搜索换股")
+                        .when(active, |button| button.text_color(c.primary))
+                        .on_click(move |_, window, cx| {
+                            if let Some(view) = weak.upgrade() {
+                                view.update(cx, |this, cx| {
+                                    this.toggle_stock_search(leaf_id_search.clone(), window, cx);
+                                });
+                            }
+                        }),
+                );
+            }
         }
 
-        if leaf.kind.is_market() {
+        if leaf.kind.is_market() && show_actions {
             let weak = cx.weak_entity();
             let leaf_id_refresh = leaf.id.clone();
             header = header.child(
@@ -618,7 +644,7 @@ impl WorkspaceView {
                             }
                         }),
                 );
-            } else {
+            } else if show_actions {
                 let has_stock = self.active_stock.read(cx).stock.is_some();
                 header = header.child(
                     Button::new(SharedString::from(format!("pane-pin-{leaf_id}")))
@@ -649,15 +675,7 @@ impl WorkspaceView {
             }
         }
 
-        let chat_taken = self
-            .layout_model
-            .read(cx)
-            .active_leaves()
-            .iter()
-            .any(|item| item.id != leaf.id && item.kind == PaneKind::Chat);
-        header = header.child(self.kind_switcher(&leaf.id, &layout.id, leaf.kind, chat_taken, cx));
-
-        {
+        if show_actions || maximized {
             let weak = cx.weak_entity();
             let leaf_id_max = leaf.id.clone();
             header = header.child(
@@ -774,6 +792,15 @@ impl WorkspaceView {
                 );
         }
 
+        // 换内容是常驻入口，永远在最右：鼠标进出时它不会跟着浮动。
+        let chat_taken = self
+            .layout_model
+            .read(cx)
+            .active_leaves()
+            .iter()
+            .any(|item| item.id != leaf.id && item.kind == PaneKind::Chat);
+        header = header.child(self.kind_switcher(&leaf.id, &layout.id, leaf.kind, chat_taken, cx));
+
         let search_bar = if self.stock_search_leaf.as_deref() == Some(leaf.id.as_str()) {
             let hits = self.stock_search_results.clone();
             let error = self.stock_search_error.clone();
@@ -865,8 +892,22 @@ impl WorkspaceView {
 
         let weak_frame = cx.weak_entity();
         let leaf_id_frame = leaf.id.clone();
+        let leaf_id_hover = leaf.id.clone();
         v_flex()
             .id(SharedString::from(format!("pane-frame-{}", leaf.id)))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                let next = if *hovered {
+                    Some(leaf_id_hover.clone())
+                } else if this.hovered_pane.as_deref() == Some(leaf_id_hover.as_str()) {
+                    None
+                } else {
+                    return;
+                };
+                if this.hovered_pane != next {
+                    this.hovered_pane = next;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 if let Some(view) = weak_frame.upgrade() {
                     let leaf_id = leaf_id_frame.clone();
