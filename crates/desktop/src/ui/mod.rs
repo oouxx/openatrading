@@ -1,11 +1,12 @@
 pub mod chat;
 pub mod common;
+pub mod kline_chart;
 pub mod market;
 pub mod roles;
 pub mod settings;
 pub mod shell;
 pub mod stock_detail;
 pub mod streams;
+pub mod table_cols;
 pub mod watchlist;
 pub mod workspace;
-pub mod kline_chart;

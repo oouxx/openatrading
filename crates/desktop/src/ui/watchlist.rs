@@ -36,6 +36,9 @@ struct WatchItem {
     added_at: String,
 }
 
+/// 自选表最后一列的删除按钮宽度：固定，不参与列宽拖动。
+const WATCH_DELETE_COL: f32 = 36.;
+
 #[derive(Clone, Debug)]
 struct SearchItem {
     code: String,
@@ -612,6 +615,16 @@ impl WatchlistView {
             }
         });
         let weak = cx.weak_entity();
+        let cols = common::TableCols::new(
+            "watchlist-table",
+            &[
+                ("名称 / 代码", 0.0),
+                ("最新价", 86.),
+                ("涨跌幅", 86.),
+                ("总市值", 100.),
+                ("流通市值", 100.),
+            ],
+        );
         let mut rows: Vec<TableRow> = Vec::new();
         for item in filtered {
             let quote = self.quotes.get(&item.code).cloned();
@@ -647,10 +660,10 @@ impl WatchlistView {
             let first_content = v_flex()
                 .min_w_0()
                 .gap(px(1.))
-                .child(div().text_sm().child(item.name.clone()))
+                .child(div().text_xs().child(item.name.clone()))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(11.))
                         .text_color(c.muted_fg)
                         .child(item.code.clone()),
                 );
@@ -665,49 +678,52 @@ impl WatchlistView {
                 common::cell_clickable(
                     SharedString::from(format!("watch-{}-price", item.code)),
                     div()
-                        .text_sm()
+                        .text_xs()
                         .text_color(c.pct(pct))
                         .child(format::fmt_price(price)),
-                    86.,
+                    cols.w(1),
                     true,
                     make_handler(),
                 ),
                 common::cell_clickable(
                     SharedString::from(format!("watch-{}-pct", item.code)),
                     div()
-                        .text_sm()
+                        .text_xs()
                         .text_color(c.pct(pct))
                         .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
-                    86.,
+                    cols.w(2),
                     true,
                     make_handler(),
                 ),
                 common::cell_clickable(
                     SharedString::from(format!("watch-{}-mv", item.code)),
-                    div().text_sm().child(format::fmt_compact(mv)),
-                    100.,
+                    div().text_xs().child(format::fmt_compact(mv)),
+                    cols.w(3),
                     true,
                     make_handler(),
                 ),
                 common::cell_clickable(
                     SharedString::from(format!("watch-{}-cv", item.code)),
-                    div().text_sm().child(format::fmt_compact(cv)),
-                    100.,
+                    div().text_xs().child(format::fmt_compact(cv)),
+                    cols.w(4),
                     true,
                     make_handler(),
                 ),
-                TableCell::new().w(px(36.)).child(
-                    Button::new(SharedString::from(format!("del-watch-{}", item.code)))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Trash)
-                        .on_click(cx.listener({
-                            let code = item.code.clone();
-                            move |this, _, _, cx| {
-                                this.remove_item(code.clone(), cx);
-                            }
-                        })),
-                ),
+                TableCell::new()
+                    .w(px(WATCH_DELETE_COL))
+                    .min_w(px(WATCH_DELETE_COL))
+                    .child(
+                        Button::new(SharedString::from(format!("del-watch-{}", item.code)))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Trash)
+                            .on_click(cx.listener({
+                                let code = item.code.clone();
+                                move |this, _, _, cx| {
+                                    this.remove_item(code.clone(), cx);
+                                }
+                            })),
+                    ),
             ];
             let mut row = common::table_row(
                 SharedString::from(format!("watch-{}", item.code)),
@@ -719,7 +735,7 @@ impl WatchlistView {
             }
             rows.push(row);
         }
-        let sort_head = |label: &'static str, field: &'static str, width: f32| {
+        let sort_head = |label: &'static str, field: &'static str, ix: usize| {
             let active = self.watch_sort_field == field;
             let arrow = if active {
                 if self.watch_sort_desc {
@@ -730,7 +746,10 @@ impl WatchlistView {
             } else {
                 " ↕"
             };
-            TableHead::new().w(px(width)).text_right().child(
+            cols.head_with(
+                ix,
+                c,
+                weak.clone(),
                 Button::new(SharedString::from(format!("watch-sort-{field}")))
                     .ghost()
                     .xsmall()
@@ -748,15 +767,21 @@ impl WatchlistView {
         };
         let header = TableHeader::new().child(
             TableRow::new()
-                .child(TableHead::new().child("名称 / 代码"))
-                .child(sort_head("最新价", "price", 86.))
-                .child(sort_head("涨跌幅", "change", 86.))
-                .child(sort_head("总市值", "market_value", 100.))
-                .child(sort_head("流通市值", "circulation_value", 100.))
-                .child(TableHead::new().w(px(36.))),
+                .child(cols.head(0, c, weak.clone()))
+                .child(sort_head("最新价", "price", 1))
+                .child(sort_head("涨跌幅", "change", 2))
+                .child(sort_head("总市值", "market_value", 3))
+                .child(sort_head("流通市值", "circulation_value", 4))
+                .child(
+                    TableHead::new()
+                        .w(px(WATCH_DELETE_COL))
+                        .min_w(px(WATCH_DELETE_COL)),
+                ),
         );
         let table = Table::new()
             .id("watchlist-table")
+            .small()
+            .min_w(px(cols.min_width() + WATCH_DELETE_COL))
             .child(header)
             .child(common::table_body(rows));
         v_flex()
@@ -768,7 +793,7 @@ impl WatchlistView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scrollbar()
+                    .overflow_scrollbar()
                     .child(table),
             )
             .into_any_element()
@@ -825,9 +850,9 @@ impl Render for WatchlistView {
             .child(
                 h_flex()
                     .w_full()
-                    .px(px(20.))
-                    .pt(if self.embedded { px(12.) } else { px(0.) })
-                    .pb(px(10.))
+                    .px(if self.embedded { px(12.) } else { px(20.) })
+                    .pt(if self.embedded { px(8.) } else { px(0.) })
+                    .pb(if self.embedded { px(6.) } else { px(10.) })
                     .items_center()
                     .gap(px(10.))
                     .child(div().flex_1().min_w_0().child(self.render_search_box(cx)))

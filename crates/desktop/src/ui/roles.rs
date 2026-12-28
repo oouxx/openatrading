@@ -24,7 +24,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     tab::{Tab, TabBar},
-    table::{Table, TableCell, TableRow},
+    table::{TableCell, TableRow},
     v_flex, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use gpui_kit::*;
@@ -1020,9 +1020,9 @@ impl RolesView {
         let selected = self.selected.clone();
         h_flex()
             .w_full()
-            .px(px(20.))
-            .pt(px(18.))
-            .pb(px(10.))
+            .px(px(12.))
+            .pt(px(12.))
+            .pb(px(6.))
             .gap(px(10.))
             .items_center()
             .flex_wrap()
@@ -1285,6 +1285,17 @@ impl RolesView {
         let weak = cx.weak_entity();
 
         if self.role_tab == RoleTab::Positions {
+            let cols = common::TableCols::new(
+                "positions-table",
+                &[
+                    ("名称 / 代码", 0.0),
+                    ("持仓 / 可卖", 104.),
+                    ("成本 / 现价", 108.),
+                    ("市值", 100.),
+                    ("浮动盈亏", 130.),
+                    ("入场日期", 96.),
+                ],
+            );
             let mut pos_rows: Vec<TableRow> = Vec::new();
             for (idx, p) in self.positions.iter().enumerate() {
                 let symbol = js(p, "symbol").to_string();
@@ -1314,10 +1325,12 @@ impl RolesView {
                         });
                     }
                 };
-                let first = v_flex()
-                    .min_w_0()
-                    .child(div().text_sm().child(name))
-                    .child(div().text_xs().text_color(c.muted_fg).child(symbol.clone()));
+                let first = v_flex().min_w_0().child(div().text_xs().child(name)).child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(c.muted_fg)
+                        .child(symbol.clone()),
+                );
                 let cells = vec![
                     common::cell_clickable(
                         SharedString::from(format!("pos-{idx}-name")),
@@ -1326,55 +1339,54 @@ impl RolesView {
                         false,
                         handler,
                     ),
-                    TableCell::new().w(px(104.)).child(
+                    common::cell_box(cols.w(1)).child(
                         v_flex()
                             .gap(px(1.))
-                            .child(div().text_sm().child(format!("{shares:.0}")))
+                            .child(div().text_xs().child(format!("{shares:.0}")))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(11.))
                                     .text_color(c.muted_fg)
                                     .child(format!("可卖 {available:.0}")),
                             ),
                     ),
-                    TableCell::new().w(px(108.)).child(
+                    common::cell_box(cols.w(2)).child(
                         v_flex()
                             .gap(px(1.))
-                            .child(div().text_sm().child(format!("{cost:.2}")))
+                            .child(div().text_xs().child(format!("{cost:.2}")))
                             .child(
-                                div().text_xs().text_color(c.pct(pct)).child(
+                                div().text_size(px(11.)).text_color(c.pct(pct)).child(
                                     last.map(|v| format!("{v:.2}"))
                                         .unwrap_or_else(|| "—".into()),
                                 ),
                             ),
                     ),
-                    common::cell_text(format::fmt_compact(mv), c.fg, 100., true),
-                    TableCell::new().w(px(130.)).child(
+                    common::cell_text(format::fmt_compact(mv), c.fg, cols.w(3), true),
+                    common::cell_box(cols.w(4)).child(
                         v_flex()
                             .items_end()
                             .gap(px(1.))
                             .child(
-                                div().text_sm().text_color(c.pct(pnl)).child(
+                                div().text_xs().text_color(c.pct(pnl)).child(
                                     pnl.map(format::fmt_signed_money)
                                         .unwrap_or_else(|| "—".into()),
                                 ),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(11.))
                                     .text_color(c.pct(pct))
                                     .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
                             ),
                     ),
-                    TableCell::new().w(px(96.)).child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child(if opened.is_empty() {
+                    common::cell_box(cols.w(5)).child(
+                        div().text_size(px(11.)).text_color(c.muted_fg).child(
+                            if opened.is_empty() {
                                 "—".into()
                             } else {
                                 opened
-                            }),
+                            },
+                        ),
                     ),
                 ];
                 pos_rows.push(common::table_row(
@@ -1397,33 +1409,34 @@ impl RolesView {
             body.push(
                 GroupBox::new()
                     .outline()
+                    .gap_1()
                     .title(section_title("持仓", c))
                     .content_style(StyleRefinement::default().p_0())
-                    .child(
-                        Table::new()
-                            .id("positions-table")
-                            .child(common::table_header(&[
-                                ("名称 / 代码", 0.0),
-                                ("持仓 / 可卖", 104.),
-                                ("成本 / 现价", 108.),
-                                ("市值", 100.),
-                                ("浮动盈亏", 130.),
-                                ("入场日期", 96.),
-                            ]))
-                            .child(common::table_body(pos_rows)),
-                    )
+                    .child(cols.view(c, pos_rows, weak.clone()))
                     .into_any_element(),
             );
         }
 
         if self.role_tab == RoleTab::Trades {
+            let cols = common::TableCols::new(
+                "trades-table",
+                &[
+                    ("时间", 112.),
+                    ("名称 / 代码", 0.0),
+                    ("方向", 54.),
+                    ("价格", 80.),
+                    ("股数", 76.),
+                    ("成本价", 80.),
+                    ("已实现盈亏", 108.),
+                ],
+            );
             let mut trade_rows: Vec<TableRow> = Vec::new();
             for (idx, t) in self.trades.iter().enumerate() {
                 let side = js(t, "side");
                 let pnl = t.get("realized_pnl").and_then(Value::as_f64);
                 let cost = t.get("cost_price").and_then(Value::as_f64);
                 let cells = vec![
-                    trade_time_cell(js(t, "traded_at"), c),
+                    trade_time_cell(js(t, "traded_at"), cols.w(0), c),
                     common::cell_stacked(
                         js(t, "stock_name").to_string(),
                         js(t, "symbol").to_string(),
@@ -1434,7 +1447,7 @@ impl RolesView {
                     common::cell_text(
                         if side == "buy" { "买入" } else { "卖出" },
                         if side == "buy" { c.up } else { c.down },
-                        54.,
+                        cols.w(2),
                         false,
                     ),
                     common::cell_text(
@@ -1443,7 +1456,7 @@ impl RolesView {
                             t.get("price").and_then(Value::as_f64).unwrap_or(0.)
                         ),
                         c.fg,
-                        80.,
+                        cols.w(3),
                         true,
                     ),
                     common::cell_text(
@@ -1452,21 +1465,21 @@ impl RolesView {
                             t.get("shares").and_then(Value::as_f64).unwrap_or(0.)
                         ),
                         c.fg,
-                        76.,
+                        cols.w(4),
                         true,
                     ),
                     common::cell_text(
                         cost.map(|v| format!("{v:.2}"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        80.,
+                        cols.w(5),
                         true,
                     ),
                     common::cell_text(
                         pnl.map(format::fmt_signed_money)
                             .unwrap_or_else(|| "—".into()),
                         c.pct(pnl),
-                        108.,
+                        cols.w(6),
                         true,
                     ),
                 ];
@@ -1490,78 +1503,78 @@ impl RolesView {
             body.push(
                 GroupBox::new()
                     .outline()
+                    .gap_1()
                     .title(section_title("成交流水", c))
                     .content_style(StyleRefinement::default().p_0())
-                    .child(
-                        Table::new()
-                            .id("trades-table")
-                            .child(common::table_header(&[
-                                ("时间", 112.),
-                                ("名称 / 代码", 0.0),
-                                ("方向", 54.),
-                                ("价格", 80.),
-                                ("股数", 76.),
-                                ("成本价", 80.),
-                                ("已实现盈亏", 108.),
-                            ]))
-                            .child(common::table_body(trade_rows)),
-                    )
+                    .child(cols.view(c, trade_rows, weak.clone()))
                     .into_any_element(),
             );
         }
 
         if self.role_tab == RoleTab::Closed {
+            let cols = common::TableCols::new(
+                "closed-table",
+                &[
+                    ("平仓时间", 112.),
+                    ("名称 / 代码", 0.0),
+                    ("成本 / 卖出", 108.),
+                    ("股数", 76.),
+                    ("已实现盈亏", 130.),
+                ],
+            );
             let mut closed_rows: Vec<TableRow> = Vec::new();
             for (idx, h) in self.closed.iter().enumerate() {
                 let pnl = h.get("realized_pnl").and_then(Value::as_f64);
                 let pct = h.get("realized_pct").and_then(Value::as_f64);
-                let cells = vec![
-                    trade_time_cell(js(h, "closed_at"), c),
-                    common::cell_stacked(
-                        js(h, "stock_name").to_string(),
-                        js(h, "symbol").to_string(),
-                        None,
-                        c.fg,
-                        c.muted_fg,
-                    ),
-                    TableCell::new().w(px(108.)).child(
-                        v_flex()
-                            .items_end()
-                            .child(div().text_sm().child(format!(
-                                "{:.2}",
-                                h.get("cost_price").and_then(Value::as_f64).unwrap_or(0.)
-                            )))
-                            .child(div().text_xs().text_color(c.muted_fg).child(format!(
-                                "{:.2}",
-                                h.get("exit_price").and_then(Value::as_f64).unwrap_or(0.)
-                            ))),
-                    ),
-                    common::cell_text(
-                        format!(
-                            "{:.0}",
-                            h.get("shares").and_then(Value::as_f64).unwrap_or(0.)
+                let cells =
+                    vec![
+                        trade_time_cell(js(h, "closed_at"), cols.w(0), c),
+                        common::cell_stacked(
+                            js(h, "stock_name").to_string(),
+                            js(h, "symbol").to_string(),
+                            None,
+                            c.fg,
+                            c.muted_fg,
                         ),
-                        c.fg,
-                        76.,
-                        true,
-                    ),
-                    TableCell::new().w(px(130.)).child(
-                        v_flex()
-                            .items_end()
-                            .child(
-                                div().text_sm().text_color(c.pct(pnl)).child(
-                                    pnl.map(format::fmt_signed_money)
-                                        .unwrap_or_else(|| "—".into()),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c.pct(pct))
-                                    .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                        common::cell_box(cols.w(2)).child(
+                            v_flex()
+                                .items_end()
+                                .child(div().text_xs().child(format!(
+                                    "{:.2}",
+                                    h.get("cost_price").and_then(Value::as_f64).unwrap_or(0.)
+                                )))
+                                .child(div().text_size(px(11.)).text_color(c.muted_fg).child(
+                                    format!(
+                                        "{:.2}",
+                                        h.get("exit_price").and_then(Value::as_f64).unwrap_or(0.)
+                                    ),
+                                )),
+                        ),
+                        common::cell_text(
+                            format!(
+                                "{:.0}",
+                                h.get("shares").and_then(Value::as_f64).unwrap_or(0.)
                             ),
-                    ),
-                ];
+                            c.fg,
+                            cols.w(3),
+                            true,
+                        ),
+                        common::cell_box(cols.w(4)).child(
+                            v_flex()
+                                .items_end()
+                                .child(
+                                    div().text_xs().text_color(c.pct(pnl)).child(
+                                        pnl.map(format::fmt_signed_money)
+                                            .unwrap_or_else(|| "—".into()),
+                                    ),
+                                )
+                                .child(
+                                    div().text_size(px(11.)).text_color(c.pct(pct)).child(
+                                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+                                    ),
+                                ),
+                        ),
+                    ];
                 closed_rows.push(common::table_row(
                     SharedString::from(format!("closed-{idx}")),
                     c.hover,
@@ -1582,20 +1595,10 @@ impl RolesView {
             body.push(
                 GroupBox::new()
                     .outline()
+                    .gap_1()
                     .title(section_title("平仓记录", c))
                     .content_style(StyleRefinement::default().p_0())
-                    .child(
-                        Table::new()
-                            .id("closed-table")
-                            .child(common::table_header(&[
-                                ("平仓时间", 112.),
-                                ("名称 / 代码", 0.0),
-                                ("成本 / 卖出", 108.),
-                                ("股数", 76.),
-                                ("已实现盈亏", 130.),
-                            ]))
-                            .child(common::table_body(closed_rows)),
-                    )
+                    .child(cols.view(c, closed_rows, weak.clone()))
                     .into_any_element(),
             );
         }
@@ -1610,9 +1613,9 @@ impl RolesView {
                 v_flex()
                     .w_full()
                     .flex_shrink_0()
-                    .p(px(20.))
-                    .pb(px(8.))
-                    .gap(px(12.))
+                    .p(px(12.))
+                    .pb(px(6.))
+                    .gap(px(8.))
                     .when_some(self.data_error.clone(), |this, err| {
                         this.child(div().text_xs().text_color(c.danger).child(err))
                     })
@@ -1624,10 +1627,10 @@ impl RolesView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scrollbar()
-                    .px(px(20.))
-                    .pb(px(20.))
-                    .gap(px(12.))
+                    .overflow_scrollbar()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .gap(px(8.))
                     .children(body),
             )
             .into_any_element()
@@ -2839,19 +2842,19 @@ fn sell_share_options(sellable: f64) -> Vec<(&'static str, f64)> {
     out
 }
 
-fn trade_time_cell(value: &str, c: Palette) -> TableCell {
+fn trade_time_cell(value: &str, width: f32, c: Palette) -> TableCell {
     let formatted = format::format_trade_time(value);
     let (date, time) = formatted
         .split_once(' ')
         .map(|(date, time)| (date.to_string(), time.to_string()))
         .unwrap_or_else(|| (formatted, String::new()));
-    TableCell::new().w(px(112.)).flex_shrink_0().child(
+    common::cell_box(width).child(
         v_flex()
             .min_w_0()
             .gap(px(1.))
-            .child(div().text_sm().text_color(c.muted_fg).child(date))
+            .child(div().text_xs().text_color(c.muted_fg).child(date))
             .when(!time.is_empty(), |this| {
-                this.child(div().text_xs().text_color(c.muted_fg).child(time))
+                this.child(div().text_size(px(11.)).text_color(c.muted_fg).child(time))
             }),
     )
 }

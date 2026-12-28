@@ -26,7 +26,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
     tab::{Tab, TabBar},
-    table::{Table, TableCell, TableRow},
+    table::{TableCell, TableRow},
     tooltip::Tooltip,
     v_flex, Disableable as _, Sizable as _, StyledExt as _,
 };
@@ -40,6 +40,7 @@ use crate::theme::{palette, Palette};
 use crate::ui::common;
 use crate::ui::stock_detail::StockDetailView;
 use crate::ui::streams::normalize_symbol;
+use crate::ui::table_cols;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TabKey {
@@ -1043,13 +1044,25 @@ impl MarketView {
     fn render_limit_up(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
         let pool = self.strong_pool;
+        let cols = common::TableCols::new(
+            "strong-table",
+            &[
+                ("名称 / 代码", 0.0),
+                ("现价", 78.),
+                ("涨幅", 78.),
+                ("连板", 60.),
+                ("换手", 72.),
+                ("总市值", 92.),
+                ("炸板", 58.),
+            ],
+        );
         let controls = h_flex()
             .w_full()
             .gap(px(8.))
             .items_center()
             .flex_wrap()
-            .px(px(20.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .child(
                 ToggleGroup::new("strong-pool")
                     .small()
@@ -1124,32 +1137,32 @@ impl MarketView {
                     Some(reason)
                 },
                 vec![
-                    (format::fmt_price(price), c.pct(pct), 78.),
+                    (format::fmt_price(price), c.pct(pct), cols.w(1)),
                     (
                         pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                         c.pct(pct),
-                        78.,
+                        cols.w(2),
                     ),
                     (
                         days.map(|d| format!("{d:.0}板"))
                             .unwrap_or_else(|| "—".into()),
                         if days.unwrap_or(0.) >= 2. { c.up } else { c.fg },
-                        60.,
+                        cols.w(3),
                     ),
                     (
                         turnover
                             .map(|v| format!("{v:.1}%"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        72.,
+                        cols.w(4),
                     ),
-                    (format::fmt_compact(capital), c.fg, 92.),
+                    (format::fmt_compact(capital), c.fg, cols.w(5)),
                     (
                         breaks
                             .map(|v| format!("{v:.0}"))
                             .unwrap_or_else(|| "—".into()),
                         c.muted_fg,
-                        58.,
+                        cols.w(6),
                     ),
                 ],
                 c,
@@ -1158,19 +1171,7 @@ impl MarketView {
         v_flex()
             .size_full()
             .child(controls)
-            .child(scroll_table(table_view(
-                "strong-table",
-                &[
-                    ("名称 / 代码", 0.0),
-                    ("现价", 78.),
-                    ("涨幅", 78.),
-                    ("连板", 60.),
-                    ("换手", 72.),
-                    ("总市值", 92.),
-                    ("炸板", 58.),
-                ],
-                rows,
-            )))
+            .child(scroll_table(cols.view(c, rows, weak)))
             .into_any_element()
     }
 
@@ -1555,6 +1556,27 @@ impl MarketView {
             );
         } else {
             let weak = cx.weak_entity();
+            let ladder_cols = common::TableCols::new(
+                "promo-ladder-table",
+                &[
+                    ("名称 / 代码", 0.),
+                    ("昨板→今板", 104.),
+                    ("换手率", 70.),
+                    ("流通市值", 86.),
+                    ("状态", 54.),
+                ],
+            );
+            let first_cols = common::TableCols::new(
+                "promo-first-table",
+                &[
+                    ("名称 / 代码", 0.),
+                    ("现价", 72.),
+                    ("涨跌幅", 76.),
+                    ("换手率", 70.),
+                    ("流通市值", 86.),
+                    ("板块", 0.),
+                ],
+            );
             if !ladder.is_empty() {
                 let mut ladder_rows: Vec<AnyElement> = Vec::new();
                 for row in &ladder {
@@ -1660,32 +1682,27 @@ impl MarketView {
                                 &item.symbol,
                                 None,
                                 vec![
-                                    (board_text, pct_color, 104.),
+                                    (board_text, pct_color, ladder_cols.w(1)),
                                     (
                                         item.turnover
                                             .map(|v| format!("{v:.2}%"))
                                             .unwrap_or_else(|| "—".into()),
                                         c.fg,
-                                        70.,
+                                        ladder_cols.w(2),
                                     ),
-                                    (format::fmt_compact(item.capital), c.fg, 86.),
-                                    (status_text.into(), pct_color, 54.),
+                                    (format::fmt_compact(item.capital), c.fg, ladder_cols.w(3)),
+                                    (status_text.into(), pct_color, ladder_cols.w(4)),
                                 ],
                                 c,
                             ));
                         }
-                        card =
-                            card.child(div().w_full().px(px(12.)).pb(px(10.)).child(table_view(
-                                "promo-ladder-table",
-                                &[
-                                    ("名称 / 代码", 0.),
-                                    ("昨板→今板", 104.),
-                                    ("换手率", 70.),
-                                    ("流通市值", 86.),
-                                    ("状态", 54.),
-                                ],
+                        card = card.child(
+                            div().w_full().px(px(8.)).pb(px(6.)).child(ladder_cols.view(
+                                c,
                                 detail_rows,
-                            )));
+                                weak.clone(),
+                            )),
+                        );
                     }
                     ladder_rows.push(card.into_any_element());
                 }
@@ -1755,20 +1772,20 @@ impl MarketView {
                         &item.symbol,
                         None,
                         vec![
-                            (format::fmt_price(item.price), c.fg, 72.),
+                            (format::fmt_price(item.price), c.fg, first_cols.w(1)),
                             (
                                 item.pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                                 pct_color,
-                                76.,
+                                first_cols.w(2),
                             ),
                             (
                                 item.turnover
                                     .map(|v| format!("{v:.2}%"))
                                     .unwrap_or_else(|| "—".into()),
                                 c.fg,
-                                70.,
+                                first_cols.w(3),
                             ),
-                            (format::fmt_compact(item.capital), c.fg, 86.),
+                            (format::fmt_compact(item.capital), c.fg, first_cols.w(4)),
                             (
                                 if item.reason.is_empty() {
                                     "—".into()
@@ -1776,7 +1793,7 @@ impl MarketView {
                                     item.reason.clone()
                                 },
                                 c.muted_fg,
-                                0.,
+                                first_cols.w(5),
                             ),
                         ],
                         c,
@@ -1819,18 +1836,7 @@ impl MarketView {
                                 .border_1()
                                 .border_color(c.border)
                                 .bg(c.surface)
-                                .child(table_view(
-                                    "promo-first-table",
-                                    &[
-                                        ("名称 / 代码", 0.),
-                                        ("现价", 72.),
-                                        ("涨跌幅", 76.),
-                                        ("换手率", 70.),
-                                        ("流通市值", 86.),
-                                        ("板块", 0.),
-                                    ],
-                                    rows,
-                                )),
+                                .child(first_cols.view(c, rows, weak.clone())),
                         )
                         .into_any_element(),
                 );
@@ -1840,8 +1846,8 @@ impl MarketView {
         div()
             .id("promotion-scroll")
             .size_full()
-            .overflow_y_scrollbar()
-            .child(v_flex().w_full().p(px(16.)).gap(px(12.)).children(content))
+            .overflow_scrollbar()
+            .child(v_flex().w_full().p(px(12.)).gap(px(8.)).children(content))
             .into_any_element()
     }
 
@@ -1954,8 +1960,8 @@ impl MarketView {
         let controls = h_flex()
             .w_full()
             .gap(px(6.))
-            .px(px(20.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .child(
                 ToggleGroup::new("plate-type")
                     .small()
@@ -2036,8 +2042,8 @@ impl MarketView {
                         .w_full()
                         .gap(px(8.))
                         .items_center()
-                        .px(px(14.))
-                        .py(px(8.))
+                        .px(px(10.))
+                        .py(px(5.))
                         .border_b_1()
                         .border_color(c.hairline)
                         .cursor_pointer()
@@ -2092,9 +2098,9 @@ impl MarketView {
                 .bg(c.elevated)
                 .child(
                     div()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .text_sm()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .text_xs()
                         .font_medium()
                         .child(title),
                 )
@@ -2104,9 +2110,9 @@ impl MarketView {
         let cols = h_flex()
             .flex_1()
             .min_h_0()
-            .gap(px(12.))
-            .px(px(20.))
-            .pb(px(16.))
+            .gap(px(8.))
+            .px(px(12.))
+            .pb(px(12.))
             .child(column("领涨板块", gainers))
             .child(column("领跌板块", losers));
         v_flex()
@@ -2124,8 +2130,8 @@ impl MarketView {
             .w_full()
             .gap(px(8.))
             .items_center()
-            .px(px(20.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .child(
                 Button::new("plate-detail-back")
                     .ghost()
@@ -2162,7 +2168,7 @@ impl MarketView {
                 .child(
                     v_flex()
                         .flex_1()
-                        .p(px(20.))
+                        .p(px(12.))
                         .gap(px(8.))
                         .child(
                             div()
@@ -2203,6 +2209,17 @@ impl MarketView {
                 .into_any_element();
         }
         let weak = cx.weak_entity();
+        let cols = common::TableCols::new(
+            "plate-detail-table",
+            &[
+                ("名称 / 代码", 0.0),
+                ("最新价", 76.),
+                ("涨跌幅", 78.),
+                ("换手", 68.),
+                ("总市值", 88.),
+                ("流通市值", 92.),
+            ],
+        );
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, item) in stocks.iter().enumerate() {
             let symbol = s(item, "symbol").to_string();
@@ -2217,24 +2234,32 @@ impl MarketView {
                 &symbol,
                 None,
                 vec![
-                    (format::fmt_price(num(item, "last_px")), c.pct(pct), 76.),
+                    (
+                        format::fmt_price(num(item, "last_px")),
+                        c.pct(pct),
+                        cols.w(1),
+                    ),
                     (
                         pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                         c.pct(pct),
-                        78.,
+                        cols.w(2),
                     ),
                     (
                         num(item, "turnover_ratio")
                             .map(|v| format!("{v:.2}%"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        68.,
+                        cols.w(3),
                     ),
-                    (format::fmt_compact(num(item, "market_value")), c.fg, 88.),
+                    (
+                        format::fmt_compact(num(item, "market_value")),
+                        c.fg,
+                        cols.w(4),
+                    ),
                     (
                         format::fmt_compact(num(item, "circulation_value")),
                         c.fg,
-                        92.,
+                        cols.w(5),
                     ),
                 ],
                 c,
@@ -2243,31 +2268,31 @@ impl MarketView {
         v_flex()
             .size_full()
             .child(header)
-            .child(scroll_table(table_view(
-                "plate-detail-table",
-                &[
-                    ("名称 / 代码", 0.0),
-                    ("最新价", 76.),
-                    ("涨跌幅", 78.),
-                    ("换手", 68.),
-                    ("总市值", 88.),
-                    ("流通市值", 92.),
-                ],
-                rows,
-            )))
+            .child(scroll_table(cols.view(c, rows, weak)))
             .into_any_element()
     }
 
     fn render_board_flow(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
+        let cols = common::TableCols::new(
+            "board-flow-table",
+            &[
+                ("板块", 0.0),
+                ("涨跌幅", 84.),
+                ("主力净额", 100.),
+                ("净占比", 78.),
+                ("涨/跌", 84.),
+                ("领涨股", 220.),
+            ],
+        );
         let kind = self.board_flow_kind;
         let order = self.board_flow_order;
         let controls = h_flex()
             .w_full()
             .gap(px(8.))
             .items_center()
-            .px(px(20.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .child(
                 ToggleGroup::new("board-kind")
                     .small()
@@ -2345,13 +2370,13 @@ impl MarketView {
                 common::cell_text(
                     pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                     c.pct(pct),
-                    84.,
+                    cols.w(1),
                     true,
                 ),
                 common::cell_text(
                     format::fmt_yuan_compact(net.unwrap_or(0.)),
                     c.pct(net),
-                    100.,
+                    cols.w(2),
                     true,
                 ),
                 common::cell_text(
@@ -2359,17 +2384,17 @@ impl MarketView {
                         .map(|r| format!("{r:.2}%"))
                         .unwrap_or_else(|| "—".into()),
                     c.pct(ratio),
-                    78.,
+                    cols.w(3),
                     true,
                 ),
-                common::cell_text(format!("{rise:.0}/{fall:.0}"), c.muted_fg, 84., true),
-                TableCell::new().w(px(220.)).child(
+                common::cell_text(format!("{rise:.0}/{fall:.0}"), c.muted_fg, cols.w(4), true),
+                common::cell_box(cols.w(5)).child(
                     div()
                         .w_full()
                         .min_w_0()
                         .truncate()
                         .text_right()
-                        .text_sm()
+                        .text_xs()
                         .text_color(c.pct(leader_pct))
                         .child(if leader.is_empty() {
                             "—".to_string()
@@ -2387,26 +2412,14 @@ impl MarketView {
                 cells,
             ));
         }
+        let table = cols.view(c, rows, cx.weak_entity());
         v_flex()
             .size_full()
             .child(controls)
             .when(items.is_empty(), |this| {
                 this.child(empty_hint("暂无板块资金数据"))
             })
-            .when(!items.is_empty(), |this| {
-                this.child(scroll_table(table_view(
-                    "board-flow-table",
-                    &[
-                        ("板块", 0.0),
-                        ("涨跌幅", 84.),
-                        ("主力净额", 100.),
-                        ("净占比", 78.),
-                        ("涨/跌", 84.),
-                        ("领涨股", 220.),
-                    ],
-                    rows,
-                )))
-            })
+            .when(!items.is_empty(), |this| this.child(scroll_table(table)))
             .into_any_element()
     }
 
@@ -2483,6 +2496,17 @@ impl MarketView {
 
     fn render_stock_ranking(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
+        let cols = common::TableCols::new(
+            "stock-rank-table",
+            &[
+                ("名称 / 代码", 0.0),
+                ("现价", 74.),
+                ("涨跌幅", 78.),
+                ("换手", 68.),
+                ("总市值", 88.),
+                ("流通市值", 92.),
+            ],
+        );
         let order = self.stock_rank_order;
         let market = self.stock_rank_market;
         let exclude_st = self.stock_rank_exclude_st;
@@ -2490,8 +2514,8 @@ impl MarketView {
             .w_full()
             .flex_wrap()
             .gap(px(8.))
-            .px(px(20.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .items_center()
             .child(
                 ToggleGroup::new("rank-order")
@@ -2594,33 +2618,34 @@ impl MarketView {
                 &symbol_display,
                 None,
                 vec![
-                    (format::fmt_price(num(item, "price")), c.pct(pct), 74.),
+                    (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(1)),
                     (
                         pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                         c.pct(pct),
-                        78.,
+                        cols.w(2),
                     ),
                     (
                         num(item, "turnover_rate")
                             .map(|v| format!("{v:.2}%"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        68.,
+                        cols.w(3),
                     ),
                     (
                         format::fmt_compact(num(item, "total_market_cap")),
                         c.fg,
-                        88.,
+                        cols.w(4),
                     ),
                     (
                         format::fmt_compact(num(item, "float_market_cap")),
                         c.fg,
-                        92.,
+                        cols.w(5),
                     ),
                 ],
                 c,
             ));
         }
+        let table = cols.view(c, rows, weak);
         let next_offset = self
             .data
             .get(&TabKey::StockRanking)
@@ -2654,29 +2679,15 @@ impl MarketView {
                             this.maybe_load_more_stock_ranking(cx);
                         }))
                         .child(
-                            v_flex()
-                                .w_full()
-                                .child(table_view(
-                                    "stock-rank-table",
-                                    &[
-                                        ("名称 / 代码", 0.0),
-                                        ("现价", 74.),
-                                        ("涨跌幅", 78.),
-                                        ("换手", 68.),
-                                        ("总市值", 88.),
-                                        ("流通市值", 92.),
-                                    ],
-                                    rows,
-                                ))
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .justify_center()
-                                        .py(px(10.))
-                                        .text_xs()
-                                        .text_color(c.muted_fg)
-                                        .child(footer_text),
-                                ),
+                            v_flex().w_full().child(table).child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_center()
+                                    .py(px(6.))
+                                    .text_xs()
+                                    .text_color(c.muted_fg)
+                                    .child(footer_text),
+                            ),
                         )
                         .vertical_scrollbar(&self.stock_rank_scroll),
                 )
@@ -2810,8 +2821,8 @@ impl MarketView {
         if self.stock_flow_detail_loading {
             return v_flex()
                 .size_full()
-                .p(px(16.))
-                .gap(px(12.))
+                .p(px(12.))
+                .gap(px(8.))
                 .child(header)
                 .child(common::loading_state("加载资金流历史…", cx))
                 .into_any_element();
@@ -2829,8 +2840,8 @@ impl MarketView {
             );
             return v_flex()
                 .size_full()
-                .p(px(16.))
-                .gap(px(12.))
+                .p(px(12.))
+                .gap(px(8.))
                 .child(header)
                 .child(
                     div()
@@ -2976,37 +2987,47 @@ impl MarketView {
                 )
             });
 
+        let cols = common::TableCols::new(
+            "flow-detail-table",
+            &[
+                ("日期", 64.),
+                ("收盘", 66.),
+                ("涨跌幅", 72.),
+                ("主力", 88.),
+                ("超大单", 88.),
+            ],
+        );
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, day) in days.iter().rev().enumerate() {
             let date = s(day, "date").chars().skip(5).collect::<String>();
             let close = num(day, "close");
             let change = num(day, "change_percent");
             let cells = vec![
-                common::cell_text(date, c.secondary_fg, 64., false),
+                common::cell_text(date, c.secondary_fg, cols.w(0), false),
                 common::cell_text(
                     close
                         .map(|v| format!("{v:.2}"))
                         .unwrap_or_else(|| "—".into()),
                     c.fg,
-                    66.,
+                    cols.w(1),
                     true,
                 ),
                 common::cell_text(
                     change.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
                     c.pct(change),
-                    72.,
+                    cols.w(2),
                     true,
                 ),
                 common::cell_text(
                     format::fmt_yuan_compact(num(day, "main_net").unwrap_or(0.)),
                     c.pct(num(day, "main_net")),
-                    88.,
+                    cols.w(3),
                     true,
                 ),
                 common::cell_text(
                     format::fmt_yuan_compact(num(day, "super_large_net").unwrap_or(0.)),
                     c.pct(num(day, "super_large_net")),
-                    88.,
+                    cols.w(4),
                     true,
                 ),
             ];
@@ -3016,6 +3037,7 @@ impl MarketView {
                 cells,
             ));
         }
+        let table = cols.view(c, rows, cx.weak_entity());
         let detail_table = v_flex()
             .w_full()
             .gap(px(6.))
@@ -3056,29 +3078,19 @@ impl MarketView {
                         .border_1()
                         .border_color(c.border)
                         .bg(c.surface)
-                        .child(table_view(
-                            "flow-detail-table",
-                            &[
-                                ("日期", 64.),
-                                ("收盘", 66.),
-                                ("涨跌幅", 72.),
-                                ("主力", 88.),
-                                ("超大单", 88.),
-                            ],
-                            rows,
-                        )),
+                        .child(table),
                 )
             });
 
         div()
             .id("flow-detail-scroll")
             .size_full()
-            .overflow_y_scrollbar()
+            .overflow_scrollbar()
             .child(
                 v_flex()
                     .w_full()
-                    .p(px(16.))
-                    .gap(px(12.))
+                    .p(px(12.))
+                    .gap(px(8.))
                     .child(header)
                     .child(chart_card)
                     .child(detail_table),
@@ -3091,13 +3103,24 @@ impl MarketView {
             return self.render_stock_flow_detail(cx);
         }
         let c = palette(cx);
+        let cols = common::TableCols::new(
+            "stock-flow-table",
+            &[
+                ("名称 / 代码", 0.0),
+                ("现价", 72.),
+                ("涨跌幅", 76.),
+                ("主力净额", 96.),
+                ("净占比", 74.),
+                ("超大单", 88.),
+            ],
+        );
         let order = self.stock_flow_order;
         let controls = h_flex()
             .w_full()
             .gap(px(8.))
             .items_center()
-            .px(px(20.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .child(
                 ToggleGroup::new("flow-order")
                     .small()
@@ -3138,28 +3161,16 @@ impl MarketView {
         let weak = cx.weak_entity();
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, item) in items.iter().enumerate() {
-            rows.push(stock_flow_row(&weak, idx, item, c));
+            rows.push(stock_flow_row(&weak, idx, item, c, &cols));
         }
+        let table = cols.view(c, rows, weak);
         v_flex()
             .size_full()
             .child(controls)
             .when(items.is_empty(), |this| {
                 this.child(empty_hint("暂无个股资金数据"))
             })
-            .when(!items.is_empty(), |this| {
-                this.child(scroll_table(table_view(
-                    "stock-flow-table",
-                    &[
-                        ("名称 / 代码", 0.0),
-                        ("现价", 72.),
-                        ("涨跌幅", 76.),
-                        ("主力净额", 96.),
-                        ("净占比", 74.),
-                        ("超大单", 88.),
-                    ],
-                    rows,
-                )))
-            })
+            .when(!items.is_empty(), |this| this.child(scroll_table(table)))
             .into_any_element()
     }
 
@@ -3240,8 +3251,8 @@ impl MarketView {
             .gap(px(8.))
             .items_center()
             .flex_wrap()
-            .px(px(16.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .border_b_1()
             .border_color(c.border)
             .child(div().text_sm().font_medium().child("龙虎榜"))
@@ -3285,8 +3296,8 @@ impl MarketView {
             .flex_shrink_0()
             .flex_wrap()
             .gap(px(8.))
-            .px(px(16.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .child(promotion_stat_card(
                 "上榜家数",
                 format!("{total}"),
@@ -3437,9 +3448,18 @@ impl MarketView {
             });
 
         let weak_rows = cx.weak_entity();
+        let cols = common::TableCols::new(
+            "lhb-table",
+            &[
+                ("个股", 0.),
+                ("净买入", 110.),
+                ("涨跌幅", 84.),
+                ("上榜原因", 220.),
+            ],
+        );
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, item) in filtered.iter().enumerate() {
-            rows.push(dragon_row(&weak_rows, idx, item, c));
+            rows.push(dragon_row(&weak_rows, idx, item, c, &cols));
         }
 
         let body: AnyElement = if all_items.is_empty() {
@@ -3481,22 +3501,14 @@ impl MarketView {
                 )
                 .into_any_element()
         } else {
+            let table = cols.view(c, rows, weak_rows);
             div()
                 .id("dragon-scroll")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scrollbar()
-                .child(table_view(
-                    "lhb-table",
-                    &[
-                        ("个股", 0.),
-                        ("净买入", 110.),
-                        ("涨跌幅", 84.),
-                        ("上榜原因", 220.),
-                    ],
-                    rows,
-                ))
+                .overflow_scrollbar()
+                .child(table)
                 .into_any_element()
         };
 
@@ -3683,6 +3695,7 @@ impl MarketView {
                     &self.dragon_buy_seats,
                     true,
                     c,
+                    cx.weak_entity(),
                 ));
             }
             if !self.dragon_sell_seats.is_empty() {
@@ -3692,6 +3705,7 @@ impl MarketView {
                     &self.dragon_sell_seats,
                     false,
                     c,
+                    cx.weak_entity(),
                 ));
             }
             if self.dragon_buy_seats.is_empty() && self.dragon_sell_seats.is_empty() {
@@ -3702,8 +3716,8 @@ impl MarketView {
         v_flex()
             .id("dragon-detail-scroll")
             .size_full()
-            .overflow_y_scrollbar()
-            .p(px(20.))
+            .overflow_scrollbar()
+            .p(px(12.))
             .child(content)
             .into_any_element()
     }
@@ -3719,6 +3733,10 @@ impl MarketView {
         if items.is_empty() {
             return empty_hint("暂无大盘异动");
         }
+        let cols = common::TableCols::new(
+            "timeline-table",
+            &[("时间", 96.), ("类型", 72.), ("异动", 0.), ("板块", 140.)],
+        );
         let mut rows: Vec<TableRow> = Vec::new();
         for (idx, item) in items.iter().enumerate() {
             let title = s(item, "title").to_string();
@@ -3738,25 +3756,25 @@ impl MarketView {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let cells = vec![
-                common::cell_text(created, c.muted_fg, 96., false),
-                TableCell::new()
-                    .w(px(72.))
-                    .child(common::chip(kind_label, kind_color, c.muted)),
+                common::cell_text(created, c.muted_fg, cols.w(0), false),
+                common::cell_box(cols.w(1)).child(common::chip(kind_label, kind_color, c.muted)),
                 {
                     let title_tip = title.clone();
-                    TableCell::new().min_w_0().child(
-                        div()
-                            .id(SharedString::from(format!("timeline-title-{idx}")))
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(c.fg)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(title_tip.clone()).build(window, cx)
-                            })
-                            .child(title),
-                    )
+                    TableCell::new()
+                        .min_w(px(table_cols::MIN_FLEX_COL_WIDTH))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("timeline-title-{idx}")))
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(c.fg)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(title_tip.clone()).build(window, cx)
+                                })
+                                .child(title),
+                        )
                 },
                 common::cell_text(
                     if plate.is_empty() {
@@ -3765,7 +3783,7 @@ impl MarketView {
                         plate.to_string()
                     },
                     c.secondary_fg,
-                    140.,
+                    cols.w(3),
                     false,
                 ),
             ];
@@ -3775,22 +3793,19 @@ impl MarketView {
                 cells,
             ));
         }
+        let table = cols.view(c, rows, cx.weak_entity());
         v_flex()
             .size_full()
             .child(
                 div()
                     .w_full()
-                    .px(px(20.))
-                    .py(px(10.))
+                    .px(px(12.))
+                    .py(px(6.))
                     .text_xs()
                     .text_color(c.muted_fg)
                     .child(format!("共 {} 条异动", items.len())),
             )
-            .child(scroll_table(table_view(
-                "timeline-table",
-                &[("时间", 96.), ("类型", 72.), ("异动", 0.), ("板块", 140.)],
-                rows,
-            )))
+            .child(scroll_table(table))
             .into_any_element()
     }
 
@@ -4079,6 +4094,16 @@ impl MarketView {
         content.push(chart_card.into_any_element());
 
         if !items.is_empty() {
+            let cols = common::TableCols::new(
+                "sentiment-table",
+                &[
+                    ("日期", 110.),
+                    ("情绪温度", 100.),
+                    ("涨停数", 84.),
+                    ("炸板率", 90.),
+                    ("涨跌比", 90.),
+                ],
+            );
             let mut rows: Vec<TableRow> = Vec::new();
             for (idx, item) in items.iter().rev().enumerate() {
                 let date = s(item, "date").to_string();
@@ -4087,13 +4112,13 @@ impl MarketView {
                 let bomb = num(item, "bomb_rate");
                 let ratio = num(item, "rise_ratio");
                 let cells = vec![
-                    common::cell_text(date, c.fg, 110., false),
+                    common::cell_text(date, c.fg, cols.w(0), false),
                     common::cell_text(
                         sentiment
                             .map(|v| format!("{v:.1}"))
                             .unwrap_or_else(|| "—".into()),
                         c.primary,
-                        100.,
+                        cols.w(1),
                         true,
                     ),
                     common::cell_text(
@@ -4101,14 +4126,14 @@ impl MarketView {
                             .map(|v| format!("{v:.0}"))
                             .unwrap_or_else(|| "—".into()),
                         c.up,
-                        84.,
+                        cols.w(2),
                         true,
                     ),
                     common::cell_text(
                         bomb.map(|v| format!("{:.1}%", v * 100.0))
                             .unwrap_or_else(|| "—".into()),
                         c.warning,
-                        90.,
+                        cols.w(3),
                         true,
                     ),
                     common::cell_text(
@@ -4116,7 +4141,7 @@ impl MarketView {
                             .map(|v| format!("{v:.2}"))
                             .unwrap_or_else(|| "—".into()),
                         c.fg,
-                        90.,
+                        cols.w(4),
                         true,
                     ),
                 ];
@@ -4126,6 +4151,7 @@ impl MarketView {
                     cells,
                 ));
             }
+            let table = cols.view(c, rows, cx.weak_entity());
             content.push(
                 v_flex()
                     .w_full()
@@ -4144,17 +4170,7 @@ impl MarketView {
                             .border_1()
                             .border_color(c.border)
                             .bg(c.surface)
-                            .child(table_view(
-                                "sentiment-table",
-                                &[
-                                    ("日期", 110.),
-                                    ("情绪温度", 100.),
-                                    ("涨停数", 84.),
-                                    ("炸板率", 90.),
-                                    ("涨跌比", 90.),
-                                ],
-                                rows,
-                            )),
+                            .child(table),
                     )
                     .into_any_element(),
             );
@@ -4163,8 +4179,8 @@ impl MarketView {
         div()
             .id("sentiment-scroll")
             .size_full()
-            .overflow_y_scrollbar()
-            .child(v_flex().w_full().p(px(16.)).gap(px(12.)).children(content))
+            .overflow_scrollbar()
+            .child(v_flex().w_full().p(px(12.)).gap(px(8.)).children(content))
             .into_any_element()
     }
 
@@ -4248,8 +4264,8 @@ impl MarketView {
             .count();
         let rows = v_flex()
             .w_full()
-            .p(px(16.))
-            .gap(px(10.))
+            .p(px(12.))
+            .gap(px(8.))
             .child(
                 h_flex()
                     .gap(px(10.))
@@ -4473,8 +4489,8 @@ impl MarketView {
             .flex_shrink_0()
             .gap(px(10.))
             .items_center()
-            .px(px(16.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .border_b_1()
             .border_color(c.border)
             .child(div().max_w(px(420.)).min_w_0().child(date_tabs))
@@ -4508,8 +4524,8 @@ impl MarketView {
             .w_full()
             .flex_shrink_0()
             .gap(px(8.))
-            .px(px(16.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(6.))
             .border_b_1()
             .border_color(c.border)
             .child(
@@ -5969,9 +5985,9 @@ impl Render for MarketView {
         let header = v_flex()
             .w_full()
             .gap(px(8.))
-            .px(px(20.))
-            .pt(px(18.))
-            .pb(px(8.))
+            .px(px(12.))
+            .pt(px(12.))
+            .pb(px(6.))
             .child(
                 h_flex()
                     .w_full()
@@ -6075,21 +6091,13 @@ fn empty_hint(text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn table_view(id: &'static str, cols: &[(&str, f32)], rows: Vec<TableRow>) -> AnyElement {
-    Table::new()
-        .id(id)
-        .child(common::table_header(cols))
-        .child(common::table_body(rows))
-        .into_any_element()
-}
-
 fn scroll_table(child: AnyElement) -> AnyElement {
     div()
         .id("market-scroll")
         .w_full()
         .flex_1()
         .min_h_0()
-        .overflow_y_scrollbar()
+        .overflow_scrollbar()
         .child(child)
         .into_any_element()
 }
@@ -6115,7 +6123,21 @@ fn seat_table(
     seats: &[Value],
     is_buy: bool,
     c: Palette,
+    weak: WeakEntity<MarketView>,
 ) -> AnyElement {
+    let cols = common::TableCols::new(
+        if is_buy {
+            "seat-table-buy"
+        } else {
+            "seat-table-sell"
+        },
+        &[
+            ("营业部", 0.),
+            (if is_buy { "买入" } else { "卖出" }, 110.),
+            (if is_buy { "卖出" } else { "买入" }, 110.),
+            ("净额", 110.),
+        ],
+    );
     let mut rows: Vec<TableRow> = Vec::new();
     for (idx, seat) in seats.iter().enumerate() {
         let dept = s(seat, "dept_name").to_string();
@@ -6129,20 +6151,20 @@ fn seat_table(
         };
         let (first_amt, second_amt) = if is_buy { (buy, sell) } else { (sell, buy) };
         let cells = vec![
-            common::cell_text(dept, c.fg, 0., false),
+            common::cell_text(dept, c.fg, cols.w(0), false),
             common::cell_text(
                 format_seat_amount(first_amt),
                 if is_buy { c.up } else { c.down },
-                110.,
+                cols.w(1),
                 true,
             ),
             common::cell_text(
                 format_seat_amount(second_amt),
                 if is_buy { c.down } else { c.up },
-                110.,
+                cols.w(2),
                 true,
             ),
-            common::cell_text(format_seat_amount(net), net_color, 110., true),
+            common::cell_text(format_seat_amount(net), net_color, cols.w(3), true),
         ];
         rows.push(common::table_row(
             SharedString::from(format!("seat-{title}-{idx}")),
@@ -6160,16 +6182,7 @@ fn seat_table(
                 .text_color(title_color)
                 .child(format!("{title} {}", seats.len())),
         )
-        .child(table_view(
-            "seat-table",
-            &[
-                ("营业部", 0.),
-                (if is_buy { "买入" } else { "卖出" }, 110.),
-                (if is_buy { "卖出" } else { "买入" }, 110.),
-                ("净额", 110.),
-            ],
-            rows,
-        ))
+        .child(cols.view(c, rows, weak))
         .into_any_element()
 }
 
@@ -6183,7 +6196,13 @@ fn format_seat_amount(value: Option<f64>) -> String {
     }
 }
 
-fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palette) -> TableRow {
+fn dragon_row(
+    weak: &WeakEntity<MarketView>,
+    idx: usize,
+    item: &Value,
+    c: Palette,
+    cols: &common::TableCols,
+) -> TableRow {
     let name = s(item, "name").to_string();
     let code = s(item, "code").to_string();
     let trade_date = s(item, "trade_date").chars().take(10).collect::<String>();
@@ -6250,7 +6269,7 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
             div()
                 .min_w_0()
                 .truncate()
-                .text_sm()
+                .text_xs()
                 .font_medium()
                 .child(name),
         )
@@ -6258,19 +6277,19 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
             div()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(px(11.))
                 .text_color(c.muted_fg)
                 .child(format!("{code} · {date_label}")),
         );
     let data_cells = vec![
-        (format_seat_amount(net), c.pct(net), 110., true),
+        (format_seat_amount(net), c.pct(net), cols.w(1), true),
         (
             pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
             c.pct(pct),
-            84.,
+            cols.w(2),
             true,
         ),
-        (reason_text, c.secondary_fg, 220., false),
+        (reason_text, c.secondary_fg, cols.w(3), false),
     ];
     let mut cells = vec![common::cell_clickable(
         SharedString::from(format!("lhb-{idx}-name")),
@@ -6296,7 +6315,13 @@ fn dragon_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palett
     common::table_row(SharedString::from(format!("lhb-row-{idx}")), c.hover, cells)
 }
 
-fn stock_flow_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Palette) -> TableRow {
+fn stock_flow_row(
+    weak: &WeakEntity<MarketView>,
+    idx: usize,
+    item: &Value,
+    c: Palette,
+    cols: &common::TableCols,
+) -> TableRow {
     let code = s(item, "symbol").to_string();
     let name = s(item, "name").to_string();
     let display_code = s(item, "code").to_string();
@@ -6311,41 +6336,43 @@ fn stock_flow_row(weak: &WeakEntity<MarketView>, idx: usize, item: &Value, c: Pa
             }
         }
     };
-    let first_content = v_flex()
-        .min_w_0()
-        .gap(px(1.))
-        .child(div().min_w_0().truncate().text_sm().child(name))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .text_color(c.muted_fg)
-                .child(display_code),
-        );
+    let first_content = v_flex().min_w_0().gap(px(1.)).child(
+        h_flex()
+            .min_w_0()
+            .gap(px(4.))
+            .items_baseline()
+            .child(div().min_w_0().truncate().text_xs().child(name))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(c.muted_fg)
+                    .child(display_code),
+            ),
+    );
     let data_cells = vec![
-        (format::fmt_price(num(item, "price")), c.pct(pct), 72.),
+        (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(1)),
         (
             pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
             c.pct(pct),
-            76.,
+            cols.w(2),
         ),
         (
             format::fmt_yuan_compact(num(item, "main_net").unwrap_or(0.)),
             c.pct(num(item, "main_net")),
-            96.,
+            cols.w(3),
         ),
         (
             num(item, "main_net_ratio")
                 .map(|v| format!("{v:.2}%"))
                 .unwrap_or_else(|| "—".into()),
             c.pct(num(item, "main_net_ratio")),
-            74.,
+            cols.w(4),
         ),
         (
             format::fmt_yuan_compact(num(item, "super_large_net").unwrap_or(0.)),
             c.pct(num(item, "super_large_net")),
-            88.,
+            cols.w(5),
         ),
     ];
     let mut cells = vec![common::cell_clickable(
@@ -6395,25 +6422,31 @@ fn stock_row(
             }
         }
     };
+    // 密集行：名称与代码同一行（代码 11px 浅色），只有带涨停原因等补充信息时才占第二行。
     let first_content = v_flex()
         .min_w_0()
         .gap(px(1.))
-        .child(div().min_w_0().truncate().text_sm().child(name.clone()))
         .child(
-            div()
+            h_flex()
                 .min_w_0()
-                .truncate()
-                .text_xs()
-                .text_color(c.muted_fg)
-                .child(code_display.to_string()),
+                .gap(px(4.))
+                .items_baseline()
+                .child(div().min_w_0().truncate().text_xs().child(name.clone()))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(c.muted_fg)
+                        .child(code_display.to_string()),
+                ),
         )
         .when_some(subtitle, |this, sub| {
             this.child(
                 div()
                     .min_w_0()
-                    .text_xs()
-                    .text_color(c.muted_fg)
                     .truncate()
+                    .text_size(px(11.))
+                    .text_color(c.muted_fg)
                     .child(sub),
             )
         });
@@ -6427,7 +6460,7 @@ fn stock_row(
     for (col, (text, color, width)) in cells.into_iter().enumerate() {
         table_cells.push(common::cell_clickable(
             SharedString::from(format!("{prefix}-{idx}-c{col}")),
-            div().text_sm().text_color(color).child(text),
+            div().text_xs().text_color(color).child(text),
             width,
             true,
             make_handler(),

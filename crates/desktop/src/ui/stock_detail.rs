@@ -10,7 +10,6 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
-    group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     v_flex, Disableable as _, Sizable as _, StyledExt as _,
@@ -844,14 +843,14 @@ impl StockDetailView {
                     v_flex()
                         .w(px(84.))
                         .min_w_0()
-                        .gap(px(2.))
-                        .px(px(6.))
-                        .py(px(5.))
-                        .child(div().text_xs().text_color(c.muted_fg).child(label))
+                        .gap(px(1.))
+                        .px(px(4.))
+                        .py(px(3.))
+                        .child(div().text_size(px(11.)).text_color(c.muted_fg).child(label))
                         .child(
                             div()
                                 .truncate()
-                                .text_sm()
+                                .text_xs()
                                 .text_color(c.pct(trend))
                                 .child(value),
                         )
@@ -863,9 +862,7 @@ impl StockDetailView {
             .justify_between()
             .child(div().text_sm().font_medium().text_color(c.fg).child("K 线"))
             .child(self.kline_period_control(cx));
-        let kline_section = GroupBox::new()
-            .outline()
-            .title(kline_title)
+        let kline_section = common::dense_group_box(kline_title)
             .when_some(self.kline_error.clone(), |this, err| {
                 this.child(
                     h_flex()
@@ -903,111 +900,107 @@ impl StockDetailView {
 
         let sectors_section = {
             let items = self.sectors.clone();
-            GroupBox::new()
-                .outline()
-                .title(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(c.fg)
-                        .child("所属板块"),
-                )
-                .when(items.is_empty(), |this| {
-                    this.child(div().text_xs().text_color(c.muted_fg).child(if is_index {
-                        "指数 / 基金没有所属板块"
-                    } else {
-                        "暂无板块数据"
-                    }))
-                })
-                .children(items.into_iter().take(8).map(|item| {
-                    let name = item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("—")
-                        .to_string();
-                    let pct = num_at(&item, "change_percent");
-                    h_flex()
-                        .w_full()
-                        .gap(px(8.))
-                        .items_center()
-                        .text_sm()
-                        .child(div().flex_1().min_w_0().truncate().child(name))
-                        .child(
-                            div()
-                                .w(px(72.))
-                                .text_right()
-                                .text_color(c.pct(pct))
-                                .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
-                        )
+            common::dense_group_box(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("所属板块"),
+            )
+            .when(items.is_empty(), |this| {
+                this.child(div().text_xs().text_color(c.muted_fg).child(if is_index {
+                    "指数 / 基金没有所属板块"
+                } else {
+                    "暂无板块数据"
                 }))
+            })
+            .children(items.into_iter().take(8).map(|item| {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("—")
+                    .to_string();
+                let pct = num_at(&item, "change_percent");
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .text_xs()
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .text_right()
+                            .text_color(c.pct(pct))
+                            .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                    )
+            }))
         };
 
         let fund_section = {
             let items = self.fund_daily.clone();
             let latest: Vec<&Value> = items.iter().rev().take(8).collect();
-            GroupBox::new()
-                .outline()
-                .title(
+            common::dense_group_box(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("主力资金（近 8 日）"),
+            )
+            .when(latest.is_empty(), |this| {
+                this.child(
                     div()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(c.fg)
-                        .child("主力资金（近 8 日）"),
-                )
-                .when(latest.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted_fg)
-                            .child("暂无资金流数据"),
-                    )
-                })
-                .child(
-                    h_flex()
-                        .gap(px(8.))
                         .text_xs()
                         .text_color(c.muted_fg)
-                        .child(div().w(px(76.)).child("日期"))
-                        .child(div().w(px(60.)).child("收盘"))
-                        .child(div().w(px(66.)).child("涨跌"))
-                        .child(div().w(px(86.)).child("主力净额"))
-                        .child(div().w(px(60.)).child("占比")),
+                        .child("暂无资金流数据"),
                 )
-                .children(latest.into_iter().map(|row| {
-                    let date = row
-                        .get("date")
-                        .and_then(Value::as_str)
-                        .unwrap_or("—")
-                        .to_string();
-                    let close = num_at(row, "close");
-                    let pct = num_at(row, "change_percent");
-                    let main_net = num_at(row, "main_net");
-                    let ratio = num_at(row, "main_net_ratio");
-                    h_flex()
-                        .gap(px(8.))
-                        .text_xs()
-                        .items_center()
-                        .child(div().w(px(76.)).text_color(c.muted_fg).child(date))
-                        .child(div().w(px(60.)).child(fmt_opt(close, 2)))
-                        .child(
-                            div()
-                                .w(px(66.))
-                                .text_color(c.pct(pct))
-                                .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
-                        )
-                        .child(
-                            div()
-                                .w(px(86.))
-                                .text_color(c.pct(main_net))
-                                .child(format::fmt_compact(main_net)),
-                        )
-                        .child(
-                            div()
-                                .w(px(60.))
-                                .text_color(c.pct(ratio))
-                                .child(ratio.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
-                        )
-                }))
+            })
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .text_xs()
+                    .text_color(c.muted_fg)
+                    .child(div().w(px(76.)).child("日期"))
+                    .child(div().w(px(60.)).child("收盘"))
+                    .child(div().w(px(66.)).child("涨跌"))
+                    .child(div().w(px(86.)).child("主力净额"))
+                    .child(div().w(px(60.)).child("占比")),
+            )
+            .children(latest.into_iter().map(|row| {
+                let date = row
+                    .get("date")
+                    .and_then(Value::as_str)
+                    .unwrap_or("—")
+                    .to_string();
+                let close = num_at(row, "close");
+                let pct = num_at(row, "change_percent");
+                let main_net = num_at(row, "main_net");
+                let ratio = num_at(row, "main_net_ratio");
+                h_flex()
+                    .gap(px(8.))
+                    .text_xs()
+                    .items_center()
+                    .child(div().w(px(76.)).text_color(c.muted_fg).child(date))
+                    .child(div().w(px(60.)).child(fmt_opt(close, 2)))
+                    .child(
+                        div()
+                            .w(px(66.))
+                            .text_color(c.pct(pct))
+                            .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                    )
+                    .child(
+                        div()
+                            .w(px(86.))
+                            .text_color(c.pct(main_net))
+                            .child(format::fmt_compact(main_net)),
+                    )
+                    .child(
+                        div()
+                            .w(px(60.))
+                            .text_color(c.pct(ratio))
+                            .child(ratio.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                    )
+            }))
         };
 
         let is_overview = matches!(self.section, DetailSection::All | DetailSection::Overview);
@@ -1015,9 +1008,9 @@ impl StockDetailView {
             .id("stock-detail-scroll")
             .size_full()
             .min_w_0()
-            .overflow_y_scrollbar()
-            .p(px(16.))
-            .gap(px(12.))
+            .overflow_scrollbar()
+            .p(px(12.))
+            .gap(px(8.))
             .when(is_overview, |this| this.child(header))
             .when(!is_overview, |this| this.child(compact_header))
             .when(
@@ -1073,17 +1066,15 @@ fn render_orderbook(
 ) -> AnyElement {
     let _ = cx;
     if is_index {
-        return GroupBox::new()
-            .outline()
-            .title(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(c.fg)
-                    .child("五档盘口"),
-            )
-            .child(div().text_xs().text_color(c.muted_fg).child("指数没有盘口"))
-            .into_any_element();
+        return common::dense_group_box(
+            div()
+                .text_xs()
+                .font_medium()
+                .text_color(c.fg)
+                .child("五档盘口"),
+        )
+        .child(div().text_xs().text_color(c.muted_fg).child("指数没有盘口"))
+        .into_any_element();
     }
     let levels = |key: &str| -> Vec<(f64, f64)> {
         book.and_then(|b| b.get(key))
@@ -1204,41 +1195,39 @@ fn render_orderbook(
         let (price, volume) = bids[i];
         rows.push(row(format!("买{}", i + 1), price, volume, true).into_any_element());
     }
-    GroupBox::new()
-        .outline()
-        .title(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(c.fg)
-                        .child("五档盘口"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(c.muted_fg)
-                        .child("价格 / 挂单量（手）"),
-                ),
-        )
-        .when(!has_depth, |this| {
-            this.child(
+    common::dense_group_box(
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(
                 div()
                     .text_xs()
-                    .text_color(c.muted_fg)
-                    .child(if book.is_some() {
-                        "非交易时段或停牌，暂无挂单。"
-                    } else {
-                        "暂无盘口数据"
-                    }),
+                    .font_medium()
+                    .text_color(c.fg)
+                    .child("五档盘口"),
             )
-        })
-        .children(rows)
-        .into_any_element()
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c.muted_fg)
+                    .child("价格 / 挂单量（手）"),
+            ),
+    )
+    .when(!has_depth, |this| {
+        this.child(
+            div()
+                .text_xs()
+                .text_color(c.muted_fg)
+                .child(if book.is_some() {
+                    "非交易时段或停牌，暂无挂单。"
+                } else {
+                    "暂无盘口数据"
+                }),
+        )
+    })
+    .children(rows)
+    .into_any_element()
 }
 
 fn parse_stream(msg: StreamMsg) -> Result<Option<Value>, String> {

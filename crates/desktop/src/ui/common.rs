@@ -3,19 +3,34 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    px, ClickEvent, ElementId, Hsla, IntoElement, SharedString, StatefulInteractiveElement as _,
-    Window,
+    px, ClickEvent, DragMoveEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    SharedString, StatefulInteractiveElement as _, WeakEntity, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
+    group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     spinner::Spinner,
-    table::{TableBody, TableCell, TableHead, TableHeader, TableRow},
+    table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     tag::Tag,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::*;
+
+use crate::theme::Palette;
+use crate::ui::table_cols::{self, ColumnDrag, MIN_FLEX_COL_WIDTH};
+
+/// 密集数据面板：`GroupBox::outline()` 默认内容区是 `p_4` + `gap_4`（16px 内边距、
+/// 16px 行间距），五档十档光行距就吃掉 176px。数据面板统一收到 8px 内边距、
+/// 4px 标题距、2px 行距。
+pub fn dense_group_box(title: impl IntoElement + 'static) -> GroupBox {
+    GroupBox::new()
+        .outline()
+        .gap_1()
+        .title(title)
+        .content_style(gpui::StyleRefinement::default().p(px(8.)).gap(px(2.)))
+}
 
 /// 标准空状态：在可用区域内居中展示标题、说明与可选图标，内部使用 gpui-kit `Empty`。
 pub fn empty_block(
@@ -52,25 +67,151 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla, bg: Hsla) -> Tag {
     Tag::custom(bg, color, bg).rounded_full().child(text.into())
 }
 
-/// 表头行：`cols` 中宽度为 0 的列作为弹性列，其余列右对齐固定宽度。
-pub fn table_header(cols: &[(&str, f32)]) -> TableHeader {
-    let cells: Vec<TableHead> = cols
-        .iter()
-        .map(|(label, width)| {
-            let head = TableHead::new().child(label.to_string());
-            if *width > 0. {
-                head.w(px(*width)).text_right()
-            } else {
-                head
-            }
-        })
-        .collect();
-    TableHeader::new().child(TableRow::new().children(cells))
+/// 一个表格的列定义：表头文案 + 默认宽度（0 为弹性列，吃掉剩余宽度）。
+///
+/// 拖动后的实际宽度优先：表头和行里的单元格必须读同一份宽度，列才对得齐。
+pub struct TableCols {
+    id: &'static str,
+    labels: Vec<&'static str>,
+    defaults: Vec<f32>,
+    widths: Vec<f32>,
 }
 
+impl TableCols {
+    pub fn new(id: &'static str, cols: &[(&'static str, f32)]) -> Self {
+        let labels = cols.iter().map(|(label, _)| *label).collect();
+        let defaults: Vec<f32> = cols.iter().map(|(_, width)| *width).collect();
+        let widths = table_cols::widths(id, &defaults);
+        Self {
+            id,
+            labels,
+            defaults,
+            widths,
+        }
+    }
+
+    /// 第 ix 列当前宽度，行里的单元格直接用它的值。
+    pub fn w(&self, ix: usize) -> f32 {
+        self.widths.get(ix).copied().unwrap_or(0.)
+    }
+
+    /// 表格的最小宽度：定宽列按当前宽度、弹性列按下限，窄于它时由外层横向滚动。
+    pub fn min_width(&self) -> f32 {
+        self.widths
+            .iter()
+            .map(|width| {
+                if *width > 0. {
+                    *width
+                } else {
+                    MIN_FLEX_COL_WIDTH
+                }
+            })
+            .sum()
+    }
+
+    /// 表头单元格：定宽列右缘挂一条可拖的把手。
+    pub fn head<W: 'static>(&self, ix: usize, c: Palette, weak: WeakEntity<W>) -> TableHead {
+        let label = self.labels.get(ix).copied().unwrap_or_default().to_string();
+        self.head_with(ix, c, weak, label)
+    }
+
+    /// 自定义内容的表头单元格（自选表的可排序表头用），列宽与拖拽把手同表头。
+    pub fn head_with<W: 'static>(
+        &self,
+        ix: usize,
+        c: Palette,
+        weak: WeakEntity<W>,
+        content: impl IntoElement + 'static,
+    ) -> TableHead {
+        let width = self.w(ix);
+        let head = TableHead::new().child(content).text_size(px(11.));
+        if width > 0. {
+            head.w(px(width))
+                .min_w(px(width))
+                .text_right()
+                .relative()
+                .child(self.handle(ix, width, c, weak))
+        } else {
+            head.min_w(px(MIN_FLEX_COL_WIDTH))
+        }
+    }
+
+    pub fn header<W: 'static>(&self, c: Palette, weak: WeakEntity<W>) -> TableHeader {
+        let cells: Vec<TableHead> = (0..self.widths.len())
+            .map(|ix| self.head(ix, c, weak.clone()))
+            .collect();
+        TableHeader::new().child(TableRow::new().children(cells))
+    }
+
+    /// 整个表格：表头 + 行。`.small()` 是密集档（单元格内边距 3/6）。
+    pub fn view<W: 'static>(
+        &self,
+        c: Palette,
+        rows: Vec<TableRow>,
+        weak: WeakEntity<W>,
+    ) -> AnyElement {
+        Table::new()
+            .id(self.id)
+            .small()
+            .min_w(px(self.min_width()))
+            .child(self.header(c, weak))
+            .child(table_body(rows))
+            .into_any_element()
+    }
+
+    fn handle<W: 'static>(
+        &self,
+        ix: usize,
+        width: f32,
+        c: Palette,
+        weak: WeakEntity<W>,
+    ) -> impl IntoElement {
+        let table = self.id;
+        let defaults = self.defaults.clone();
+        h_flex()
+            .id(SharedString::from(format!("col-resize-{table}-{ix}")))
+            .occlude()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(6.))
+            .justify_end()
+            .cursor_col_resize()
+            .hover(move |style| style.bg(c.hover))
+            .child(div().h_full().w(px(1.)).bg(c.hairline))
+            .on_mouse_down(
+                MouseButton::Left,
+                move |e: &MouseDownEvent, _window, _cx| {
+                    table_cols::begin_drag(e.position.x, width);
+                },
+            )
+            .on_drag(ColumnDrag::new(table, ix), |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+            })
+            .on_drag_move(move |e: &DragMoveEvent<ColumnDrag>, _window, cx| {
+                if !e.drag(cx).matches(table, ix) {
+                    return;
+                }
+                let Some((origin_x, origin_width)) = table_cols::drag_origin() else {
+                    return;
+                };
+                let next = origin_width + (e.event.position.x - origin_x).as_f32();
+                if table_cols::resize(table, &defaults, ix, next) {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, _| table_cols::end_drag())
+            .on_mouse_up_out(MouseButton::Left, move |_, _, _| table_cols::end_drag())
+    }
+}
+
+/// 行：单行文字的行高下限 26px；两行堆叠的首列自己撑高。
 pub fn table_row(id: impl Into<ElementId>, hover: Hsla, cells: Vec<TableCell>) -> TableRow {
     TableRow::new()
         .id(id)
+        .min_h(px(26.))
         .hover(move |style| style.bg(hover))
         .children(cells)
 }
@@ -83,23 +224,23 @@ pub fn table_body(rows: Vec<TableRow>) -> TableBody {
 pub fn cell_text(text: impl Into<SharedString>, color: Hsla, width: f32, right: bool) -> TableCell {
     let mut cell = TableCell::new();
     if width > 0. {
-        cell = cell.w(px(width));
+        cell = cell.w(px(width)).min_w(px(width));
     } else {
-        cell = cell.min_w_0();
+        cell = cell.min_w(px(MIN_FLEX_COL_WIDTH));
     }
     if right {
         cell = cell.text_right();
     }
     let text = text.into();
     if width > 0. {
-        cell.text_sm().text_color(color).child(text)
+        cell.text_xs().text_color(color).child(text)
     } else {
         cell.child(
             div()
                 .w_full()
                 .min_w_0()
                 .truncate()
-                .text_sm()
+                .text_xs()
                 .text_color(color)
                 .child(text),
         )
@@ -116,7 +257,9 @@ pub fn cell_clickable(
 ) -> TableCell {
     let mut cell = TableCell::new();
     if width > 0. {
-        cell = cell.w(px(width));
+        cell = cell.w(px(width)).min_w(px(width));
+    } else {
+        cell = cell.min_w(px(MIN_FLEX_COL_WIDTH));
     }
     if right {
         cell = cell.text_right();
@@ -133,7 +276,20 @@ pub fn cell_clickable(
     )
 }
 
+/// 定宽单元格的外框：把组件默认的 100px 最小宽换成实际列宽，
+/// 否则 60/78 这种窄列会被顶宽，窄格里直接把右边几列挤出去。
+pub fn cell_box(width: f32) -> TableCell {
+    let cell = TableCell::new();
+    if width > 0. {
+        cell.w(px(width)).min_w(px(width))
+    } else {
+        cell.min_w(px(MIN_FLEX_COL_WIDTH))
+    }
+}
+
 /// 两行堆叠的第一列：标题 + 次要说明 + 可选第三行（如涨停原因）。
+///
+/// 标题 12px、说明 11px：密集表格里首列多一行就多 14px，字号不往下收就装不下。
 pub fn cell_stacked(
     title: impl Into<SharedString>,
     subtitle: impl Into<SharedString>,
@@ -141,7 +297,8 @@ pub fn cell_stacked(
     color: Hsla,
     muted: Hsla,
 ) -> TableCell {
-    TableCell::new().child(
+    let subtitle: SharedString = subtitle.into();
+    TableCell::new().min_w(px(MIN_FLEX_COL_WIDTH)).child(
         v_flex()
             .min_w_0()
             .gap(px(1.))
@@ -149,23 +306,25 @@ pub fn cell_stacked(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
+                    .text_xs()
                     .text_color(color)
                     .child(title.into()),
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(subtitle.into()),
-            )
+            .when(!subtitle.is_empty(), |this| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .child(subtitle),
+                )
+            })
             .when_some(extra, |this, text| {
                 this.child(
                     div()
                         .min_w_0()
-                        .text_xs()
+                        .text_size(px(11.))
                         .text_color(muted)
                         .truncate()
                         .child(text),

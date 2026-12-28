@@ -1,5 +1,6 @@
-//! 桌面端界面偏好（主题 / 模式 / 侧栏状态 / 行情页签）。存于 `{atrading_home}/desktop-ui.json`。
+//! 桌面端界面偏好（主题 / 模式 / 侧栏状态 / 行情页签 / 表格列宽）。存于 `{atrading_home}/desktop-ui.json`。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,8 @@ pub struct UiPrefs {
     pub mode: String,
     pub collapsed: bool,
     pub market_tab: String,
+    /// 拖动表头改过的列宽，按表格 id 存；没存过的列用默认宽度。
+    pub table_columns: HashMap<String, Vec<f32>>,
 }
 
 impl Default for UiPrefs {
@@ -20,6 +23,7 @@ impl Default for UiPrefs {
             mode: "workspace".into(),
             collapsed: false,
             market_tab: "strong".into(),
+            table_columns: HashMap::new(),
         }
     }
 }
