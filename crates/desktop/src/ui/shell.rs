@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    div, px, AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
     Subscription, Window,
 };
@@ -127,6 +127,10 @@ struct PaletteItem {
 }
 
 pub struct AppRoot {
+    /// 根节点的焦点。GPUI 只从当前聚焦的元素往上攒 key context，没有焦点时按键
+    /// 只落到窗口根节点，`AppRoot` 上的上下文与 action 都够不着——⌘↵ / ⌘, / ⌘E / ⌘S
+    /// 会全部失效。开窗时把焦点放在这儿，快捷键就不再取决于"先点过哪个控件"。
+    focus_handle: FocusHandle,
     backend: Arc<Backend>,
     chat_store: Entity<ChatStore>,
     active_stock: Entity<ActiveStockState>,
@@ -211,7 +215,9 @@ impl AppRoot {
         let store_sub = cx.observe(&chat_store, |_, _, cx| cx.notify());
         let stock_sub = cx.observe(&active_stock, |_, _, cx| cx.notify());
         let mode = AppMode::from_key(&prefs.mode);
+        let focus_handle = cx.focus_handle().tab_stop(false);
         let mut app = Self {
+            focus_handle,
             backend,
             chat_store,
             active_stock,
@@ -247,6 +253,7 @@ impl AppRoot {
                 true
             }
         });
+        app.focus_handle.focus(window, cx);
         app.ensure_mode_view(mode, window, cx);
         app.start_polling(cx);
         app
@@ -1412,6 +1419,7 @@ impl Render for AppRoot {
             .size_full()
             .bg(c.bg)
             .text_color(c.fg)
+            .track_focus(&self.focus_handle)
             .key_context("AppRoot")
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_toggle_edit_layout))
