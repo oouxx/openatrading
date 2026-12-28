@@ -6024,7 +6024,11 @@ impl Render for MarketView {
             .when_some(detail.filter(|_| has_active), |this, detail| {
                 this.child(
                     v_flex()
+                        // 详情要让位给榜单：定死 520 在 1080 的最小窗口里（侧栏 252）会把主区
+                        // 压到 300 出头。封顶页面宽度的 45%，窄了也不低于 320；宽屏仍是 520。
                         .w(px(520.))
+                        .min_w(px(320.))
+                        .max_w(gpui::relative(0.45))
                         .h_full()
                         .flex_shrink_0()
                         .border_l_1()
