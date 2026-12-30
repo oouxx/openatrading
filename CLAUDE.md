@@ -18,20 +18,11 @@
 - 必须复用pi-rs提供的能力，不要重复实现，基于pi-rs提供的能力做开发。
   > **依赖取舍的核心标准**：能力本身是否存在大量边界情况、已被广泛验证（应复用成熟库），还是仅为局部小封装（应自实现，避免引入依赖）。
 ---
-## Frontend Architecture & Design System Guidelines
+## Frontend Architecture
 
-Prioritize mature, battle-tested libraries, keep component source code accessible and under control, maintain a consistent design language, and strictly limit duplicate dependencies.
-
-With the right libraries and clear constraints in place, even a one-shot implementation can produce excellent frontend results.
-
-Use the following libraries consistently across the project:
-
-- **UI components and design system:** shadcn/ui (Nova style)
-- **Icons:** Lucide
-- **Animations:** Motion
-- **Resizable layouts:** react-resizable-panels
-- **Drag and drop:** dnd-kit
-- **State management:** Zustand
+- 前端只有一套代码：`crates/desktop` 的 GPUI Kit UI，同时编译为 native 桌面端和 wasm32 Web 前端。
+- 所有数据与操作统一走 gateway 的 HTTP / SSE / WebSocket API；native 桌面端启动内嵌本地 gateway，Web 端同源访问同一套路由。
+- 桌面端专属能力（托盘、更新器、桌面服务开关等）只保留在 native 壳，通过 `cfg(target_family = "wasm")` 做平台适配，不复制 UI。
 
 ---
 ## UI/UX Design Principles

@@ -1,20 +1,11 @@
+use gpui_kit::component::{ThemeMode, TitleBar};
+use openatrading_desktop::backend::Backend;
+use openatrading_desktop::update_store::UpdateController;
+use openatrading_desktop::{prefs, theme, tray, ui};
+
 extern crate gpui_kit as gpui;
 
-mod backend;
-mod chat_model;
-mod chat_store;
-mod format;
-mod layout;
-mod prefs;
-mod state;
-mod theme;
-mod tray;
-mod ui;
-mod update_store;
-mod updater;
-
 use gpui::*;
-use gpui_kit::component::{ThemeMode, TitleBar};
 
 fn main() -> anyhow::Result<()> {
     openatrading_cli::cli::preflight();
@@ -22,7 +13,7 @@ fn main() -> anyhow::Result<()> {
         eprintln!("[desktop] 初始化 .atrading 失败: {e}");
     }
 
-    let (backend, _runtime) = match backend::Backend::start() {
+    let (backend, _runtime) = match Backend::start() {
         Ok(value) => value,
         Err(e) => {
             eprintln!("[desktop] 启动本地网关失败: {e:#}");
@@ -44,7 +35,7 @@ fn main() -> anyhow::Result<()> {
         } else {
             theme::set_theme(ThemeMode::Light, cx);
         }
-        let updates = cx.new(|_| update_store::UpdateController::new(backend.clone()));
+        let updates = cx.new(|_| UpdateController::new(backend.clone()));
         updates.update(cx, |controller, cx| controller.start_background(cx));
         tray::init(cx);
         cx.on_window_closed(|cx, _| {

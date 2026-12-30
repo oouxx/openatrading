@@ -127,3 +127,10 @@ pub fn parse_picker_date(text: &str) -> Option<jiff::civil::Date> {
     let day = digits[6..8].parse::<i8>().ok()?;
     jiff::civil::Date::new(year, month, day).ok()
 }
+
+/// 北京时间当前时刻。
+pub fn beijing_now() -> chrono::DateTime<chrono::FixedOffset> {
+    let offset = chrono::FixedOffset::east_opt(8 * 3600)
+        .unwrap_or_else(|| panic!("8*3600 is a valid offset"));
+    chrono::Utc::now().with_timezone(&offset)
+}

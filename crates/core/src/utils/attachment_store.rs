@@ -98,30 +98,7 @@ pub fn spool_bytes(
     Ok(final_path)
 }
 
-/// 按扩展名粗判 MIME：只用于 UI 分类，真正的类型由 prompt 时的字节判定。
-#[must_use]
-pub fn guess_mime_from_name(name: &str) -> &'static str {
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "svg" => "image/svg+xml",
-        "ico" => "image/x-icon",
-        "tif" | "tiff" => "image/tiff",
-        "pdf" => "application/pdf",
-        "md" => "text/markdown",
-        "txt" => "text/plain",
-        "json" => "application/json",
-        "csv" => "text/csv",
-        _ => "application/octet-stream",
-    }
-}
+pub use openatrading_protocol::attachments::guess_mime_from_name;
 
 /// 「设置 → 缓存」的统计：文件数 + 磁盘占用（`.part` 不算附件）。
 #[must_use]

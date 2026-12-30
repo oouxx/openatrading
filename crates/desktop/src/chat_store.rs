@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gpui::Context;
-use openatrading_core::utils::attachments::{FileAttachment, ImageAttachment};
+use openatrading_protocol::attachments::{FileAttachment, ImageAttachment};
 use serde_json::Value;
 
 use crate::backend::{Backend, ChatCommands};
@@ -168,11 +168,7 @@ impl ChatStore {
     fn generate_session_id() -> String {
         let millis = chrono::Utc::now().timestamp_millis();
         let seq = NEW_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
-        let rand = (std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0))
-            % 1_679_616;
+        let rand = (chrono::Utc::now().timestamp_subsec_nanos()) % 1_679_616;
         format!("sess_{millis}_{rand:x}{seq:x}")
     }
 

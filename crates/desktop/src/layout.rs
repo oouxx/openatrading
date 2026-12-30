@@ -5,7 +5,8 @@
 //! 组的面板像素尺寸记在 `desktopSizes` 字段里（Web 端会忽略未知字段）。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+const LAYOUTS_FILE: &str = "workspace-layouts.json";
+const SHORTCUTS_FILE: &str = "desktop-layout-shortcuts.json";
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{Context, Keystroke};
@@ -567,10 +568,6 @@ pub struct LayoutModel {
 }
 
 impl LayoutModel {
-    fn path() -> PathBuf {
-        openatrading_core::utils::workspace_layouts_path()
-    }
-
     pub fn load() -> Self {
         let mut model = Self {
             layouts: preset_layouts(),
@@ -582,7 +579,7 @@ impl LayoutModel {
             maximized_pane: None,
             active_pane: None,
         };
-        let Ok(raw) = std::fs::read_to_string(Self::path()) else {
+        let Some(raw) = crate::storage::read_text(LAYOUTS_FILE) else {
             return model;
         };
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
@@ -756,15 +753,8 @@ impl LayoutModel {
             "desktopSizes": sizes,
             "layouts": layouts,
         });
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(text) = serde_json::to_string_pretty(&snapshot) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
+            crate::storage::write_text(LAYOUTS_FILE, &text);
         }
     }
 
@@ -1235,13 +1225,9 @@ pub struct ShortcutModel {
 }
 
 impl ShortcutModel {
-    fn path() -> PathBuf {
-        openatrading_core::atrading_home().join("desktop-layout-shortcuts.json")
-    }
-
     pub fn load() -> Self {
         let mut combos = HashMap::new();
-        if let Ok(raw) = std::fs::read_to_string(Self::path()) {
+        if let Some(raw) = crate::storage::read_text(SHORTCUTS_FILE) {
             if let Ok(value) = serde_json::from_str::<Value>(&raw) {
                 if let Some(map) = value.as_object() {
                     for (id, entry) in map {
@@ -1262,12 +1248,8 @@ impl ShortcutModel {
     }
 
     pub fn save(&self) {
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(text) = serde_json::to_string_pretty(&self.combos) {
-            let _ = std::fs::write(path, text);
+            crate::storage::write_text(SHORTCUTS_FILE, &text);
         }
     }
 

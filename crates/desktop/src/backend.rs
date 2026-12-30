@@ -1,31 +1,17 @@
-//! 桌面端后端入口：直接调用 `openatrading-web` / `openatrading-core` 的
-//! 数据层函数与 `SessionPool` / `MarketStreamHub`，不经过本地 HTTP / SSE /
-//! WebSocket 桥接。
+//! 桌面 / Web 共用的后端访问层。
 //!
-//! GPUI 的前台 executor 不带 Tokio reactor，所有异步 / 阻塞任务仍放到专属
-//! Tokio runtime 里执行，结果通过 oneshot / mpsc 通道回到 GPUI 侧。
+//! 所有数据与操作都通过 gateway 的 HTTP / SSE / WebSocket API 完成：
+//! native 桌面端启动内嵌的 `127.0.0.1:<随机端口>` gateway，Web 端连接同源地址。
 
+use std::future::Future;
 use std::sync::Arc;
 
-use anyhow::Result;
-use axum::extract::{Path, State};
-use axum::Json;
-use openatrading_core::api::eastmoney::{
-    FundFlowBoardKind, FundFlowOrder, StockMarketFilter, StockRankingOrder,
-};
-use openatrading_core::api::xuangubao::PlateRankType;
-use openatrading_core::llm::{
-    McpConfigError, McpServerPayload, SessionEventPayload, TranscriptEvent,
-};
-use openatrading_core::skills::SkillRequest;
-use openatrading_core::utils::attachments::{
-    AttachmentScope, AttachmentService, FileAttachment, ImageAttachment,
-};
-use openatrading_web::gateway::Gateway;
-use openatrading_web::{chat, handlers, mcp, AppState};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::AbortHandle;
+use tokio::sync::mpsc;
+
+use openatrading_protocol::attachments::{FileAttachment, ImageAttachment};
+
+use crate::http::{encode_segment, query, Http};
 
 pub type StreamMsg = Result<String, String>;
 
@@ -47,1116 +33,38 @@ pub fn parse_stream(msg: StreamMsg) -> Result<Option<Value>, String> {
     }
 }
 
-pub struct Backend {
-    pub state: Arc<AppState>,
-    pub rt: tokio::runtime::Handle,
-    services: DesktopServices,
-}
-
-#[derive(Default)]
-struct DesktopServices {
-    mcp: tokio::sync::Mutex<Option<watch::Sender<bool>>>,
-    telegram: tokio::sync::Mutex<Option<watch::Sender<bool>>>,
-}
-
-impl Backend {
-    /// 启动 Tokio runtime + 进程内网关（不监听任何端口）。
-    /// 返回的 `Runtime` 必须由调用方持有到进程结束。
-    pub fn start() -> Result<(Arc<Backend>, tokio::runtime::Runtime)> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()?;
-        let rt = runtime.handle().clone();
-
-        let state = runtime.block_on(async { bootstrap_gateway().await })?;
-
-        let backend = Arc::new(Backend {
-            state,
-            rt: rt.clone(),
-            services: DesktopServices::default(),
-        });
-
-        // 启动桌面端调度器（与 gateway 共用租约）。
-        let hub = backend.state.automation.clone();
-        rt.spawn(async move {
-            if let Err(e) = hub.start(None).await {
-                eprintln!("[desktop] automation scheduler error: {e}");
-            }
-        });
-
-        // 启动时恢复可选桌面服务（默认关闭）。
-        if let Ok(cfg) = openatrading_cli::cli::config::AppConfig::load() {
-            let desktop = cfg.desktop.clone().unwrap_or_default();
-            let backend_clone = backend.clone();
-            rt.spawn(async move {
-                if desktop.mcp_server {
-                    if let Err(e) = backend_clone.start_desktop_mcp(&cfg).await {
-                        eprintln!("[desktop] MCP server 启动失败: {e}");
-                    }
-                }
-                if desktop.telegram_bot {
-                    if let Err(e) = backend_clone.start_desktop_telegram(&cfg).await {
-                        eprintln!("[desktop] Telegram bot 启动失败: {e}");
-                    }
-                }
-            });
-        }
-
-        Ok((backend, runtime))
-    }
-
-    /// 在 Tokio runtime 上执行一个返回 `Result<Value, String>` 的异步任务。
-    fn run_future<Fut>(
-        &self,
-        fut: Fut,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static
-    where
-        Fut: std::future::Future<Output = Result<Value, String>> + Send + 'static,
-    {
-        let (tx, rx) = oneshot::channel();
-        self.rt.spawn(async move {
-            let result = fut.await;
-            let _ = tx.send(result);
-        });
-        async move { rx.await.unwrap_or_else(|_| Err("请求已取消".to_string())) }
-    }
-
-    fn run_sync<F>(
-        &self,
-        f: F,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static
-    where
-        F: FnOnce() -> Result<Value, String> + Send + 'static,
-    {
-        self.run_future(async move { f() })
-    }
-
-    // ── 会话 / 对话 ───────────────────────────────────────────────────────
-
-    pub fn list_sessions(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::list_sessions_data(&state).await })
-    }
-
-    pub fn list_commands(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move { handlers::get_ai_commands_data().await })
-    }
-
-    pub fn session_messages(
-        &self,
-        session_id: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(
-            async move { handlers::get_session_messages_data(&state, &session_id).await },
-        )
-    }
-
-    pub fn delete_session(
-        &self,
-        session_id: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::delete_session_data(&state, &session_id)
-                .await
-                .map(|_| Value::Null)
-        })
-    }
-
-    /// 建立会话事件订阅与命令通道。
-    pub fn connect_chat(&self, session_id: String) -> ChatHandle {
-        let (event_tx, event_rx) = mpsc::unbounded_channel::<Value>();
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<DirectChatCmd>();
-        let state = self.state.clone();
-        let task = self.rt.spawn(async move {
-            let session = match openatrading_web::chat_session::ensure_session_with_events(
-                &state.ctx.pool,
-                &session_id,
-            )
-            .await
-            {
-                Ok(session) => session,
-                Err(e) => {
-                    let _ = event_tx.send(json!({
-                        "schema_version": openatrading_core::llm::SCHEMA_VERSION,
-                        "seq": 0,
-                        "kind": "session",
-                        "type": "notice",
-                        "text": format!("failed to create session: {e}"),
-                        "is_error": true,
-                    }));
-                    return;
-                }
-            };
-            let openatrading_web::chat_session::SessionWithEvents {
-                handle: _handle,
-                tx,
-                mut rx,
-            } = session;
-            run_chat_loop(state, session_id, event_tx, tx, &mut rx, cmd_rx).await;
-        });
-        let abort = task.abort_handle();
-        ChatHandle {
-            events: event_rx,
-            commands: ChatCommands { cmd_tx, abort },
-        }
-    }
-
-    // ── 自选 / 个股 ───────────────────────────────────────────────────────
-
-    pub fn watchlist(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move { handlers::get_watchlist_data().await })
-    }
-
-    pub fn add_watchlist(
-        &self,
-        code: String,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move { handlers::add_watchlist_data(&code, &name).await })
-    }
-
-    pub fn delete_watchlist(
-        &self,
-        code: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move { handlers::delete_watchlist_data(&code).await })
-    }
-
-    pub fn search_stocks(
-        &self,
-        query: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::search_stocks_data(&state, &query).await })
-    }
-
-    pub fn realtime(
-        &self,
-        symbol: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_realtime_data(&state, &symbol).await })
-    }
-
-    pub fn order_book(
-        &self,
-        symbol: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_order_book_data(&state, &symbol).await })
-    }
-
-    pub fn plates_by_stock(
-        &self,
-        symbol: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(
-            async move { handlers::get_plates_by_any_stock_data(&state, &symbol).await },
-        )
-    }
-
-    pub fn plate_detail(
-        &self,
-        plate_code: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_plate_detail_data(&state, &plate_code).await })
-    }
-
-    pub fn stock_fund_flow_detail(
-        &self,
-        symbol: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(
-            async move { handlers::get_stock_fund_flow_detail_data(&state, &symbol).await },
-        )
-    }
-
-    // ── 行情视图 ──────────────────────────────────────────────────────────
-
-    pub fn overview(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_overview_data(&state).await })
-    }
-
-    pub fn limit_up(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_limit_up_data(&state).await })
-    }
-
-    pub fn yesterday_limit_up(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_yesterday_limit_up_data(&state).await })
-    }
-
-    pub fn super_stock(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_super_stock_data(&state).await })
-    }
-
-    pub fn plate_rankings(
-        &self,
-        rank_type: u8,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            let rank_type = match rank_type {
-                0 => PlateRankType::All,
-                1 => PlateRankType::Concept,
-                2 => PlateRankType::Industry,
-                3 => PlateRankType::Style,
-                _ => return Err("板块分类必须是 0、1、2 或 3".to_string()),
-            };
-            handlers::get_plate_rankings_data(&state, rank_type).await
-        })
-    }
-
-    pub fn board_fund_flow(
-        &self,
-        kind: String,
-        order: String,
-        limit: usize,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            let kind = kind
-                .parse::<FundFlowBoardKind>()
-                .map_err(|e: anyhow::Error| e.to_string())?;
-            let order = order
-                .parse::<FundFlowOrder>()
-                .map_err(|e: anyhow::Error| e.to_string())?;
-            handlers::get_board_fund_flow_data(&state, kind, order, limit).await
-        })
-    }
-
-    pub fn stock_rankings(
-        &self,
-        order: String,
-        market: String,
-        exclude_st: bool,
-        offset: usize,
-        limit: usize,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            let order = order
-                .parse::<StockRankingOrder>()
-                .map_err(|e: anyhow::Error| e.to_string())?;
-            let market = market
-                .parse::<StockMarketFilter>()
-                .map_err(|e: anyhow::Error| e.to_string())?;
-            handlers::get_stock_rankings_data(&state, order, market, exclude_st, offset, limit)
-                .await
-        })
-    }
-
-    pub fn stock_fund_flow(
-        &self,
-        order: String,
-        limit: usize,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            let order = order
-                .parse::<FundFlowOrder>()
-                .map_err(|e: anyhow::Error| e.to_string())?;
-            handlers::get_stock_fund_flow_data(&state, order, limit).await
-        })
-    }
-
-    pub fn dragon_tiger_detail_for(
-        &self,
-        date: Option<String>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_dragon_tiger_detail_data(&state, date.as_deref()).await
-        })
-    }
-
-    pub fn dragon_tiger_stock_seat(
-        &self,
-        code: String,
-        date: String,
-        flag: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_dragon_tiger_stock_seat_data(&state, &code, &date, &flag).await
-        })
-    }
-
-    pub fn dapan_abnormal(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_dapan_abnormal_data(&state).await })
-    }
-
-    pub fn sentiment_history(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_sentiment_history_data(&state).await })
-    }
-
-    pub fn telegraph(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(
-            async move { handlers::get_telegraph_all_data(&state, None, Some(20)).await },
-        )
-    }
-
-    pub fn telegraph_page(
-        &self,
-        last_time: i64,
-        count: u32,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_telegraph_all_data(&state, Some(last_time), Some(count)).await
-        })
-    }
-
-    pub fn replay_days(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_replay_days_data(&state, 30).await })
-    }
-
-    pub fn replay_day(
-        &self,
-        date: Option<String>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(
-            async move { handlers::get_replay_day_data(&state, date.as_deref(), 0.0).await },
-        )
-    }
-
-    pub fn refresh_replay_day(
-        &self,
-        date: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::refresh_replay_day_data(&state, Some(date.as_str())).await
-        })
-    }
-
-    // ── 行情流（直接订阅 MarketStreamHub）────────────────────────────────
-
-    pub fn subscribe_realtime(
-        &self,
-        symbols: Vec<String>,
-    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
-        self.subscribe_hub_stream(
-            move |state, symbols| async move {
-                openatrading_web::web::subscribe_realtime_stream(&state, symbols).await
-            },
-            symbols,
-        )
-    }
-
-    pub fn subscribe_order_book(
-        &self,
-        symbols: Vec<String>,
-    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
-        self.subscribe_hub_stream(
-            move |state, symbols| async move {
-                openatrading_web::web::subscribe_order_book_stream(&state, symbols).await
-            },
-            symbols,
-        )
-    }
-
-    pub fn subscribe_kline(
-        &self,
-        symbol: String,
-        period: String,
-        count: u32,
-    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
-        self.subscribe_hub_stream(
-            move |state, symbols| async move {
-                openatrading_web::web::subscribe_kline_stream(&state, symbols, &period, count).await
-            },
-            vec![symbol],
-        )
-    }
-
-    fn subscribe_hub_stream<F, Fut>(
-        &self,
-        subscribe: F,
-        symbols: Vec<String>,
-    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard)
-    where
-        F: FnOnce(Arc<AppState>, Vec<String>) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = openatrading_web::market_stream::StreamSubscription>
-            + Send
-            + 'static,
-    {
-        let (ui_tx, ui_rx) = mpsc::unbounded_channel();
-        let state = self.state.clone();
-        let handle = self.rt.spawn(async move {
-            if symbols.is_empty() {
-                return;
-            }
-            let subscription = subscribe(state, symbols).await;
-            let ((mut rx, last), _guard) = subscription.into_parts();
-            let mut skip = last.clone();
-            if let Some(json) = last {
-                if ui_tx.send(Ok(json)).is_err() {
-                    return;
-                }
-            }
-            loop {
-                match rx.recv().await {
-                    Ok(json) => {
-                        if skip.take().as_deref() == Some(json.as_str()) {
-                            continue;
-                        }
-                        if ui_tx.send(Ok(json)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-        (ui_rx, SubscriptionGuard(handle.abort_handle()))
-    }
-
-    // ── 模拟盘 ────────────────────────────────────────────────────────────
-
-    pub fn roles(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_roles_data(&state).await })
-    }
-
-    pub fn create_role(
-        &self,
-        name: String,
-        display_name: String,
-        initial_capital: Option<f64>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::create_role_data(&state, &name, &display_name, initial_capital).await
-        })
-    }
-
-    pub fn delete_role(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::delete_role_data(&state, &name).await })
-    }
-
-    pub fn reset_role(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::reset_role_data(&state, &name).await })
-    }
-
-    pub fn role_account(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_role_account_data(&state, &name).await })
-    }
-
-    pub fn role_positions(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_role_positions_data(&state, &name).await })
-    }
-
-    pub fn role_trades(
-        &self,
-        name: String,
-        limit: u32,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_role_trades_data(&state, &name, limit).await })
-    }
-
-    pub fn role_history(
-        &self,
-        name: String,
-        limit: u32,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move { handlers::get_role_history_data(&state, &name, limit).await })
-    }
-
-    pub fn role_pnl_calendar(
-        &self,
-        name: String,
-        from: Option<String>,
-        to: Option<String>,
-        granularity: Option<String>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::get_role_pnl_calendar_data(
-                &state,
-                &name,
-                from.as_deref(),
-                to.as_deref(),
-                granularity.as_deref(),
-            )
-            .await
-            .map_err(|(_, message)| message)
-        })
-    }
-
-    pub fn place_order(
-        &self,
-        name: String,
-        payload: Value,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            handlers::place_order_data(&state, &name, payload)
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    // ── 设置：Agent ───────────────────────────────────────────────────────
-
-    pub fn agent_settings(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(handlers::get_pi_agent_settings_data)
-    }
-
-    pub fn agent_models(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(handlers::get_pi_agent_models_data)
-    }
-
-    pub fn agent_auth(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(handlers::get_pi_agent_auth_data)
-    }
-
-    pub fn update_agent_settings(
-        &self,
-        provider: Option<String>,
-        model: Option<String>,
-        thinking_level: Option<String>,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(move || {
-            handlers::update_pi_agent_settings_data(
-                provider.as_deref(),
-                model.as_deref(),
-                thinking_level.as_deref(),
-            )
-            .map(|_| json!({"ok": true}))
-        })
-    }
-
-    pub fn set_api_key(
-        &self,
-        provider: String,
-        key: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(move || {
-            handlers::set_pi_agent_api_key_data(&provider, &key)
-                .map(|_| json!({"ok": true}))
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    pub fn delete_api_key(
-        &self,
-        provider: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(move || {
-            handlers::delete_pi_agent_api_key_data(&provider)
-                .map(|_| Value::Null)
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    // ── 设置：技能 / 扩展 / MCP / 缓存 / 关于 ────────────────────────────
-
-    pub fn skills(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(|| {
-            serde_json::to_value(handlers::get_skills_data()).map_err(|e| e.to_string())
-        })
-    }
-
-    pub fn save_skill(
-        &self,
-        name: String,
-        description: String,
-        content: String,
-        disable_model_invocation: bool,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(move || {
-            let req = SkillRequest {
-                name,
-                description,
-                content,
-                disable_model_invocation,
-            };
-            handlers::save_skill_data(req)
-                .and_then(|entry| serde_json::to_value(entry).map_err(|e| e.to_string()))
-        })
-    }
-
-    pub fn delete_skill(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_sync(move || handlers::delete_skill_data(&name).map(|_| Value::Null))
-    }
-
-    pub fn extensions(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move {
-            let Json(items) = chat::get_extensions().await;
-            serde_json::to_value(items).map_err(|e| e.to_string())
-        })
-    }
-
-    pub fn update_extension(
-        &self,
-        id: String,
-        enabled: bool,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            match chat::update_extension(
-                State(state),
-                Path(id),
-                Json(chat::UpdateExtensionRequest { enabled }),
-            )
-            .await
-            {
-                Ok(Json(items)) => serde_json::to_value(items).map_err(|e| e.to_string()),
-                Err((_, Json(body))) => Err(body
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("更新扩展失败")
-                    .to_string()),
-            }
-        })
-    }
-
-    pub fn update_extension_setting(
-        &self,
-        id: String,
-        key: String,
-        value: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move {
-            match chat::update_extension_setting(
-                Path(id),
-                Json(chat::UpdateExtensionSettingRequest { key, value }),
-            )
-            .await
-            {
-                Ok(Json(items)) => serde_json::to_value(items).map_err(|e| e.to_string()),
-                Err((_, Json(body))) => Err(body
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("更新扩展设置失败")
-                    .to_string()),
-            }
-        })
-    }
-
-    pub fn mcp_servers(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_sync(move || {
-            let resp = mcp::list_mcp_servers_data(&state);
-            serde_json::to_value(resp).map_err(|e| e.to_string())
-        })
-    }
-
-    pub fn add_mcp_server(
-        &self,
-        payload: Value,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_sync(move || {
-            let payload: McpServerPayload =
-                serde_json::from_value(payload).map_err(|e| format!("配置不合法：{e}"))?;
-            mcp::add_mcp_server_data(&state, payload)
-                .map(|_| json!({"ok": true}))
-                .map_err(mcp_error)
-        })
-    }
-
-    pub fn update_mcp_server(
-        &self,
-        name: String,
-        payload: Value,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_sync(move || {
-            let payload: McpServerPayload =
-                serde_json::from_value(payload).map_err(|e| format!("配置不合法：{e}"))?;
-            mcp::update_mcp_server_data(&state, &name, payload)
-                .map(|_| json!({"ok": true}))
-                .map_err(mcp_error)
-        })
-    }
-
-    pub fn delete_mcp_server(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_sync(move || {
-            mcp::delete_mcp_server_data(&state, &name)
-                .map(|_| Value::Null)
-                .map_err(mcp_error)
-        })
-    }
-
-    pub fn toggle_mcp_server(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_sync(move || {
-            mcp::toggle_mcp_server_data(&state, &name)
-                .map(|_| Value::Null)
-                .map_err(mcp_error)
-        })
-    }
-
-    pub fn test_mcp_server(
-        &self,
-        name: String,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            let result = mcp::test_mcp_server_data(&state, &name)
-                .await
-                .map_err(mcp_error)?;
-            serde_json::to_value(result).map_err(|e| e.to_string())
-        })
-    }
-
-    pub fn cache_stats(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            Ok(openatrading_web::cache_admin::get_cache_stats(State(state))
-                .await
-                .0)
-        })
-    }
-
-    pub fn clear_cache(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        let state = self.state.clone();
-        self.run_future(async move {
-            Ok(openatrading_web::cache_admin::clear_cache(State(state))
-                .await
-                .0)
-        })
-    }
-
-    pub fn about(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move { Ok(openatrading_web::web::get_about().await.0) })
-    }
-
-    /// 检查 GitHub Releases 的 `latest.json`，同时返回当前平台对应的下载地址。
-    pub fn check_update(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move { crate::updater::check_for_update().await })
-    }
-
-    /// 在后台下载并安装更新，通过通道回报进度与结果。
-    pub fn download_and_install_update(
-        &self,
-        version: String,
-        url: String,
-    ) -> mpsc::UnboundedReceiver<crate::updater::UpdateEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.rt.spawn(async move {
-            crate::updater::download_and_install(version, url, tx).await;
-        });
-        rx
-    }
-
-    // ── 配置 / 桌面服务 ───────────────────────────────────────────────────
-
-    pub fn app_config(&self) -> Result<Value, String> {
-        let cfg = openatrading_cli::cli::config::AppConfig::load()
-            .map_err(|e| format!("加载配置失败: {e}"))?;
-        let social = cfg
-            .social
-            .as_ref()
-            .map(|s| {
-                let mut m = serde_json::Map::new();
-                if let Some(ch) = &s.notify_channel {
-                    m.insert("notify_channel".into(), Value::String(ch.clone()));
-                }
-                m.insert("notify_on_collect".into(), Value::Bool(s.notify_on_collect));
-                m.insert("notify_on_news".into(), Value::Bool(s.notify_on_news));
-                if let Some(tg) = &s.telegram {
-                    m.insert(
-                        "telegram_bot_token".into(),
-                        tg.bot_token
-                            .clone()
-                            .map(Value::String)
-                            .unwrap_or(Value::Null),
-                    );
-                    m.insert(
-                        "telegram_chat_id".into(),
-                        tg.chat_id.clone().map(Value::String).unwrap_or(Value::Null),
-                    );
-                    m.insert("telegram_streaming".into(), Value::Bool(tg.streaming));
-                    m.insert("telegram_enabled".into(), Value::Bool(tg.enabled));
-                }
-                if let Some(dc) = &s.discord {
-                    m.insert(
-                        "discord_bot_token".into(),
-                        dc.bot_token
-                            .clone()
-                            .map(Value::String)
-                            .unwrap_or(Value::Null),
-                    );
-                    m.insert(
-                        "discord_channel_id".into(),
-                        dc.channel_id
-                            .clone()
-                            .map(Value::String)
-                            .unwrap_or(Value::Null),
-                    );
-                }
-                Value::Object(m)
-            })
-            .unwrap_or(Value::Null);
-        let desktop = cfg.desktop.clone().unwrap_or_default();
-        Ok(json!({
-            "social": social,
-            "desktop": {
-                "close_to_tray": desktop.close_to_tray,
-                "mcp_server": desktop.mcp_server,
-                "telegram_bot": desktop.telegram_bot,
-                "mcp_bind": cfg.mcp_server.bind,
-            }
-        }))
-    }
-
-    pub fn set_config_value(
-        &self,
-        section: String,
-        key: String,
-        value: String,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
-        let (tx, rx) = oneshot::channel();
-        self.rt.spawn(async move {
-            let res = openatrading_cli::cli::config::AppConfig::set_value(&section, &key, &value)
-                .map_err(|e| format!("写入配置失败: {e}"));
-            let _ = tx.send(res);
-        });
-        async move { rx.await.unwrap_or_else(|_| Err("请求已取消".into())) }
-    }
-
-    pub fn set_config_bool(
-        &self,
-        section: String,
-        key: String,
-        value: bool,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
-        let (tx, rx) = oneshot::channel();
-        self.rt.spawn(async move {
-            let res = openatrading_cli::cli::config::AppConfig::set_bool(&section, &key, value)
-                .map_err(|e| format!("写入配置失败: {e}"));
-            let _ = tx.send(res);
-        });
-        async move { rx.await.unwrap_or_else(|_| Err("请求已取消".into())) }
-    }
-
-    pub fn set_desktop_service(
-        self: &Arc<Self>,
-        kind: &'static str,
-        enabled: bool,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
-        let (tx, rx) = oneshot::channel();
-        let this = self.clone();
-        self.rt.spawn(async move {
-            let res = this.apply_desktop_service(kind, enabled).await;
-            let _ = tx.send(res);
-        });
-        async move { rx.await.unwrap_or_else(|_| Err("请求已取消".into())) }
-    }
-
-    async fn apply_desktop_service(&self, kind: &str, enabled: bool) -> Result<(), String> {
-        let cfg = openatrading_cli::cli::config::AppConfig::load()
-            .map_err(|e| format!("加载配置失败: {e}"))?;
-        let key = if kind == "mcp" {
-            "mcp_server"
-        } else {
-            "telegram_bot"
-        };
-        if enabled {
-            let start_res = if kind == "mcp" {
-                self.start_desktop_mcp(&cfg).await
-            } else {
-                self.start_desktop_telegram(&cfg).await
-            };
-            start_res?;
-            if let Err(e) = openatrading_cli::cli::config::AppConfig::set_bool("desktop", key, true)
-            {
-                if kind == "mcp" {
-                    self.stop_desktop_mcp().await;
-                } else {
-                    self.stop_desktop_telegram().await;
-                }
-                return Err(format!("保存设置失败: {e}"));
-            }
-        } else {
-            openatrading_cli::cli::config::AppConfig::set_bool("desktop", key, false)
-                .map_err(|e| format!("保存设置失败: {e}"))?;
-            if kind == "mcp" {
-                self.stop_desktop_mcp().await;
-            } else {
-                self.stop_desktop_telegram().await;
-            }
-        }
-        Ok(())
-    }
-
-    async fn start_desktop_mcp(
-        &self,
-        cfg: &openatrading_cli::cli::config::AppConfig,
-    ) -> Result<(), String> {
-        let mut running = self.services.mcp.lock().await;
-        if running.is_some() {
-            return Ok(());
-        }
-        let bind: std::net::SocketAddr = cfg
-            .mcp_server
-            .bind
-            .parse()
-            .map_err(|e| format!("MCP 监听地址无效: {e}"))?;
-        std::net::TcpListener::bind(bind).map_err(|e| format!("MCP 端口 {bind} 无法监听: {e}"))?;
-        let (tx, rx) = watch::channel(false);
-        let registry = Arc::new(openatrading_core::llm::create_registry());
-        self.rt.spawn(async move {
-            if let Err(e) = openatrading_core::llm::serve_http(registry, bind, rx).await {
-                eprintln!("[desktop] MCP server error: {e}");
-            }
-        });
-        *running = Some(tx);
-        Ok(())
-    }
-
-    async fn stop_desktop_mcp(&self) {
-        if let Some(tx) = self.services.mcp.lock().await.take() {
-            let _ = tx.send(true);
-        }
-    }
-
-    async fn start_desktop_telegram(
-        &self,
-        cfg: &openatrading_cli::cli::config::AppConfig,
-    ) -> Result<(), String> {
-        let mut running = self.services.telegram.lock().await;
-        if running.is_some() {
-            return Ok(());
-        }
-        let tg = cfg
-            .social
-            .as_ref()
-            .and_then(|s| s.telegram.as_ref())
-            .filter(|t| t.enabled)
-            .ok_or_else(|| "请先在「通知渠道 → Telegram」中启用并填写配置".to_string())?;
-        let bot_token = tg
-            .bot_token
-            .clone()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| "请先填写 Telegram Bot Token".to_string())?;
-        let chat_id = tg
-            .chat_id
-            .clone()
-            .filter(|c| !c.is_empty())
-            .ok_or_else(|| "请先填写 Telegram Chat ID".to_string())?;
-        let bot = openatrading_core::social::TelegramBot::new(
-            openatrading_core::social::TelegramBotConfig {
-                bot_token,
-                chat_id,
-                streaming: tg.streaming,
-            },
-            self.state.ctx.clone(),
-        );
-        let (tx, rx) = watch::channel(false);
-        self.rt.spawn(async move {
-            if let Err(e) = bot.start_polling_with_shutdown(rx).await {
-                eprintln!("[desktop] Telegram bot error: {e}");
-            }
-        });
-        *running = Some(tx);
-        Ok(())
-    }
-
-    async fn stop_desktop_telegram(&self) {
-        if let Some(tx) = self.services.telegram.lock().await.take() {
-            let _ = tx.send(true);
-        }
+/// 后台订阅任务守卫：drop 时取消。
+pub struct SubscriptionGuard(Option<Box<dyn FnOnce()>>);
+
+impl SubscriptionGuard {
+    pub(crate) fn new(cancel: impl FnOnce() + 'static) -> Self {
+        Self(Some(Box::new(cancel)))
     }
 }
-
-/// 持有后台行情流订阅任务，drop 时取消（切换股票 / 视图销毁时释放连接）。
-pub struct SubscriptionGuard(AbortHandle);
 
 impl Drop for SubscriptionGuard {
     fn drop(&mut self) {
-        self.0.abort();
+        if let Some(cancel) = self.0.take() {
+            cancel();
+        }
     }
+}
+
+pub struct Backend {
+    http: Http,
+    #[cfg(not(target_family = "wasm"))]
+    state: Arc<openatrading_web::AppState>,
+    #[cfg(not(target_family = "wasm"))]
+    rt: tokio::runtime::Handle,
+    #[cfg(not(target_family = "wasm"))]
+    services: DesktopServices,
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct DesktopServices {
+    mcp: tokio::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    telegram: tokio::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 pub struct ChatHandle {
@@ -1166,13 +74,7 @@ pub struct ChatHandle {
 
 pub struct ChatCommands {
     cmd_tx: mpsc::UnboundedSender<DirectChatCmd>,
-    abort: AbortHandle,
-}
-
-impl ChatHandle {
-    pub fn split(self) -> (mpsc::UnboundedReceiver<Value>, ChatCommands) {
-        (self.events, self.commands)
-    }
+    _guard: SubscriptionGuard,
 }
 
 enum DirectChatCmd {
@@ -1186,6 +88,12 @@ enum DirectChatCmd {
         id: String,
         approved: bool,
     },
+}
+
+impl ChatHandle {
+    pub fn split(self) -> (mpsc::UnboundedReceiver<Value>, ChatCommands) {
+        (self.events, self.commands)
+    }
 }
 
 impl ChatCommands {
@@ -1216,211 +124,1177 @@ impl ChatCommands {
     }
 }
 
-impl Drop for ChatCommands {
-    fn drop(&mut self) {
-        self.abort.abort();
-    }
+fn chat_command_json(cmd: &DirectChatCmd) -> String {
+    let value = match cmd {
+        DirectChatCmd::Prompt {
+            text,
+            images,
+            files,
+        } => json!({
+            "type": "prompt",
+            "text": text,
+            "images": images,
+            "files": files,
+        }),
+        DirectChatCmd::Interrupt => json!({"type": "interrupt"}),
+        DirectChatCmd::Permission { id, approved } => json!({
+            "type": "permission_response",
+            "id": id,
+            "approved": approved,
+        }),
+    };
+    value.to_string()
 }
 
-async fn run_chat_loop(
-    state: Arc<AppState>,
-    session_id: String,
-    event_tx: mpsc::UnboundedSender<Value>,
-    tx: mpsc::Sender<String>,
-    rx: &mut mpsc::Receiver<String>,
-    mut cmd_rx: mpsc::UnboundedReceiver<DirectChatCmd>,
-) {
-    loop {
-        tokio::select! {
-            msg = rx.recv() => {
-                match msg {
-                    Some(json) => {
-                        if let Ok(value) = serde_json::from_str::<Value>(&json) {
-                            if event_tx.send(value).is_err() {
-                                break;
+impl Backend {
+    /// Native：启动专属 Tokio runtime 与内嵌本地 gateway。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn start() -> anyhow::Result<(Arc<Backend>, tokio::runtime::Runtime)> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()?;
+        let rt = runtime.handle().clone();
+
+        let gateway = runtime.block_on(async { crate::server::start_local_gateway().await })?;
+        let backend = Arc::new(Backend {
+            http: Http::new(gateway.base_url),
+            state: gateway.state,
+            rt: rt.clone(),
+            services: DesktopServices::default(),
+        });
+
+        // 启动桌面端调度器（与 gateway 共用租约）。
+        let hub = backend.state.automation.clone();
+        rt.spawn(async move {
+            if let Err(e) = hub.start(None).await {
+                eprintln!("[desktop] automation scheduler error: {e}");
+            }
+        });
+
+        // 启动时恢复可选桌面服务（默认关闭）。
+        if let Ok(cfg) = openatrading_core::config::AppConfig::load() {
+            let desktop = cfg.desktop.clone().unwrap_or_default();
+            let backend_clone = backend.clone();
+            rt.spawn(async move {
+                if desktop.mcp_server {
+                    if let Err(e) = backend_clone.start_desktop_mcp(&cfg).await {
+                        eprintln!("[desktop] MCP server 启动失败: {e}");
+                    }
+                }
+                if desktop.telegram_bot {
+                    if let Err(e) = backend_clone.start_desktop_telegram(&cfg).await {
+                        eprintln!("[desktop] Telegram bot 启动失败: {e}");
+                    }
+                }
+            });
+        }
+
+        Ok((backend, runtime))
+    }
+
+    /// WASM：连接同源 gateway。
+    #[cfg(target_family = "wasm")]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            http: Http::new(String::new()),
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    #[must_use]
+    pub fn for_origin(origin: impl Into<String>) -> Self {
+        Self {
+            http: Http::new(origin.into()),
+        }
+    }
+
+    fn get(&self, path: String) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        let http = self.http.clone();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.run_future(async move { http.get_json(&path).await })
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            async move { http.get_json(&path).await }
+        }
+    }
+
+    fn send(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        let http = self.http.clone();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.run_future(async move { http.send_json(method, &path, body).await })
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            async move { http.send_json(method, &path, body).await }
+        }
+    }
+
+    // ── 会话 / 对话 ───────────────────────────────────────────────────────
+
+    pub fn list_sessions(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/ai/sessions".into())
+    }
+
+    pub fn list_commands(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/ai/commands".into())
+    }
+
+    pub fn session_messages(
+        &self,
+        session_id: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/ai/sessions/{}/messages",
+            encode_segment(&session_id)
+        ))
+    }
+
+    pub fn delete_session(
+        &self,
+        session_id: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "DELETE",
+            format!("/api/ai/sessions/{}", encode_segment(&session_id)),
+            None,
+        )
+    }
+
+    pub fn connect_chat(&self, session_id: String) -> ChatHandle {
+        let path = format!("/api/ai/sessions/ws?id={}", encode_segment(&session_id));
+        let url = self.http.ws_url(&path);
+        let (event_tx, event_rx) = mpsc::unbounded_channel::<Value>();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<DirectChatCmd>();
+        let guard = self.spawn_ws_client(url, event_tx, cmd_rx);
+        ChatHandle {
+            events: event_rx,
+            commands: ChatCommands {
+                cmd_tx,
+                _guard: guard,
+            },
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_ws_client(
+        &self,
+        url: String,
+        event_tx: mpsc::UnboundedSender<Value>,
+        mut cmd_rx: mpsc::UnboundedReceiver<DirectChatCmd>,
+    ) -> SubscriptionGuard {
+        use futures::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let task = self.rt.spawn(async move {
+            let (stream, _) = match tokio_tungstenite::connect_async(&url).await {
+                Ok(value) => value,
+                Err(_) => return,
+            };
+            let (mut sink, mut stream) = stream.split();
+            loop {
+                tokio::select! {
+                    message = stream.next() => {
+                        match message {
+                            Some(Ok(Message::Text(text))) => {
+                                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                    if event_tx.send(value).is_err() {
+                                        break;
+                                    }
+                                }
                             }
+                            Some(Ok(Message::Close(_))) | None => break,
+                            Some(Err(_)) => break,
+                            _ => {}
                         }
                     }
-                    None => break,
-                }
-            }
-            cmd = cmd_rx.recv() => {
-                let Some(cmd) = cmd else { break };
-                match cmd {
-                    DirectChatCmd::Prompt { text, images, files } => {
-                        spawn_prompt_task(
-                            state.clone(),
-                            session_id.clone(),
-                            tx.clone(),
-                            text,
-                            images,
-                            files,
-                        );
-                    }
-                    DirectChatCmd::Interrupt => {
-                        state.ctx.pool.signal_abort(&session_id).await;
-                    }
-                    DirectChatCmd::Permission { id, approved } => {
-                        eprintln!(
-                            "[desktop] permission response not yet wired: session={session_id} id={id} approved={approved}"
-                        );
+                    command = cmd_rx.recv() => {
+                        let Some(command) = command else { break };
+                        let text = chat_command_json(&command);
+                        if sink.send(Message::Text(text)).await.is_err() {
+                            break;
+                        }
                     }
                 }
             }
-        }
+        });
+        let handle = task.abort_handle();
+        SubscriptionGuard::new(move || handle.abort())
     }
-}
 
-fn spawn_prompt_task(
-    state: Arc<AppState>,
-    session_id: String,
-    notice_tx: mpsc::Sender<String>,
-    text: String,
-    images: Vec<ImageAttachment>,
-    files: Vec<FileAttachment>,
-) {
-    let worker_sid = session_id.clone();
-    let worker = tokio::spawn(async move {
-        let session_id = worker_sid;
-        if let Some((cmd_name, cmd_args)) = chat::parse_session_slash_command(&text) {
-            let notice =
-                chat::run_session_slash_command(&state.ctx.pool, &session_id, &cmd_name, &cmd_args)
-                    .await;
-            emit_chat_notice(&state, &notice_tx, &session_id, notice).await;
-            return;
-        }
+    #[cfg(target_family = "wasm")]
+    fn spawn_ws_client(
+        &self,
+        url: String,
+        event_tx: mpsc::UnboundedSender<Value>,
+        mut cmd_rx: mpsc::UnboundedReceiver<DirectChatCmd>,
+    ) -> SubscriptionGuard {
+        use futures::FutureExt as _;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use wasm_bindgen::closure::Closure;
+        use wasm_bindgen::JsCast as _;
 
-        // 桌面端直接调用：附件按桌面作用域处理（本机路径不受附件目录限制）。
-        let scope = AttachmentScope::desktop(session_id.clone());
-        let sid = session_id.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
-            let _in_flight = openatrading_web::in_flight::InFlightGuard::register_paths(
-                images
-                    .iter()
-                    .filter_map(|image| image.path.clone())
-                    .chain(files.iter().filter_map(|file| file.path.clone())),
+        let (abort_tx, abort_rx) = futures::channel::oneshot::channel::<()>();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(ws) = web_sys::WebSocket::new(&url) else {
+                return;
+            };
+            let event_tx = Rc::new(RefCell::new(Some(event_tx)));
+            let (open_tx, open_rx) = futures::channel::oneshot::channel::<()>();
+            let open_tx = Rc::new(RefCell::new(Some(open_tx)));
+            let onopen = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                if let Some(tx) = open_tx.borrow_mut().take() {
+                    let _ = tx.send(());
+                }
+            });
+            ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
+
+            let (close_tx, close_rx) = futures::channel::oneshot::channel::<()>();
+            let close_tx = Rc::new(RefCell::new(Some(close_tx)));
+            let event_tx_for_msg = Rc::clone(&event_tx);
+            let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+                move |event: web_sys::MessageEvent| {
+                    let Some(text) = event.data().as_string() else {
+                        return;
+                    };
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        return;
+                    };
+                    if let Some(tx) = event_tx_for_msg.borrow().as_ref() {
+                        let _ = tx.send(value);
+                    }
+                },
             );
-            AttachmentService::prepare_prompt(&text, &images, &files, Some(&scope))
-        })
-        .await;
+            ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
 
-        match prepared {
-            Ok(Ok(prepared)) => {
-                if let Err(e) = state
-                    .ctx
-                    .pool
-                    .prompt_with_opts(&sid, &prepared.text, prepared.options)
-                    .await
-                {
-                    emit_chat_notice(
-                        &state,
-                        &notice_tx,
-                        &sid,
-                        SessionEventPayload::Notice {
-                            text: e,
-                            is_error: true,
-                        },
-                    )
-                    .await;
+            let event_tx_for_close = Rc::clone(&event_tx);
+            let onclose = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                event_tx_for_close.borrow_mut().take();
+                if let Some(tx) = close_tx.borrow_mut().take() {
+                    let _ = tx.send(());
+                }
+            });
+            ws.set_onclose(Some(onclose.as_ref().unchecked_ref()));
+
+            let abort_rx = abort_rx.fuse();
+            futures::pin_mut!(abort_rx);
+            futures::pin_mut!(open_rx);
+            let opened = futures::future::select(open_rx, abort_rx.as_mut()).await;
+            if !matches!(opened, futures::future::Either::Left((Ok(()), _))) {
+                let _ = ws.close();
+                return;
+            }
+            let close_rx = close_rx.fuse();
+            futures::pin_mut!(close_rx);
+            let abort_rx = abort_rx.fuse();
+            futures::pin_mut!(abort_rx);
+            loop {
+                futures::select! {
+                    _ = abort_rx.as_mut() => {
+                        let _ = ws.close();
+                        break;
+                    }
+                    _ = close_rx.as_mut() => break,
+                    command = cmd_rx.recv().fuse() => {
+                        let Some(command) = command else {
+                            let _ = ws.close();
+                            break;
+                        };
+                        let text = chat_command_json(&command);
+                        if ws.send_with_str(&text).is_err() {
+                            break;
+                        }
+                    }
                 }
             }
-            Ok(Err(e)) => {
-                emit_chat_notice(
-                    &state,
-                    &notice_tx,
-                    &sid,
-                    SessionEventPayload::Notice {
-                        text: e.to_string(),
-                        is_error: true,
-                    },
-                )
-                .await;
-            }
-            Err(e) => {
-                eprintln!("[desktop] attachment task failed: {e}");
-                emit_chat_notice(
-                    &state,
-                    &notice_tx,
-                    &sid,
-                    SessionEventPayload::Notice {
-                        text: "附件处理失败，请重试".to_string(),
-                        is_error: true,
-                    },
-                )
-                .await;
-            }
-        }
-    });
-    // 观察任务，避免 panic 被静默吞掉。
-    let sid = session_id;
-    tokio::spawn(async move {
-        if let Err(e) = worker.await {
-            eprintln!("[desktop] prompt task panicked for {sid}: {e}");
-        }
-    });
-}
+            ws.set_onopen(None);
+            ws.set_onmessage(None);
+            ws.set_onclose(None);
+            drop(onopen);
+            drop(onmessage);
+            drop(onclose);
+        });
+        SubscriptionGuard::new(move || {
+            let _ = abort_tx.send(());
+        })
+    }
 
-async fn emit_chat_notice(
-    state: &Arc<AppState>,
-    notice_tx: &mpsc::Sender<String>,
-    session_id: &str,
-    notice: SessionEventPayload,
-) {
-    let event_state = state.ctx.pool.event_state(session_id).await;
-    let json = event_state.emit(TranscriptEvent::Session(notice));
-    let _ = notice_tx.send(json).await;
-}
+    // ── 自选 / 个股 ───────────────────────────────────────────────────────
 
-fn mcp_error(err: McpConfigError) -> String {
-    match err {
-        McpConfigError::Exists => "已存在同名服务器".into(),
-        McpConfigError::NotFound => "服务器不存在或已被删除".into(),
-        McpConfigError::ProjectScoped(_) => "该服务器由项目配置定义或覆盖，请直接编辑该文件".into(),
-        McpConfigError::Invalid(msg) => format!("配置不合法：{msg}"),
-        McpConfigError::Config(msg) => format!("服务端处理失败：{msg}"),
+    pub fn watchlist(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/watchlist".into())
+    }
+
+    pub fn add_watchlist(
+        &self,
+        code: String,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            "/api/watchlist".into(),
+            Some(json!({"code": code, "name": name})),
+        )
+    }
+
+    pub fn delete_watchlist(
+        &self,
+        code: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "DELETE",
+            format!("/api/watchlist/{}", encode_segment(&code)),
+            None,
+        )
+    }
+
+    pub fn search_stocks(
+        &self,
+        query_text: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/search-stocks?{}",
+            query(&[("q", query_text)])
+        ))
+    }
+
+    pub fn realtime(
+        &self,
+        symbol: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!("/api/realtime/{}", encode_segment(&symbol)))
+    }
+
+    pub fn order_book(
+        &self,
+        symbol: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!("/api/order-book/{}", encode_segment(&symbol)))
+    }
+
+    pub fn plates_by_stock(
+        &self,
+        symbol: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/plates-by-any-stock/{}",
+            encode_segment(&symbol)
+        ))
+    }
+
+    pub fn plate_detail(
+        &self,
+        plate_code: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/plate-details/{}",
+            encode_segment(&plate_code)
+        ))
+    }
+
+    pub fn stock_fund_flow_detail(
+        &self,
+        symbol: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!("/api/fund-flow/stocks/{}", encode_segment(&symbol)))
+    }
+
+    // ── 行情视图 ──────────────────────────────────────────────────────────
+
+    pub fn overview(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/overview".into())
+    }
+
+    pub fn limit_up(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/limit-up".into())
+    }
+
+    pub fn yesterday_limit_up(
+        &self,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/yesterday-limit-up".into())
+    }
+
+    pub fn super_stock(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/super-stock".into())
+    }
+
+    pub fn plate_rankings(
+        &self,
+        rank_type: u8,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/plate-rankings?{}",
+            query(&[("type", rank_type.to_string())])
+        ))
+    }
+
+    pub fn board_fund_flow(
+        &self,
+        kind: String,
+        order: String,
+        limit: usize,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/fund-flow/boards?{}",
+            query(&[
+                ("type", kind),
+                ("order", order),
+                ("limit", limit.to_string())
+            ])
+        ))
+    }
+
+    pub fn stock_rankings(
+        &self,
+        order: String,
+        market: String,
+        exclude_st: bool,
+        offset: usize,
+        limit: usize,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/stock-rankings?{}",
+            query(&[
+                ("order", order),
+                ("market", market),
+                ("excludeSt", exclude_st.to_string()),
+                ("offset", offset.to_string()),
+                ("limit", limit.to_string()),
+            ])
+        ))
+    }
+
+    pub fn stock_fund_flow(
+        &self,
+        order: String,
+        limit: usize,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/fund-flow/stocks?{}",
+            query(&[("order", order), ("limit", limit.to_string())])
+        ))
+    }
+
+    pub fn dragon_tiger_detail_for(
+        &self,
+        date: Option<String>,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        let query_string = date.map_or_else(String::new, |date| query(&[("date", date)]));
+        let path = if query_string.is_empty() {
+            "/api/dragon-tiger/detail".to_string()
+        } else {
+            format!("/api/dragon-tiger/detail?{query_string}")
+        };
+        self.get(path)
+    }
+
+    pub fn dragon_tiger_stock_seat(
+        &self,
+        code: String,
+        date: String,
+        flag: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/dragon-tiger/stock-seat?{}",
+            query(&[("code", code), ("date", date), ("flag", flag)])
+        ))
+    }
+
+    pub fn dapan_abnormal(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/dapan-abnormal".into())
+    }
+
+    pub fn sentiment_history(
+        &self,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/sentiment-history".into())
+    }
+
+    pub fn telegraph(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/telegraph?count=20".into())
+    }
+
+    pub fn telegraph_page(
+        &self,
+        last_time: i64,
+        count: u32,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/telegraph?{}",
+            query(&[
+                ("last_time", last_time.to_string()),
+                ("count", count.to_string()),
+            ])
+        ))
+    }
+
+    pub fn replay_days(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/replay/days?limit=30".into())
+    }
+
+    pub fn replay_day(
+        &self,
+        date: Option<String>,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        let path = date.map_or_else(
+            || "/api/replay/day".to_string(),
+            |date| format!("/api/replay/day?{}", query(&[("date", date)])),
+        );
+        self.get(path)
+    }
+
+    pub fn refresh_replay_day(
+        &self,
+        date: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            format!("/api/replay/refresh?{}", query(&[("date", date)])),
+            None,
+        )
+    }
+
+    // ── 行情流（SSE）─────────────────────────────────────────────────────
+
+    pub fn subscribe_realtime(
+        &self,
+        symbols: Vec<String>,
+    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
+        let path = format!(
+            "/api/realtime/stream?{}",
+            query(&[("symbols", symbols.join(","))])
+        );
+        self.subscribe_sse(path)
+    }
+
+    pub fn subscribe_order_book(
+        &self,
+        symbols: Vec<String>,
+    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
+        let path = format!(
+            "/api/order-book/stream?{}",
+            query(&[("symbols", symbols.join(","))])
+        );
+        self.subscribe_sse(path)
+    }
+
+    pub fn subscribe_kline(
+        &self,
+        symbol: String,
+        period: String,
+        count: u32,
+    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
+        let path = format!(
+            "/api/kline/stream?{}",
+            query(&[
+                ("symbols", symbol),
+                ("period", period),
+                ("count", count.to_string()),
+            ])
+        );
+        self.subscribe_sse(path)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn subscribe_sse(
+        &self,
+        path: String,
+    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let http = self.http.clone();
+        let task = self.rt.spawn(async move {
+            http.stream_sse(&path, tx).await;
+        });
+        let handle = task.abort_handle();
+        (rx, SubscriptionGuard::new(move || handle.abort()))
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn subscribe_sse(
+        &self,
+        path: String,
+    ) -> (mpsc::UnboundedReceiver<StreamMsg>, SubscriptionGuard) {
+        use wasm_bindgen::closure::Closure;
+        use wasm_bindgen::JsCast as _;
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let url = self.http.url(&path);
+        let source = match web_sys::EventSource::new(&url) {
+            Ok(source) => source,
+            Err(error) => {
+                let _ = tx.send(Err(format!("行情流连接失败: {error:?}")));
+                return (rx, SubscriptionGuard::new(|| {}));
+            }
+        };
+        let tx_clone = tx.clone();
+        let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+            move |event: web_sys::MessageEvent| {
+                if let Some(data) = event.data().as_string() {
+                    let _ = tx_clone.send(Ok(data));
+                }
+            },
+        );
+        source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+        let guard = SubscriptionGuard::new(move || {
+            source.set_onmessage(None);
+            source.close();
+            drop(onmessage);
+        });
+        (rx, guard)
+    }
+
+    // ── 模拟盘 ────────────────────────────────────────────────────────────
+
+    pub fn roles(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/roles".into())
+    }
+
+    pub fn create_role(
+        &self,
+        name: String,
+        display_name: String,
+        initial_capital: Option<f64>,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            "/api/roles".into(),
+            Some(json!({
+                "name": name,
+                "display_name": display_name,
+                "initial_capital": initial_capital,
+            })),
+        )
+    }
+
+    pub fn delete_role(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "DELETE",
+            format!("/api/roles/{}", encode_segment(&name)),
+            None,
+        )
+    }
+
+    pub fn reset_role(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            format!("/api/roles/{}/reset", encode_segment(&name)),
+            None,
+        )
+    }
+
+    pub fn role_account(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!("/api/roles/{}/account", encode_segment(&name)))
+    }
+
+    pub fn role_positions(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!("/api/roles/{}/positions", encode_segment(&name)))
+    }
+
+    pub fn role_trades(
+        &self,
+        name: String,
+        limit: u32,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/roles/{}/trades?{}",
+            encode_segment(&name),
+            query(&[("limit", limit.to_string())])
+        ))
+    }
+
+    pub fn role_history(
+        &self,
+        name: String,
+        limit: u32,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get(format!(
+            "/api/roles/{}/history?{}",
+            encode_segment(&name),
+            query(&[("limit", limit.to_string())])
+        ))
+    }
+
+    pub fn role_pnl_calendar(
+        &self,
+        name: String,
+        from: Option<String>,
+        to: Option<String>,
+        granularity: Option<String>,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(from) = from.filter(|v| !v.is_empty()) {
+            params.push(("from", from));
+        }
+        if let Some(to) = to.filter(|v| !v.is_empty()) {
+            params.push(("to", to));
+        }
+        if let Some(granularity) = granularity.filter(|v| !v.is_empty()) {
+            params.push(("granularity", granularity));
+        }
+        let suffix = if params.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", query(&params))
+        };
+        self.get(format!(
+            "/api/roles/{}/pnl-calendar{suffix}",
+            encode_segment(&name)
+        ))
+    }
+
+    pub fn place_order(
+        &self,
+        name: String,
+        payload: Value,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            format!("/api/roles/{}/orders", encode_segment(&name)),
+            Some(payload),
+        )
+    }
+
+    // ── 设置：Agent ───────────────────────────────────────────────────────
+
+    pub fn agent_settings(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/agent/settings".into())
+    }
+
+    pub fn agent_models(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/agent/models".into())
+    }
+
+    pub fn agent_auth(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/agent/auth".into())
+    }
+
+    pub fn update_agent_settings(
+        &self,
+        provider: Option<String>,
+        model: Option<String>,
+        thinking_level: Option<String>,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        let mut body = serde_json::Map::new();
+        if let Some(provider) = provider {
+            body.insert("defaultProvider".into(), Value::String(provider));
+        }
+        if let Some(model) = model {
+            body.insert("defaultModel".into(), Value::String(model));
+        }
+        if let Some(level) = thinking_level {
+            body.insert("thinkingLevel".into(), Value::String(level));
+        }
+        self.send(
+            "POST",
+            "/api/agent/settings".into(),
+            Some(Value::Object(body)),
+        )
+    }
+
+    pub fn set_api_key(
+        &self,
+        provider: String,
+        key: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            "/api/agent/auth".into(),
+            Some(json!({"provider": provider, "key": key})),
+        )
+    }
+
+    pub fn delete_api_key(
+        &self,
+        provider: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "DELETE",
+            format!("/api/agent/auth/{}", encode_segment(&provider)),
+            None,
+        )
+    }
+
+    // ── 设置：技能 / 扩展 / MCP / 缓存 / 关于 ────────────────────────────
+
+    pub fn skills(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/skills".into())
+    }
+
+    pub fn save_skill(
+        &self,
+        name: String,
+        description: String,
+        content: String,
+        disable_model_invocation: bool,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            "/api/skills".into(),
+            Some(json!({
+                "name": name,
+                "description": description,
+                "content": content,
+                "disable-model-invocation": disable_model_invocation,
+            })),
+        )
+    }
+
+    pub fn delete_skill(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "DELETE",
+            format!("/api/skills/{}", encode_segment(&name)),
+            None,
+        )
+    }
+
+    pub fn extensions(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/extensions".into())
+    }
+
+    pub fn update_extension(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "PUT",
+            format!("/api/extensions/{}", encode_segment(&id)),
+            Some(json!({"enabled": enabled})),
+        )
+    }
+
+    pub fn update_extension_setting(
+        &self,
+        id: String,
+        key: String,
+        value: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "PUT",
+            format!("/api/extensions/{}/settings", encode_segment(&id)),
+            Some(json!({"key": key, "value": value})),
+        )
+    }
+
+    pub fn mcp_servers(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/mcp/servers".into())
+    }
+
+    pub fn add_mcp_server(
+        &self,
+        payload: Value,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send("POST", "/api/mcp/servers".into(), Some(payload))
+    }
+
+    pub fn update_mcp_server(
+        &self,
+        name: String,
+        payload: Value,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "PUT",
+            format!("/api/mcp/servers/{}", encode_segment(&name)),
+            Some(payload),
+        )
+    }
+
+    pub fn delete_mcp_server(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "DELETE",
+            format!("/api/mcp/servers/{}", encode_segment(&name)),
+            None,
+        )
+    }
+
+    pub fn toggle_mcp_server(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "GET",
+            format!("/api/mcp/servers/{}/toggle", encode_segment(&name)),
+            None,
+        )
+    }
+
+    pub fn test_mcp_server(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            format!("/api/mcp/servers/{}/test", encode_segment(&name)),
+            None,
+        )
+    }
+
+    pub fn cache_stats(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/cache/stats".into())
+    }
+
+    pub fn clear_cache(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send("POST", "/api/cache/clear".into(), None)
+    }
+
+    pub fn about(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/about".into())
+    }
+
+    // ── 配置 / 桌面服务 / 更新 ────────────────────────────────────────────
+
+    pub fn app_config(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.get("/api/config".into())
+    }
+
+    pub fn set_config_value(
+        &self,
+        section: String,
+        key: String,
+        value: String,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            "/api/config/value".into(),
+            Some(json!({"section": section, "key": key, "value": value})),
+        )
+    }
+
+    pub fn set_config_bool(
+        &self,
+        section: String,
+        key: String,
+        value: bool,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.send(
+            "POST",
+            "/api/config/bool".into(),
+            Some(json!({"section": section, "key": key, "value": value})),
+        )
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn check_update(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.run_future(async move { crate::updater::check_for_update().await })
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn check_update(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        async move {
+            Ok(json!({
+                "current": env!("CARGO_PKG_VERSION"),
+                "latest": env!("CARGO_PKG_VERSION"),
+                "has_update": false,
+                "can_install": false,
+                "notes": "Web 版不支持应用内更新，请重新部署最新版本。",
+                "url": crate::update_store::RELEASES_PAGE,
+            }))
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn download_and_install_update(
+        &self,
+        version: String,
+        url: String,
+    ) -> mpsc::UnboundedReceiver<crate::updater::UpdateEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.rt.spawn(async move {
+            crate::updater::download_and_install(version, url, tx).await;
+        });
+        rx
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_desktop_service(
+        self: &Arc<Self>,
+        kind: &'static str,
+        enabled: bool,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let result = this.apply_desktop_service(kind, enabled).await;
+            let _ = tx.send(result);
+        });
+        async move { rx.await.unwrap_or_else(|_| Err("请求已取消".into())) }
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn set_desktop_service(
+        self: &Arc<Self>,
+        _kind: &'static str,
+        _enabled: bool,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        async move { Err("Web 版不支持桌面服务开关".to_string()) }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn run_future<Fut>(
+        &self,
+        fut: Fut,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static
+    where
+        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.rt.spawn(async move {
+            let result = fut.await;
+            let _ = tx.send(result);
+        });
+        async move { rx.await.unwrap_or_else(|_| Err("请求已取消".to_string())) }
     }
 }
 
-async fn bootstrap_gateway() -> Result<Arc<AppState>> {
-    let db_path = openatrading_core::atrading_home().join("data.db");
-    let gateway = Gateway::init(&db_path)?;
+#[cfg(not(target_family = "wasm"))]
+impl Backend {
+    async fn apply_desktop_service(&self, kind: &str, enabled: bool) -> Result<(), String> {
+        let cfg = openatrading_core::config::AppConfig::load()
+            .map_err(|e| format!("加载配置失败: {e}"))?;
+        let key = if kind == "mcp" {
+            "mcp_server"
+        } else {
+            "telegram_bot"
+        };
+        if enabled {
+            let start_res = if kind == "mcp" {
+                self.start_desktop_mcp(&cfg).await
+            } else {
+                self.start_desktop_telegram(&cfg).await
+            };
+            start_res?;
+            if let Err(e) = openatrading_core::config::AppConfig::set_bool("desktop", key, true) {
+                if kind == "mcp" {
+                    self.stop_desktop_mcp().await;
+                } else {
+                    self.stop_desktop_telegram().await;
+                }
+                return Err(format!("保存设置失败: {e}"));
+            }
+        } else {
+            openatrading_core::config::AppConfig::set_bool("desktop", key, false)
+                .map_err(|e| format!("保存设置失败: {e}"))?;
+            if kind == "mcp" {
+                self.stop_desktop_mcp().await;
+            } else {
+                self.stop_desktop_telegram().await;
+            }
+        }
+        Ok(())
+    }
 
-    let app_config = openatrading_cli::cli::config::AppConfig::load().ok();
-    let roles = app_config
-        .as_ref()
-        .map(openatrading_cli::cli::service_cmd::build_roles)
-        .unwrap_or_default();
-    let social: Arc<dyn openatrading_core::social::NotificationSender> = app_config
-        .as_ref()
-        .and_then(|cfg| cfg.social.as_ref())
-        .map(openatrading_cli::cli::service_cmd::create_notification_sender)
-        .unwrap_or_else(|| Arc::new(openatrading_core::social::NoopChannel));
+    async fn start_desktop_mcp(
+        &self,
+        cfg: &openatrading_core::config::AppConfig,
+    ) -> Result<(), String> {
+        let mut running = self.services.mcp.lock().await;
+        if running.is_some() {
+            return Ok(());
+        }
+        let bind: std::net::SocketAddr = cfg
+            .mcp_server
+            .bind
+            .parse()
+            .map_err(|e| format!("MCP 监听地址无效: {e}"))?;
+        std::net::TcpListener::bind(bind).map_err(|e| format!("MCP 端口 {bind} 无法监听: {e}"))?;
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let registry = Arc::new(openatrading_core::llm::create_registry());
+        self.rt.spawn(async move {
+            if let Err(e) = openatrading_core::llm::serve_http(registry, bind, rx).await {
+                eprintln!("[desktop] MCP server error: {e}");
+            }
+        });
+        *running = Some(tx);
+        Ok(())
+    }
 
-    let automation_hub = openatrading_core::automation::AutomationHub::with_owner(
-        gateway.automation.clone(),
-        "desktop",
-    );
-    let mcp_config = openatrading_core::llm::McpConfigStore::from_process()?;
+    async fn stop_desktop_mcp(&self) {
+        if let Some(tx) = self.services.mcp.lock().await.take() {
+            let _ = tx.send(true);
+        }
+    }
 
-    let app_ctx = Arc::new(
-        openatrading_core::context::AppContext::build(openatrading_core::context::ContextParams {
-            memory: gateway.memory.clone(),
-            trade_store: gateway.trade.clone(),
-            social,
-            automations: Some(automation_hub.clone()),
-        })
-        .await,
-    );
-    automation_hub.attach(app_ctx.clone());
+    async fn start_desktop_telegram(
+        &self,
+        cfg: &openatrading_core::config::AppConfig,
+    ) -> Result<(), String> {
+        let mut running = self.services.telegram.lock().await;
+        if running.is_some() {
+            return Ok(());
+        }
+        let tg = cfg
+            .social
+            .as_ref()
+            .and_then(|s| s.telegram.as_ref())
+            .filter(|t| t.enabled)
+            .ok_or_else(|| "请先在「通知渠道 → Telegram」中启用并填写配置".to_string())?;
+        let bot_token = tg
+            .bot_token
+            .clone()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| "请先填写 Telegram Bot Token".to_string())?;
+        let chat_id = tg
+            .chat_id
+            .clone()
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| "请先填写 Telegram Chat ID".to_string())?;
+        let bot = openatrading_core::social::TelegramBot::new(
+            openatrading_core::social::TelegramBotConfig {
+                bot_token,
+                chat_id,
+                streaming: tg.streaming,
+            },
+            self.state.ctx.clone(),
+        );
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.rt.spawn(async move {
+            if let Err(e) = bot.start_polling_with_shutdown(rx).await {
+                eprintln!("[desktop] Telegram bot error: {e}");
+            }
+        });
+        *running = Some(tx);
+        Ok(())
+    }
 
-    Ok(Arc::new(AppState {
-        ctx: (*app_ctx).clone(),
-        roles: Arc::new(tokio::sync::RwLock::new(roles)),
-        mcp: mcp_config,
-        cache: openatrading_web::cache::new_cache(),
-        in_flight: openatrading_web::cache::InFlightRequests::new(),
-        market_hub: openatrading_web::market_stream::MarketStreamHub::new(),
-        automation: automation_hub,
-        app_secret: None,
-    }))
+    async fn stop_desktop_telegram(&self) {
+        if let Some(tx) = self.services.telegram.lock().await.take() {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl Default for Backend {
+    fn default() -> Self {
+        Self::new()
+    }
 }

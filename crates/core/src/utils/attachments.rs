@@ -21,8 +21,8 @@ use base64::Engine;
 use pi_ai::types::ContentBlock;
 use pi_coding_agent::core::agent_session::PromptOptions;
 
-/// 单条 prompt 的附件数上限。
-pub const MAX_ATTACHMENTS: usize = 20;
+pub use openatrading_protocol::attachments::{FileAttachment, ImageAttachment, MAX_ATTACHMENTS};
+
 /// 小文本内联阈值：约等于一次 `read` 能取回的文本量（2000 行 / 50KB）。
 pub const INLINE_MAX_TEXT_BYTES: u64 = 64 * 1024;
 /// 图片上限：必须解码才能变成 image block，不能像文本那样懒加载。
@@ -33,32 +33,6 @@ const ATTACHMENT_CLOSE: &str = "</openatrading_attachments>";
 /// 只被引用、没有内联的文件：明确告诉模型这些路径要用 `read` 读。
 const READ_NOTE: &str = "Files without inline content are on disk. Read them with the read \
 tool; use offset/limit to continue a long file.";
-
-/// 图片附件：base64 载荷（粘贴）或绝对路径（文件选择器 / 拖拽）二选一。
-///
-/// `mime_type` 只是客户端元信息：真正的类型由字节决定。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct ImageAttachment {
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default, rename = "mimeType")]
-    pub mime_type: Option<String>,
-}
-
-/// 非图片附件：同样 `data` / `path` 二选一。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct FileAttachment {
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
 
 /// 解析附件路径所需的最小上下文。
 ///
@@ -603,8 +577,6 @@ fn unescape_xml_text(value: &str) -> String {
     }
     out
 }
-
-use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 mod tests {

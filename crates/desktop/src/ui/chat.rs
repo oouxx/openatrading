@@ -9,9 +9,8 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, ImageFormat,
-    InteractiveElement as _, IntoElement, ListAlignment, ParentElement as _, PathPromptOptions,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity,
-    Window,
+    InteractiveElement as _, IntoElement, ListAlignment, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -33,8 +32,9 @@ use gpui_kit::component::{
     v_flex, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::*;
-use openatrading_core::utils::attachment_store;
-use openatrading_core::utils::attachments::{FileAttachment, ImageAttachment, MAX_ATTACHMENTS};
+use openatrading_protocol::attachments::{
+    guess_mime_from_name, FileAttachment, ImageAttachment, MAX_ATTACHMENTS,
+};
 use serde_json::Value;
 
 use crate::chat_model::{Block, NoticeBlock, Role, ToolCallBlock, ToolStatus, Turn, TurnStatus};
@@ -47,6 +47,7 @@ struct ComposerAttachment {
     name: String,
     path: Option<PathBuf>,
     bytes: Option<(ImageFormat, Vec<u8>)>,
+    raw_bytes: Option<Vec<u8>>,
     mime: String,
     is_image: bool,
     size: u64,
@@ -194,7 +195,7 @@ impl ChatView {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "附件".to_string());
-            let mime = attachment_store::guess_mime_from_name(&name).to_string();
+            let mime = guess_mime_from_name(&name).to_string();
             let is_image = mime.starts_with("image/");
             let id = self.next_attachment_id();
             self.attachments.push(ComposerAttachment {
@@ -202,6 +203,7 @@ impl ChatView {
                 name,
                 path: Some(path.clone()),
                 bytes: None,
+                raw_bytes: None,
                 mime,
                 is_image,
                 size: meta.len(),
@@ -228,6 +230,7 @@ impl ChatView {
             name,
             path: None,
             bytes: Some((format, bytes)),
+            raw_bytes: None,
             mime: format.mime_type().to_string(),
             is_image: true,
             size,
@@ -236,13 +239,49 @@ impl ChatView {
         cx.notify();
     }
 
+    #[cfg(target_family = "wasm")]
+    fn add_raw_files(&mut self, files: Vec<(String, Vec<u8>)>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (name, bytes) in files {
+            if self.attachments.len() >= MAX_ATTACHMENTS {
+                self.composer_error = Some(format!("一条消息最多支持 {MAX_ATTACHMENTS} 个附件"));
+                break;
+            }
+            let mime = guess_mime_from_name(&name).to_string();
+            let is_image = mime.starts_with("image/");
+            let image_format = ImageFormat::from_mime_type(&mime);
+            let size = bytes.len() as u64;
+            let id = self.next_attachment_id();
+            let (image_bytes, raw_bytes) = match image_format {
+                Some(format) if is_image => (Some((format, bytes)), None),
+                _ => (None, Some(bytes)),
+            };
+            self.attachments.push(ComposerAttachment {
+                id,
+                name,
+                path: None,
+                bytes: image_bytes,
+                raw_bytes,
+                mime,
+                is_image,
+                size,
+            });
+            changed = true;
+        }
+        if changed {
+            self.composer_error = None;
+            cx.notify();
+        }
+    }
+
     fn remove_attachment(&mut self, id: u64, cx: &mut Context<Self>) {
         self.attachments.retain(|att| att.id != id);
         cx.notify();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
@@ -263,29 +302,50 @@ impl ChatView {
         .detach();
     }
 
+    #[cfg(target_family = "wasm")]
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = crate::http::pick_files_web();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            let _ = this.update_in(cx, |view, _window, cx| match result {
+                Ok(files) => view.add_raw_files(files, cx),
+                Err(e) => {
+                    view.composer_error = Some(format!("选择文件失败：{e}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn build_attachments(&self) -> (Vec<ImageAttachment>, Vec<FileAttachment>) {
         let mut images = Vec::new();
         let mut files = Vec::new();
         for attachment in &self.attachments {
-            let path = attachment
-                .path
+            let encoded = attachment
+                .bytes
                 .as_ref()
-                .map(|p| p.to_string_lossy().to_string());
+                .map(|(_, bytes)| bytes.clone())
+                .or_else(|| attachment.raw_bytes.clone())
+                .or_else(|| {
+                    attachment
+                        .path
+                        .as_ref()
+                        .and_then(|path| std::fs::read(path).ok())
+                })
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
             if attachment.is_image {
                 images.push(ImageAttachment {
                     name: Some(attachment.name.clone()),
-                    data: attachment
-                        .bytes
-                        .as_ref()
-                        .map(|(_, bytes)| base64::engine::general_purpose::STANDARD.encode(bytes)),
-                    path,
+                    data: encoded,
+                    path: None,
                     mime_type: Some(attachment.mime.clone()),
                 });
             } else {
                 files.push(FileAttachment {
                     name: Some(attachment.name.clone()),
-                    data: None,
-                    path,
+                    data: encoded,
+                    path: None,
                 });
             }
         }

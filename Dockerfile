@@ -5,6 +5,7 @@ FROM lukemathwalker/cargo-chef:latest-rust-slim-bookworm AS planner
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
+COPY crates/protocol/Cargo.toml crates/protocol/
 COPY crates/api/Cargo.toml crates/api/
 COPY crates/core/Cargo.toml crates/core/
 COPY crates/cli/Cargo.toml  crates/cli/
@@ -15,7 +16,8 @@ COPY crates/extension/Cargo.toml crates/extension/
 COPY crates/desktop/Cargo.toml crates/desktop/
 
 # 为所有 workspace member 创建 dummy src，让 cargo metadata 能解析
-RUN mkdir -p crates/api/src crates/core/src crates/cli/src crates/channels/src crates/web/src crates/agent/src crates/extension/src crates/desktop/src && \
+RUN mkdir -p crates/protocol/src crates/api/src crates/core/src crates/cli/src crates/channels/src crates/web/src crates/agent/src crates/extension/src crates/desktop/src && \
+    echo '' > crates/protocol/src/lib.rs && \
     echo '' > crates/api/src/lib.rs && \
     echo '' > crates/core/src/lib.rs && \
     echo 'fn main() {}' > crates/cli/src/main.rs && \
@@ -23,6 +25,7 @@ RUN mkdir -p crates/api/src crates/core/src crates/cli/src crates/channels/src c
     echo '' > crates/web/src/lib.rs && \
     echo '' > crates/agent/src/lib.rs && \
     echo '' > crates/extension/src/lib.rs && \
+    echo '' > crates/desktop/src/lib.rs && \
     echo 'fn main() {}' > crates/desktop/src/main.rs
 
 RUN cargo chef prepare --recipe-path recipe.json
@@ -53,8 +56,8 @@ COPY Cargo.toml Cargo.lock ./
 # so it must exist in the build context alongside the source.
 COPY config.example.toml ./
 COPY crates/ crates/
-# crates/desktop is a workspace member; its manifest must be present for workspace
-# resolution, but we never build it here (only openatrading-cli).
+COPY scripts/build-web-wasm.sh scripts/build-web-wasm.sh
+# crates/desktop is a workspace member; its manifest + wasm web assets are built here too.
 
 # Default is unset — build.rs falls back to the version in Cargo.toml.
 # Override with: docker build --build-arg GIT_VERSION=v0.x.x ...
@@ -62,8 +65,11 @@ ARG GIT_VERSION
 # /api/about 里的 git_version 来自 crates/web/build.rs（option_env!），
 # 构建上下文无 .git，必须由这里注入。
 ARG GIT_COMMIT_SHORT
-RUN cargo build --release -p openatrading-cli && \
-    cp target/release/openatrading /usr/local/bin/openatrading
+RUN rustup target add wasm32-unknown-unknown && \
+    cargo install wasm-bindgen-cli --version 0.2.130 --locked && \
+    cargo build --release -p openatrading-cli && \
+    cp target/release/openatrading /usr/local/bin/openatrading && \
+    RUSTFLAGS="" bash scripts/build-web-wasm.sh --release
 
 
 # ── Runtime Stage ─────────────────────────────────────────────────────────────
@@ -78,6 +84,8 @@ ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 COPY --from=builder /usr/local/bin/openatrading /usr/local/bin/openatrading
+COPY --from=builder /app/dist/web /app/web
+ENV OPENATRADING_WEB_DIR=/app/web
 
 VOLUME /root/.atrading
 VOLUME /app

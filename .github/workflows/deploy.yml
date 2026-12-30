@@ -3,7 +3,7 @@ name: Deploy
 # 构建在 GitHub 托管 runner 上完成，镜像推到 ghcr；
 # self-hosted runner（就在目标服务器上）只做 pull + docker compose up，不编译。
 #
-# 这样 VPS 上不需要 Rust/bun 工具链，部署从"十几分钟编译"变成"拉几十 MB 镜像"，
+# 这样 VPS 上不需要 Rust 工具链，部署从"十几分钟编译"变成"拉几十 MB 镜像"，
 # 而且部署的是不可变镜像（sha-xxxxxxx tag），回滚只是换个 tag 再 up。
 #
 # 这是唯一的部署入口（原 deploy.sh 已删除）。触发方式：
@@ -63,7 +63,7 @@ jobs:
           ak='{"name":"akshare-mcp","dockerfile":"docker/akshare-mcp/Dockerfile","suffix":"-akshare-mcp"}'
           case "$SERVICE" in
             gateway) m="[$gw]";               t="gateway" ;;
-            web)     m="[$fe]";               t="frontend" ;;
+            web)     m="[$gw,$fe]";            t="gateway frontend" ;;
             all)     m="[$gw,$fe,$ak]";       t="gateway frontend akshare-mcp" ;;
             *) echo "::error::未知 service: $SERVICE"; exit 1 ;;
           esac
@@ -322,7 +322,7 @@ jobs:
 
           code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/ || true)
           case "$code" in
-            200|301|302) echo "前端 :80 -> $code ✅" ;;
+            200|301|302|303) echo "前端 :80 -> $code ✅" ;;
             *) echo "::warning::前端 :80 -> $code，检查 frontend 容器日志" ;;
           esac
 

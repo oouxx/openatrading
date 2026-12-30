@@ -1,8 +1,11 @@
-# openatrading-desktop（GPUI Kit 原生桌面端）
+# openatrading-desktop（GPUI Kit 桌面端 + wasm Web 前端）
 
-基于 Rust + [`gpui-kit`](https://github.com/longbridge/gpui-kit) 的原生桌面客户端，不依赖系统 WebView。
-直接调用 `openatrading-web` / `openatrading-core` 的数据层，以及进程内的 `SessionPool` 与
-`MarketStreamHub`，不经过本地 HTTP 桥接，不重复实现业务逻辑。
+基于 Rust + [`gpui-kit`](https://github.com/longbridge/gpui-kit) 的单一 UI 代码库：
+
+- **native**：原生桌面客户端（不依赖系统 WebView），进程内启动本地 gateway（`127.0.0.1` 随机端口），UI 通过 HTTP / SSE / WebSocket 访问它；
+- **wasm32**：同一套 GPUI UI 编译成 Web 前端，由服务端 gateway 在 `/app` 同源托管。
+
+不再维护 React 前端，也不保留桌面端进程内直接调用数据层的第二套路径。
 
 ## 运行与构建
 
@@ -11,6 +14,11 @@
 ```bash
 cargo run -p openatrading-desktop
 cargo test -p openatrading-desktop
+
+# Web wasm 前端（产物在仓库根 dist/web）
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+make build-web
 ```
 
 平台说明：
@@ -38,14 +46,19 @@ cargo test -p openatrading-desktop
 
 | 文件 | 职责 |
 |------|------|
-| `src/main.rs` | 应用引导、主题初始化、主窗口与托盘 / 更新控制器启动 |
-| `src/backend.rs` | Tokio runtime、进程内网关初始化、数据层调用、桌面配置与可选服务（MCP / Telegram） |
+| `src/main.rs` | native 应用引导、主题初始化、主窗口与托盘 / 更新控制器启动 |
+| `src/lib.rs` | 跨 native / wasm 的库入口与模块划分 |
+| `src/backend.rs` | 唯一数据访问层：HTTP / SSE / WebSocket 客户端 + native 专属本地服务/更新 |
+| `src/http.rs` | 跨端 HTTP 请求、multipart 上传与 SSE 读取 |
+| `src/server.rs` | native 内嵌本地 gateway（`127.0.0.1:0`）与 AppState 启动 |
+| `src/web.rs` | wasm 入口：WebPlatform 初始化、字体、`run_embedded` |
+| `src/storage.rs` | 跨端本地存储：native 写 `~/.atrading` 文件，wasm 用 localStorage |
 | `src/chat_model.rs` | 会话转写数据模型与事件 reducer |
 | `src/chat_store.rs` | 会话状态中心（会话列表、流式订阅、发送 / 停止 / 删除、断线重连） |
 | `src/layout.rs` | 工作区布局模型、预设、分割树编辑、快照持久化与导入导出 |
-| `src/tray.rs` | 系统托盘图标、菜单、关窗后台常驻与窗口唤回 |
-| `src/updater.rs` | 更新清单检查、下载、平台安装（macOS `.app` / Linux 可执行文件 / Windows zip） |
-| `src/update_store.rs` | 更新状态机与后台自动更新调度 |
+| `src/tray/` | native 托盘/后台常驻（wasm 为 no-op 适配） |
+| `src/updater.rs` | native 更新清单检查、下载、平台安装 |
+| `src/update_store/` | 更新状态机与后台自动更新调度（wasm 仅提示不支持） |
 | `src/theme.rs` / `src/format.rs` / `src/prefs.rs` / `src/state.rs` | 暖灰极简主题、格式化、界面偏好、共享当前股票状态 |
 | `src/ui/shell.rs` | 应用外壳与侧栏导航 |
 | `src/ui/workspace.rs` | 工作台：按布局树渲染 `Resizable` 多面板、面板工具条与编辑操作 |
@@ -62,9 +75,10 @@ cargo test -p openatrading-desktop
 
 ## 持久化
 
-- 共享布局快照：`~/.atrading/workspace-layouts.json`（与 Web 共用）
-- 桌面偏好：`~/.atrading/desktop-ui.json`（主题、上次模式）
-- 布局快捷键：`~/.atrading/desktop-layout-shortcuts.json`
+- native 的共享布局快照：`~/.atrading/workspace-layouts.json`
+- native 桌面偏好：`~/.atrading/desktop-ui.json`（主题、上次模式）
+- native 布局快捷键：`~/.atrading/desktop-layout-shortcuts.json`
+- wasm 端上述 UI 偏好使用浏览器 `localStorage`；配置读写走 gateway HTTP API
 - 桌面行为配置：`~/.atrading/config.toml` 的 `[desktop]`（`close_to_tray` / `mcp_server` / `telegram_bot`）
 
 ## 打包与发版
@@ -87,5 +101,5 @@ GitHub Actions 的 [`.github/workflows/release.yml`](../../.github/workflows/rel
 
 ## 说明
 
-- Web 前端（`src/`）保持独立的 React 应用，桌面端为 GPUI 原生实现。
+- 桌面端与 Web 端共用 `crates/desktop` 里的同一套 GPUI Kit 视图；平台差异只保留在 `backend` / `storage` / `tray` / `updater` 等平台适配层。
 - 复用 gpui-kit 组件：TitleBar、StatusBar、Sidebar、Tabs、Table、List、Form/Field、GroupBox、DescriptionList、MessageScroller、Bubble、Attachment、Alert、Tag、Chart、Empty、ToggleGroup、Switch、Checkbox、Button/Input/Textarea、AlertDialog、Progress 等。

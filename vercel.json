@@ -1,10 +1,14 @@
 {
-  "installCommand": "cd src && bun install --frozen-lockfile",
-  "buildCommand": "cd src && bun run build:vercel",
-  "outputDirectory": "src/dist",
-  "routes": [
-    { "src": "/assets/(.*)", "dest": "/assets/$1" },
-    { "src": "/data/report.json", "dest": "/data/report.json" },
-    { "src": "/(.*)", "dest": "/index.html" }
+  "framework": null,
+  "installCommand": "true",
+  "buildCommand": "bash scripts/vercel-build.sh",
+  "outputDirectory": "dist/web",
+  "redirects": [
+    { "source": "/", "destination": "/app", "permanent": false }
+  ],
+  "rewrites": [
+    { "source": "/app", "destination": "/index.html" },
+    { "source": "/app/", "destination": "/index.html" },
+    { "source": "/app/:path*", "destination": "/:path*" }
   ]
 }

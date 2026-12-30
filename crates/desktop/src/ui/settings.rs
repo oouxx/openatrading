@@ -278,8 +278,7 @@ impl SettingsView {
             cx.new(|cx| TextareaState::new(window, cx).placeholder("导出的布局 JSON"));
         let layout_sub = cx.observe(&layout, |_, _, cx| cx.notify());
         let shortcut_sub = cx.observe(&shortcuts, |_, _, cx| cx.notify());
-        let config = backend.app_config().unwrap_or(Value::Null);
-        let mut view = Self {
+        Self {
             backend,
             active_tab: SettingsTab::Appearance,
             layout,
@@ -362,9 +361,19 @@ impl SettingsView {
                 mcp_search_sub,
                 updates_sub,
             ],
-        };
-        view.apply_config(config);
-        view
+        }
+    }
+
+    fn reload_config(&mut self, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let config = backend.app_config().await.unwrap_or(Value::Null);
+            let _ = this.update(cx, |view, cx| {
+                view.apply_config(config);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply_config(&mut self, config: Value) {
@@ -430,10 +439,7 @@ impl SettingsView {
                     }
                 });
             }
-            SettingsTab::Social => {
-                let config = self.backend.app_config().unwrap_or(Value::Null);
-                self.apply_config(config);
-            }
+            SettingsTab::Social => self.reload_config(cx),
             _ => {}
         }
         cx.notify();
@@ -998,11 +1004,15 @@ impl SettingsView {
             let res = backend
                 .set_config_value(section.into(), key.into(), value)
                 .await;
+            let config = if res.is_ok() {
+                backend.app_config().await.unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(_) => {
                         view.social_message = Some((true, format!("已保存 {section}.{key}")));
-                        let config = view.backend.app_config().unwrap_or(Value::Null);
                         view.apply_config(config);
                     }
                     Err(e) => view.social_message = Some((false, format!("保存失败：{e}"))),
@@ -1025,11 +1035,15 @@ impl SettingsView {
             let res = backend
                 .set_config_bool(section.into(), key.into(), value)
                 .await;
+            let config = if res.is_ok() {
+                backend.app_config().await.unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(_) => {
                         view.social_message = Some((true, format!("已保存 {section}.{key}")));
-                        let config = view.backend.app_config().unwrap_or(Value::Null);
                         view.apply_config(config);
                     }
                     Err(e) => view.social_message = Some((false, format!("保存失败：{e}"))),
@@ -1073,6 +1087,11 @@ impl SettingsView {
                 Some(e) => Err(e),
                 None => Ok(()),
             };
+            let config = if res.is_ok() {
+                backend.app_config().await.unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
             let _ = this.update_in(cx, |view, window, cx| {
                 match res {
                     Ok(_) => {
@@ -1087,7 +1106,6 @@ impl SettingsView {
                         view.tg_token
                             .update(cx, |s, cx| s.set_value("", window, cx));
                         view.tg_chat.update(cx, |s, cx| s.set_value("", window, cx));
-                        let config = view.backend.app_config().unwrap_or(Value::Null);
                         view.apply_config(config);
                     }
                     Err(e) => view.social_message = Some((false, format!("保存失败：{e}"))),
@@ -1120,6 +1138,11 @@ impl SettingsView {
                     last_error = Some(e);
                 }
             }
+            let config = if last_error.is_none() {
+                backend.app_config().await.unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
             let _ = this.update_in(cx, |view, window, cx| {
                 match last_error {
                     Some(e) => view.social_message = Some((false, format!("保存失败：{e}"))),
@@ -1129,7 +1152,6 @@ impl SettingsView {
                             .update(cx, |s, cx| s.set_value("", window, cx));
                         view.dc_channel
                             .update(cx, |s, cx| s.set_value("", window, cx));
-                        let config = view.backend.app_config().unwrap_or(Value::Null);
                         view.apply_config(config);
                     }
                 }
@@ -1153,11 +1175,15 @@ impl SettingsView {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             let res = backend.set_desktop_service(kind, enabled).await;
+            let config = if res.is_ok() {
+                backend.app_config().await.unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(_) => {
                         view.social_message = Some((true, format!("桌面服务 {kind} 已更新")));
-                        let config = view.backend.app_config().unwrap_or(Value::Null);
                         view.apply_config(config);
                     }
                     Err(e) => view.social_message = Some((false, format!("更新失败：{e}"))),
@@ -2328,7 +2354,7 @@ impl SettingsView {
                                 .icon(IconName::Download)
                                 .label("保存为文件")
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    let dir = openatrading_core::atrading_home();
+                                    let dir = crate::storage::data_dir();
                                     let _ = std::fs::create_dir_all(&dir);
                                     let json = this
                                         .layout
@@ -3906,76 +3932,78 @@ impl SettingsView {
                 )
                 .into_any_element(),
         );
-        let mcp_bind = self.mcp_bind.clone();
-        children.push(
-            GroupBox::new()
-                .outline()
-                .title(div().text_sm().font_medium().child("桌面端行为"))
-                .content_style(StyleRefinement::default().p_3())
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .child(div().text_sm().child("关闭窗口后隐藏到后台"))
-                        .child(
-                            Switch::new("desktop-close-to-tray")
-                                .checked(self.close_to_tray)
-                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.close_to_tray = *checked;
-                                    this.toggle_desktop_service("close_to_tray", *checked, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            v_flex()
-                                .gap(px(1.))
-                                .child(div().text_sm().child("桌面端 MCP server"))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.muted_fg)
-                                        .child(format!("监听 {mcp_bind}，对外暴露行情工具")),
-                                ),
-                        )
-                        .child(
-                            Switch::new("desktop-mcp")
-                                .checked(self.desktop_mcp)
-                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.desktop_mcp = *checked;
-                                    this.toggle_desktop_service("mcp", *checked, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            v_flex()
-                                .gap(px(1.))
-                                .child(div().text_sm().child("桌面端 Telegram 交互 bot"))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.muted_fg)
-                                        .child("复用 [social.telegram] 凭据"),
-                                ),
-                        )
-                        .child(
-                            Switch::new("desktop-telegram")
-                                .checked(self.desktop_telegram)
-                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.desktop_telegram = *checked;
-                                    this.toggle_desktop_service("telegram", *checked, cx);
-                                })),
-                        ),
-                )
-                .into_any_element(),
-        );
+        if !cfg!(target_family = "wasm") {
+            let mcp_bind = self.mcp_bind.clone();
+            children.push(
+                GroupBox::new()
+                    .outline()
+                    .title(div().text_sm().font_medium().child("桌面端行为"))
+                    .content_style(StyleRefinement::default().p_3())
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().child("关闭窗口后隐藏到后台"))
+                            .child(
+                                Switch::new("desktop-close-to-tray")
+                                    .checked(self.close_to_tray)
+                                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.close_to_tray = *checked;
+                                        this.toggle_desktop_service("close_to_tray", *checked, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .gap(px(1.))
+                                    .child(div().text_sm().child("桌面端 MCP server"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c.muted_fg)
+                                            .child(format!("监听 {mcp_bind}，对外暴露行情工具")),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("desktop-mcp")
+                                    .checked(self.desktop_mcp)
+                                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.desktop_mcp = *checked;
+                                        this.toggle_desktop_service("mcp", *checked, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .gap(px(1.))
+                                    .child(div().text_sm().child("桌面端 Telegram 交互 bot"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c.muted_fg)
+                                            .child("复用 [social.telegram] 凭据"),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("desktop-telegram")
+                                    .checked(self.desktop_telegram)
+                                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.desktop_telegram = *checked;
+                                        this.toggle_desktop_service("telegram", *checked, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
         if let Some((ok, msg)) = &self.social_message {
             children.push(
                 div()
@@ -4670,6 +4698,19 @@ impl SettingsView {
 
     fn render_update_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = palette(cx);
+        if cfg!(target_family = "wasm") {
+            return GroupBox::new()
+                .outline()
+                .title(div().text_sm().font_medium().child("应用更新"))
+                .content_style(StyleRefinement::default().p_3())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.muted_fg)
+                        .child("Web 版随服务端重新部署更新。"),
+                )
+                .into_any_element();
+        }
         let updates = self.updates.clone();
         let (phase, latest, notes, can_install, current) = {
             let controller = updates.read(cx);
@@ -4725,7 +4766,7 @@ impl SettingsView {
                             controller.download_and_install(cx);
                         }),
                         Some(UpdateAction::OpenRelease) => {
-                            cx.open_url(crate::updater::RELEASES_PAGE);
+                            cx.open_url(crate::update_store::RELEASES_PAGE);
                         }
                         _ => {}
                     }

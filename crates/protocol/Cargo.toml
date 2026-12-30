@@ -1,0 +1,15 @@
+[package]
+name = "openatrading-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "openatrading_protocol"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+
+[lints]
+workspace = true

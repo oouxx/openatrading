@@ -11,6 +11,7 @@ path = "src/lib.rs"
 [dependencies]
 ahash = { version = "0.8", features = ["serde"] }
 openatrading-channels = { path = "../channels" }
+openatrading-protocol = { workspace = true }
 openatrading-api = { path = "../api" }
 openatrading-agent = { path = "../agent" }
 openatrading-extension = { path = "../extension" }
@@ -32,6 +33,8 @@ chrono-tz = "0.10"
 async-trait = "0.1"
 schemars = { version = "0.8", features = ["derive"] }
 toml = "0.8"
+toml_edit = "0.22"
+shellexpand = "3"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 

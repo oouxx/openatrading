@@ -6,6 +6,7 @@ pub mod cache;
 pub mod cache_admin;
 pub mod chat;
 pub mod chat_session;
+pub mod config_api;
 pub mod gateway;
 pub mod handlers;
 pub mod image_store;
@@ -14,6 +15,7 @@ pub mod layouts;
 pub mod market_stream;
 pub mod mcp;
 pub mod session_index;
+pub mod static_web;
 pub mod web;
 
 use cache::AppCache;
@@ -79,6 +81,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .try_init();
 
     Router::new()
+        .route("/", get(static_web::root))
+        .route("/app", get(static_web::index))
+        .route("/app/*path", get(static_web::asset))
         .route("/api/overview", get(web::get_overview))
         .route("/api/search-stocks", get(web::search_stocks))
         .route("/api/sentiment-history", get(web::get_sentiment_history))
@@ -213,6 +218,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/watchlist", post(web::add_watchlist))
         .route("/api/watchlist/:code", delete(web::delete_watchlist))
         .route("/api/about", get(web::get_about))
+        .route("/api/config", get(config_api::get_config))
+        .route("/api/config/value", post(config_api::set_config_value))
+        .route("/api/config/bool", post(config_api::set_config_bool))
         .route("/api/images/:name", get(image_store::get_image))
         .merge(app_gate::routes())
         .route(

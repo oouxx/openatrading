@@ -1,6 +1,6 @@
 -include .env
 export
-.PHONY: build run run-web watch-web test fmt lint check run-frontend run-desktop deploy deploy-gateway deploy-web clean help release release-patch release-minor release-major release-set version build-desktop
+.PHONY: build run run-web watch-web test fmt lint check build-web run-desktop deploy deploy-gateway deploy-web clean help release release-patch release-minor release-major release-set version build-desktop
 
 # ─── Debug ────────────────────────────────────────────
 
@@ -22,8 +22,8 @@ run-web:
 	@echo $(PI_RS_HOME)
 	cargo run -p openatrading-cli -- gateway run
 
-run-frontend:
-	cd src && bun run dev
+build-web:
+	./scripts/build-web-wasm.sh --release
 
 run-desktop:
 	cargo run -p openatrading-desktop
@@ -84,7 +84,7 @@ uninstall:
 # 部署已改为 GitHub Actions：build 在托管 runner 出镜像，self-hosted runner 只 pull+up。
 # 这些 target 只是触发 workflow（需要 gh CLI 且已 gh auth login）。
 deploy:
-	@echo "🚀 Triggering deploy: all (gateway + frontend + akshare-mcp)..."
+	@echo "🚀 Triggering deploy: all (gateway + nginx + akshare-mcp)..."
 	@gh workflow run deploy.yml -f service=all
 	@gh run list -w Deploy -L 1
 
@@ -94,7 +94,7 @@ deploy-gateway:
 	@gh run list -w Deploy -L 1
 
 deploy-web:
-	@echo "🚀 Triggering deploy: frontend..."
+	@echo "🚀 Triggering deploy: gateway + nginx frontend..."
 	@gh workflow run deploy.yml -f service=web
 	@gh run list -w Deploy -L 1
 
@@ -173,7 +173,7 @@ help:
 	@echo "  doctor         CLI doctor check"
 	@echo "  run-web        Web server (gateway)"
 	@echo "  watch-web      Web server with auto-reload"
-	@echo "  run-frontend   React web dev server"
+	@echo "  build-web      build wasm web frontend"
 	@echo "  run-desktop    GPUI desktop dev"
 	@echo "  build-desktop  GPUI desktop release build"
 	@echo ""
@@ -194,7 +194,7 @@ help:
 	@echo "Deploy:"
 	@echo "  deploy         deploy all (gateway + web)"
 	@echo "  deploy-gateway deploy gateway only"
-	@echo "  deploy-web     deploy frontend only"
+	@echo "  deploy-web     deploy gateway + nginx frontend"
 	@echo ""
 	@echo "Other:"
 	@echo "  clean          cargo clean"

@@ -8,15 +8,13 @@ reports/
 .qwen/
 tests/
 !crates/*/tests/
-!src/tests/
-!src/tests/**
 .DS_Store
 methodology
 
 # 桌面端打包产物（scripts/package-macos.sh 默认写到仓库根 dist/），不入库
 /dist/
 
-# Frontend
+# Web wasm 产物
 node_modules/
 public/report_*.json
 *.log

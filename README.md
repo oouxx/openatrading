@@ -28,15 +28,15 @@ Skill 在运行时自行处理 `timestamp/token` 和 `SESSION`，Rust Gateway �
 
 ```
 crates/
+├── protocol/    跨 native / wasm 共享的轻量协议类型
 ├── api/         第三方数据源客户端（选股宝 / 韭研公社 / 财联社 / 东财 / 新浪）
 ├── core/        核心业务：配置、交易、记忆、角色、技能、自动化
 ├── extension/   行情工具扩展（注册进 pi-rs 扩展系统）
 ├── agent/       pi-rs 会话生命周期与事件协议
-├── web/         Axum REST + SSE + WebSocket
+├── web/         Axum REST + SSE + WebSocket，同时托管 wasm 前端
 ├── channels/    通知渠道（Telegram / Discord / Slack / Lark）
-├── desktop/     GPUI 原生桌面端
+├── desktop/     GPUI 原生桌面端 + wasm32 Web 前端（同一套 UI 代码）
 └── cli/         CLI 入口与 gateway 生命周期
-src/            React 19 + Vite Web 前端
 ```
 
 所有交付方式（CLI / Web / Desktop）都是对 `core` 的薄封装层。LLM 调用、会话管理、MCP 客户端、技能加载等能力复用 [pi-rs](https://github.com/oouxx/pi-rs)。
@@ -116,19 +116,37 @@ openatrading update                  # 从 GitHub Releases 自更新
 
 ### Web 面板
 
-前端是独立产物（nginx / Vercel 托管），网关只提供 `/api`：
+Web 前端不是独立项目，而是 `crates/desktop` 的 GPUI UI 编译成 `wasm32` 的产物，由 gateway 在 `/app` 同源托管：
 
-- 落地页在 `/`，不放任何指向应用的入口；应用地址是 `/app`。
+- `/` 跳转到 `/app`；桌面端与 Web 端共用同一套 UI 与 HTTP / SSE / WebSocket 契约。
 - 要不要门槛由 `~/.atrading/config.toml` 的 `[service] app_secret` 决定（留空 = 不做门槛）。配了之后访问 `/app?secret=<密码>` 才进得去，带对一次本标签页会记住；改密码只需改配置并重启网关，不用重新构建前端。
 - 这是**入口隐藏**，不是鉴权：`/api/*` 不校验，知道接口的人仍能取数据。要真正的访问控制请在反向代理（nginx basic auth / Cloudflare Access）上做。
 
-前端开发（`bun run dev` 不挡入口）：
+本地构建 wasm 前端（产物写入 `dist/web/`，可用 `OPENATRADING_WEB_DIR` 指定托管目录）：
 
 ```bash
-cd src && bun install && bun run dev
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+make build-web
 ```
 
 「设置 → 缓存」（Web 与桌面端设置页均提供）可以查看并手动清理四类可重新生成的临时数据：行情接口的内存缓存（moka）、`~/.atrading/attachments`（附件落盘）、`~/.atrading/tmp`（工具中间文件）与 `~/.atrading/image-cache`（历史图片缓存，删了下次加载历史会从会话文件重建）。会话记录、角色与模拟盘数据不受影响。
+
+### Vercel（仅托管 wasm 前端）
+
+Vercel 只负责静态托管 `crates/desktop` 编译出的 wasm 前端，gateway 仍需部署在有状态的服务端（例如 Docker / VPS）：
+
+1. 在 Vercel 项目里设置环境变量 `OPENATRADING_API_BASE_URL=https://你的-gateway 域名`（结尾不要带 `/`）。
+2. 构建命令由 `vercel.json` 指定为 `scripts/vercel-build.sh`：Vercel 构建环境会安装 Rust wasm 目标与 `wasm-bindgen-cli`，执行 `make build-web` 等价构建，并把带 API 地址的 `config.js` 写入 `dist/web/`。
+3. 产物托管到 `/app`；`vercel.json` 已配置 `/` 跳转 `/app`，以及 `/app/*` 到静态文件的 rewrite。
+4. gateway 的 CORS 已允许跨域请求；如果配置了 `[service].app_secret`，访问 `https://<vercel 域名>/app?secret=<密码>` 即可。
+
+本地验证 Vercel 部署配置时可以执行：
+
+```bash
+OPENATRADING_API_BASE_URL=https://api.example.com bash scripts/vercel-build.sh
+npx vercel --prod
+```
 
 ### Docker
 
@@ -251,8 +269,6 @@ telegram_bot  = false          # 桌面端内置 Telegram 交互 bot（复用 [s
 | 部署 | 走 GitHub Actions，服务器路径用仓库变量 `ATRADING_*` 指定（见下） |
 | 下载源 | 默认 GitHub Releases；自建镜像用 `DL_SERVER`（`install.sh`）或 `OPENATRADING_DL_SERVER`（CLI 自更新） |
 | 对外域名 | 部署端 nginx/证书层决定，`nginx.conf` 默认 `server_name _` |
-| 前端 API 地址 | 默认同源；需要跨域时 `--build-arg VITE_API_BASE_URL=...` 或面板里设置 |
-| Vercel 反代目标 | 部署前把 `src/public/vercel.json` 的 `YOUR_API_HOST` 换成自己的 |
 
 部署由 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) 负责：
 
@@ -386,10 +402,10 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 
-cd src && bun install && bun run dev     # 前端
+make build-web                            # 构建 wasm Web 前端
 ```
 
-常用 Makefile 目标：`make check`（fmt + lint + test）、`make run-web`、`make run-frontend`、`make run-desktop`。
+常用 Makefile 目标：`make check`（fmt + lint + test）、`make run-web`、`make build-web`、`make run-desktop`。
 
 ## License
 

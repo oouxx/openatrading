@@ -137,9 +137,7 @@ struct PnlChartPoint {
 }
 
 fn today_str() -> String {
-    openatrading_core::api::utils::beijing_now()
-        .format("%Y-%m-%d")
-        .to_string()
+    crate::format::beijing_now().format("%Y-%m-%d").to_string()
 }
 
 fn is_leap_year(year: i32) -> bool {

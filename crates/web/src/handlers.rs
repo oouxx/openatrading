@@ -416,18 +416,6 @@ pub async fn get_ai_roles_data(state: &Arc<AppState>) -> Result<serde_json::Valu
     Ok(serde_json::to_value(result).unwrap_or_default())
 }
 
-/// GET /api/ai/commands
-pub async fn get_ai_commands_data() -> Result<serde_json::Value, String> {
-    let commands = crate::chat::get_ai_commands_inner().await;
-    Ok(serde_json::to_value(commands).unwrap_or_default())
-}
-
-/// GET /api/ai/sessions
-pub async fn list_sessions_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    let sessions = crate::chat::list_sessions_inner(state).await;
-    Ok(serde_json::to_value(sessions).unwrap_or_default())
-}
-
 /// 情绪历史一次取的交易日数。
 const SENTIMENT_HISTORY_DAYS: usize = 10;
 /// 单日请求的等待上限。10 天并行执行，整体耗时不超过这个值。
@@ -1904,20 +1892,6 @@ pub async fn place_order_data(
 
 // ── Session CRUD ─────────────────────────────────────────────────────────
 
-/// GET /api/ai/sessions/:id/messages — read messages from a session.
-///
-/// Thin desktop-side wrapper that delegates to the shared history reader
-/// (`chat::read_messages_from_disk` + `chat::messages_to_session_messages`),
-/// so the web and desktop paths produce identical history shapes and neither
-/// materializes an `AgentSessionRuntime` in the LRU pool just to read past
-/// messages. Tool results are joined onto their `ToolUse` block here too.
-pub async fn get_session_messages_data(
-    _state: &Arc<AppState>,
-    id: &str,
-) -> Result<serde_json::Value, String> {
-    let messages = crate::chat::session_messages(id).await;
-    Ok(serde_json::to_value(messages).unwrap_or_default())
-}
 /// DELETE /api/ai/sessions/:id — delete a saved session
 pub async fn delete_session_data(
     state: &Arc<AppState>,

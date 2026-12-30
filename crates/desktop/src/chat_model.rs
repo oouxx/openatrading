@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use openatrading_core::utils::attachments::{FileAttachment, ImageAttachment};
+use openatrading_protocol::attachments::{FileAttachment, ImageAttachment};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
