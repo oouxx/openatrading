@@ -76,24 +76,6 @@ export interface StockLabel {
   effect: number
 }
 
-export interface PlateIndustrialChain {
-  id: number
-  name: string
-  order: number
-  stocks: string[]
-  stock_premium_infos: PlateStock[]
-}
-
-export interface PlateQuestionAnswer {
-  question: string
-  html_answer: string
-}
-
-export interface PlateSubset {
-  plate_id: number
-  plate_name: string
-}
-
 export interface PlateDetail {
   id: string
   stocks: PlateStock[]

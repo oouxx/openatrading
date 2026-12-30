@@ -1,13 +1,39 @@
-use chrono::{Datelike, FixedOffset, Utc};
-/// Get current datetime in Beijing timezone (UTC+8).
+use std::time::Duration;
+
+use anyhow::{bail, Result};
+use chrono::{Datelike, FixedOffset, NaiveDate, Utc};
+
+/// 多数行情源码共用的浏览器 UA。
+pub(crate) const BROWSER_USER_AGENT: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
+
+/// 构造统一配置的 `reqwest` 客户端。
+///
+/// # Panics
+/// Panics if the HTTP client cannot be built.
+#[must_use]
+pub(crate) fn build_http_client(user_agent: &str, timeout: Option<Duration>) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder().user_agent(user_agent);
+    if let Some(timeout) = timeout {
+        builder = builder.timeout(timeout);
+    }
+    builder
+        .build()
+        .unwrap_or_else(|error| panic!("failed to build reqwest client: {error}"))
+}
+
+/// 北京时间偏移（UTC+8）。
 ///
 /// # Panics
 /// Panics if the UTC+8 offset is invalid (should never happen).
-pub fn beijing_now() -> chrono::DateTime<chrono::FixedOffset> {
-    chrono::Utc::now().with_timezone(
-        &chrono::FixedOffset::east_opt(8 * 3600)
-            .unwrap_or_else(|| panic!("8*3600 is a valid offset")),
-    )
+#[must_use]
+pub fn beijing_offset() -> FixedOffset {
+    FixedOffset::east_opt(8 * 3600).unwrap_or_else(|| panic!("8*3600 is a valid offset"))
+}
+
+/// Get current datetime in Beijing timezone (UTC+8).
+pub fn beijing_now() -> chrono::DateTime<FixedOffset> {
+    chrono::Utc::now().with_timezone(&beijing_offset())
 }
 
 /// Get current timestamp in milliseconds (Beijing time).
@@ -15,36 +41,9 @@ pub fn beijing_now() -> chrono::DateTime<chrono::FixedOffset> {
 /// # Panics
 /// Panics if the UTC+8 offset is invalid (should never happen).
 pub fn now_ts() -> i64 {
-    // 1. 北京时区（UTC+8）
-    let beijing =
-        FixedOffset::east_opt(8 * 3600).unwrap_or_else(|| panic!("8*3600 is a valid offset"));
-
-    // 2. 当前时间（UTC -> 转北京时间）
-    let now_utc = Utc::now();
-    let now_bj = now_utc.with_timezone(&beijing);
-
-    // 3. 转成毫秒时间戳（注意：timestamp_millis 是 UTC epoch）
-
-    now_bj.timestamp_millis()
-}
-
-/// Convert HTML to Markdown text.
-///
-/// # Panics
-/// Panics if the hardcoded regex pattern is invalid (should never happen).
-pub fn html_to_markdown(html: &str) -> String {
-    // Some Chinese sites use data-original for lazy-loaded images
-    let html = regex::Regex::new(r#"data-original="([^"]*)""#)
-        .unwrap_or_else(|e| panic!("hardcoded regex is valid: {e}"))
-        .replace_all(html, |caps: &regex::Captures| {
-            format!("src=\"{}\"", &caps[1])
-        });
-    html2text::from_read(html.as_bytes(), usize::MAX)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    Utc::now()
+        .with_timezone(&beijing_offset())
+        .timestamp_millis()
 }
 
 /// Get the last `n` trading days as date strings (YYYYMMDD).
@@ -52,9 +51,27 @@ pub fn html_to_markdown(html: &str) -> String {
 /// # Panics
 /// Panics if the date arithmetic underflows (should never happen with current dates).
 pub fn last_n_trading_days(n: usize) -> Vec<String> {
+    last_n_trading_dates(n)
+        .into_iter()
+        .map(|date| date.format("%Y%m%d").to_string())
+        .collect()
+}
+
+/// Get the last `n` trading days as ISO date strings (YYYY-MM-DD).
+///
+/// # Panics
+/// Panics if the date arithmetic underflows (should never happen with current dates).
+pub fn last_n_trading_days_iso(n: usize) -> Vec<String> {
+    last_n_trading_dates(n)
+        .into_iter()
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .collect()
+}
+
+fn last_n_trading_dates(n: usize) -> Vec<NaiveDate> {
     let mut dates = Vec::with_capacity(n);
-    let mut current = chrono::Utc::now().with_timezone(&beijing_tz()).date_naive();
-    // If today is a weekend, start from Friday
+    let mut current = Utc::now().with_timezone(&beijing_offset()).date_naive();
+    // If today is a weekend, start from Friday.
     while dates.len() < n {
         match current.weekday() {
             chrono::Weekday::Sat | chrono::Weekday::Sun => {
@@ -63,7 +80,7 @@ pub fn last_n_trading_days(n: usize) -> Vec<String> {
                     .unwrap_or_else(|| panic!("current date is not NaiveDate::MIN"));
             }
             _ => {
-                dates.push(current.format("%Y%m%d").to_string());
+                dates.push(current);
                 current = current
                     .pred_opt()
                     .unwrap_or_else(|| panic!("current date is not NaiveDate::MIN"));
@@ -72,12 +89,6 @@ pub fn last_n_trading_days(n: usize) -> Vec<String> {
     }
     dates
 }
-
-fn beijing_tz() -> FixedOffset {
-    FixedOffset::east_opt(8 * 3600).unwrap_or_else(|| panic!("8*3600 is a valid offset"))
-}
-
-use anyhow::{bail, Result};
 
 /// 将 `YYYYMMDD` 或 `YYYY-MM-DD` 规范化为 `YYYYMMDD`。
 ///
@@ -157,6 +168,45 @@ fn normalize_code(raw: &str) -> Result<String> {
     Ok(format!("{digits:0>6}"))
 }
 
+/// 北交所号段：43/83/87/88 存量代码、920 新代码段、899 北证指数。
+pub fn is_bj_code(code: &str) -> bool {
+    let p2 = code.get(0..2).unwrap_or_default();
+    let p3 = code.get(0..3).unwrap_or_default();
+    matches!(p2, "43" | "83" | "87" | "88") || p3 == "920" || p3 == "899"
+}
+
+/// 解析 `sh600519` / `sz000001` / `bj430047` 这类带交易所前缀的代码，
+/// 返回 `(Yahoo symbol, 6 位代码)`。
+#[must_use]
+pub fn parse_prefixed_symbol(raw: &str) -> Option<(String, String)> {
+    let prefix = raw.get(..2)?;
+    let code = raw.get(2..)?;
+    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let suffix = match prefix {
+        "sh" => "SS",
+        "sz" => "SZ",
+        "bj" => "BJ",
+        _ => return None,
+    };
+    Some((format!("{code}.{suffix}"), code.to_string()))
+}
+
+/// 从 JSON 对象按 key 取数字；兼容上游把数字编码成字符串。
+pub(crate) fn json_f64(row: &serde_json::Value, key: &str) -> Option<f64> {
+    row.get(key).and_then(|value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+    })
+}
+
+/// ST / *ST 股票名称判断。
+pub(crate) fn is_st_name(name: &str) -> bool {
+    name.to_ascii_uppercase().contains("ST")
+}
+
 /// 根据代码推断所属交易所
 ///
 /// 返回值：
@@ -177,9 +227,8 @@ fn infer_exchange(code: &str) -> Result<&'static str> {
     let p2 = &code[0..2];
     let p3 = &code[0..3];
 
-    // 北交所：43/83/87/88 开头的存量代码，920 为 2023 年后新股代码段，
-    // 899 为北证指数（北证50）。深市没有这几段，可以无条件推断。
-    if matches!(p2, "43" | "83" | "87" | "88") || p3 == "920" || p3 == "899" {
+    // 北交所号段深市没有，可以无条件推断。
+    if is_bj_code(code) {
         return Ok("BJ");
     }
 
@@ -398,6 +447,19 @@ mod tests {
         assert_eq!(compact_date("2026-10-21").unwrap_or_default(), "20261021");
         assert!(compact_date("2026-13-01").is_err());
         assert!(compact_date("202610").is_err());
+    }
+
+    #[test]
+    fn parses_prefixed_symbols() {
+        assert_eq!(
+            parse_prefixed_symbol("sh603129"),
+            Some(("603129.SS".to_string(), "603129".to_string()))
+        );
+        assert_eq!(
+            parse_prefixed_symbol("sz000888"),
+            Some(("000888.SZ".to_string(), "000888".to_string()))
+        );
+        assert_eq!(parse_prefixed_symbol("hk00700"), None);
     }
 
     #[test]

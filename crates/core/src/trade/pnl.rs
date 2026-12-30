@@ -12,6 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 
+use super::day_of;
 use super::history::DailyCloseMap;
 use super::order::{round_money, Side, Trade};
 
@@ -420,10 +421,6 @@ fn pct_of(delta: f64, base: f64) -> f64 {
         return 0.0;
     }
     ((delta / base) * 10000.0).round() / 100.0
-}
-
-fn day_of(timestamp: &str) -> String {
-    timestamp.chars().take(10).collect()
 }
 
 #[cfg(test)]

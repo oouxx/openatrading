@@ -183,7 +183,7 @@ pub async fn clear_cache(State(state): State<Arc<AppState>>) -> Json<Value> {
 
     // 记录「上次清理」：只在真的动过东西时写，避免用户每次刷新都被覆盖成
     // 一个"刚清理过、释放 0 字节"的假记录。
-    let now_ms = openatrading_core::utils::time::beijing_now().timestamp_millis();
+    let now_ms = openatrading_core::api::utils::beijing_now().timestamp_millis();
     let touched = freed > 0 || outcome.removed.files > 0 || entries > 0;
     let mut saved_at = None;
     if touched {

@@ -139,17 +139,3 @@ export function ReasoningText({ className = "", children }: ReasoningTextProps) 
     </div>
   )
 }
-
-// ── ReasoningFade (standalone) ────────────────────────
-
-export function ReasoningFade() {
-  return (
-    <div
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-8"
-      style={{
-        background:
-          "linear-gradient(to bottom, transparent, color-mix(in oklch, var(--color-bg) 90%, transparent))",
-      }}
-    />
-  )
-}

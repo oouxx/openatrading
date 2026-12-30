@@ -8,14 +8,15 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use chrono::{FixedOffset, NaiveDateTime, TimeZone};
+use chrono::{NaiveDateTime, TimeZone};
 use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::utils::{build_http_client, BROWSER_USER_AGENT};
+
 const MARKET_ACTIVITY_URL: &str = "https://www.legulegu.com/stockdata/market-activity";
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MIN_FETCH_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_RETRIES: u32 = 2;
@@ -65,11 +66,7 @@ impl LeguClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
-                .user_agent(USER_AGENT)
-                .timeout(REQUEST_TIMEOUT)
-                .build()
-                .unwrap_or_else(|error| panic!("failed to build Legu HTTP client: {error}")),
+            client: build_http_client(BROWSER_USER_AGENT, Some(REQUEST_TIMEOUT)),
         }
     }
 
@@ -279,7 +276,7 @@ fn parse_activity_timestamp(document: &Html) -> Option<i64> {
         .text()
         .collect::<String>();
     let naive = NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M:%S").ok()?;
-    let offset = FixedOffset::east_opt(8 * 3600)?;
+    let offset = crate::utils::beijing_offset();
     offset
         .from_local_datetime(&naive)
         .single()

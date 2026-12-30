@@ -93,13 +93,10 @@ impl DailyCloseSource for ApiDailyCloseSource {
 }
 
 /// 把接口的秒级时间戳转成北京时间的 `YYYY-MM-DD`。
-///
-/// 用 `chrono-tz` 而不是手写固定偏移，省掉「偏移量构造失败怎么办」这种
-/// 永远不会发生的分支（也就不用 `expect`）。
 fn beijing_date(timestamp_secs: i64) -> String {
     chrono::DateTime::from_timestamp(timestamp_secs, 0)
         .map(|utc| {
-            utc.with_timezone(&chrono_tz::Asia::Shanghai)
+            utc.with_timezone(&crate::api::utils::beijing_offset())
                 .format("%Y-%m-%d")
                 .to_string()
         })

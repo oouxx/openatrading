@@ -443,7 +443,10 @@ async fn test_pool_actor_lifecycle() {
     assert!(pool.get_session(&session_id).await.is_none());
 
     // Sending to a closed session fails cleanly.
-    let err = pool.prompt(&session_id, "hi").await.unwrap_err();
+    let err = pool
+        .prompt_with_opts(&session_id, "hi", Default::default())
+        .await
+        .unwrap_err();
     assert!(err.contains("not found"), "err={err}");
 }
 

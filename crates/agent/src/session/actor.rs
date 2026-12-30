@@ -142,17 +142,12 @@ pub struct SessionStatus {
 #[derive(Clone)]
 pub struct SessionHandle {
     cmd_tx: mpsc::UnboundedSender<SessionMsg>,
-    cwd: String,
     /// Lock-free streaming flag for high-frequency REST queries
     /// (`GET /sessions` lists "streaming" status without a round-trip).
     streaming: Arc<AtomicBool>,
 }
 
 impl SessionHandle {
-    pub fn cwd(&self) -> &str {
-        &self.cwd
-    }
-
     /// Send a prompt to the actor.
     ///
     /// With no active turn, resolves when the new turn has fully settled.
@@ -318,21 +313,19 @@ pub fn spawn_session_actor(
     let CreatedSession {
         session,
         services,
-        cwd,
         baseline_tools,
         disabled_tools,
         disabled_commands,
+        ..
     } = created;
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SessionMsg>();
     let (notif_tx, notif_rx) = mpsc::unbounded_channel::<(String, oneshot::Sender<()>)>();
     let subscribers: Arc<TokioMutex<HashMap<u64, mpsc::Sender<String>>>> = Default::default();
-    let cancelled = Arc::new(AtomicBool::new(false));
     let streaming = Arc::new(AtomicBool::new(false));
 
     let handle = SessionHandle {
         cmd_tx: cmd_tx.clone(),
-        cwd: cwd.clone(),
         streaming: streaming.clone(),
     };
 
@@ -391,7 +384,6 @@ pub fn spawn_session_actor(
                             notif_tx,
                             prompt_queue: VecDeque::new(),
                             turn_done_rx: None,
-                            cancelled,
                             streaming,
                             next_sub_id: 0,
                             spawn,
@@ -431,7 +423,6 @@ struct SessionActor {
     notif_tx: mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
     prompt_queue: VecDeque<QueuedPrompt>,
     turn_done_rx: Option<mpsc::Receiver<Result<(), String>>>,
-    cancelled: Arc<AtomicBool>,
     streaming: Arc<AtomicBool>,
     next_sub_id: u64,
     spawn: Arc<dyn Fn(LocalBoxFuture<'static, ()>)>,
@@ -500,7 +491,6 @@ impl SessionActor {
                         let _ = queued.reply.send(Err("session closed".to_string()));
                     }
                     if self.turn_done_rx.is_some() {
-                        self.cancelled.store(true, Ordering::SeqCst);
                         // Record the abort request before yielding, so the run
                         // cannot restart through the settled-continuation path
                         // (pi-rs `request_abort`, v1.87.16).
@@ -640,12 +630,9 @@ impl SessionActor {
     fn start_prompt_turn(&mut self, prompt: QueuedPrompt) {
         let (turn_done_tx, turn_done_rx) = mpsc::channel::<Result<(), String>>(1);
         self.turn_done_rx = Some(turn_done_rx);
-        // A cancel flag from a previous turn must not leak into this one.
-        self.cancelled.store(false, Ordering::SeqCst);
         self.streaming.store(true, Ordering::SeqCst);
         let fut = run_prompt_turn(
             Arc::clone(&self.session),
-            Arc::clone(&self.cancelled),
             Arc::clone(&self.streaming),
             self.notif_tx.clone(),
             Arc::clone(&self.event_state),
@@ -662,7 +649,6 @@ impl SessionActor {
             // Nothing is running — no-op.
             return;
         }
-        self.cancelled.store(true, Ordering::SeqCst);
         // Capture the abort request synchronously, before a queued prompt can
         // start a new run: pi-rs marks the run as abort-requested at request
         // time, and a background `abort()` alone would set that flag too late.
@@ -768,7 +754,6 @@ async fn fanout_loop(
 /// the outcome (mirrors pi-rs ACP `run_prompt_turn`).
 async fn run_prompt_turn(
     session: Arc<AgentSession>,
-    cancelled: Arc<AtomicBool>,
     streaming: Arc<AtomicBool>,
     notif_tx: mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
     event_state: Arc<SessionEventState>,
@@ -776,8 +761,7 @@ async fn run_prompt_turn(
     prompt: QueuedPrompt,
 ) {
     let QueuedPrompt { text, opts, reply } = prompt;
-    let outcome =
-        run_single_prompt(&session, &cancelled, &notif_tx, &event_state, &text, opts).await;
+    let outcome = run_single_prompt(&session, &notif_tx, &event_state, &text, opts).await;
     streaming.store(false, Ordering::SeqCst);
     let _ = reply.send(outcome.clone());
     let _ = turn_done.send(outcome).await;
@@ -786,11 +770,9 @@ async fn run_prompt_turn(
 /// Run one prompt turn: subscribe events, drive `prompt()`, serialize every
 /// event with a `seq` + ring entry, forward to subscribers with acks, and
 /// only resolve once all forwarded events were delivered (ACP flush-acks
-/// semantics). `cancelled` is set by the actor on `Cancel`; the turn task
-/// simply settles when the agent aborts.
+/// semantics). The turn task simply settles when the agent aborts.
 async fn run_single_prompt(
     session: &AgentSession,
-    _cancelled: &AtomicBool,
     notif_tx: &mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
     event_state: &Arc<SessionEventState>,
     text: &str,

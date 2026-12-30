@@ -26,37 +26,6 @@ import {
   type WorkspaceLayout,
 } from "@/lib/layoutTypes"
 
-// 这些符号原先定义在本文件，保留再导出避免调用方大规模改 import
-export {
-  FOLLOW_PANE_KINDS,
-  isFollowPaneKind,
-  GENERAL_PANE_KINDS,
-  MARKET_PANE_KINDS,
-  PANE_KINDS,
-  PANE_KIND_LABELS,
-  PANE_HORIZONTAL_ONLY,
-  countLeaves,
-  eachLeaf,
-  findLeaf,
-  isMarketPaneKind,
-  paneKinds,
-  paneSizing,
-  resolvePaneKind,
-} from "@/lib/layoutTypes"
-export type {
-  DragonDetailTarget,
-  GeneralPaneKind,
-  LayoutNode,
-  MarketPaneKind,
-  PaneDetail,
-  PaneKind,
-  PaneLeaf,
-  PlateDetailTarget,
-  SplitNode,
-  SplitOrientation,
-  WorkspaceLayout,
-} from "@/lib/layoutTypes"
-
 // ── 存储 key ──────────────────────────────────────────────────────────────
 
 const CUSTOM_KEY = "workspace-custom-layouts-v2"

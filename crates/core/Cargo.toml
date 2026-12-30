@@ -19,7 +19,6 @@ pi-agent-core = { workspace = true }
 pi-ai = { workspace = true }
 base64 = "0.22"
 pi-extension-api = { workspace = true }
-arc-swap = "1"
 tokio = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
@@ -27,20 +26,17 @@ serde_json = { workspace = true }
 thiserror = "2"
 anyhow = { workspace = true }
 chrono = { workspace = true }
-futures = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tokio-cron-scheduler = "0.13"
 chrono-tz = "0.10"
 async-trait = "0.1"
 schemars = { version = "0.8", features = ["derive"] }
-teloxide = { version = "0.15", optional = true }
 toml = "0.8"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [features]
 default = ["channel-telegram", "channel-discord", "channel-slack", "channel-lark"]
-telegram = ["dep:teloxide"]
 web = []
 channel-telegram = ["openatrading-channels/channel-telegram"]
 channel-discord = ["openatrading-channels/channel-discord"]

@@ -58,29 +58,11 @@ impl MessageEvent {
             raw: serde_json::Value::Null,
         }
     }
-
-    pub fn with_user_name(mut self, name: String) -> Self {
-        self.user_name = Some(name);
-        self
-    }
-
-    pub fn with_raw(mut self, raw: serde_json::Value) -> Self {
-        self.raw = raw;
-        self
-    }
 }
 
 /// 平台适配器错误。
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
-    #[error("平台未连接: {0}")]
-    NotConnected(String),
     #[error("发送失败: {0}")]
     SendFailed(String),
-    #[error("断路器已打开")]
-    CircuitOpen,
-    #[error("会话未找到: {0}")]
-    SessionNotFound(String),
-    #[error(transparent)]
-    Other(#[from] anyhow::Error),
 }

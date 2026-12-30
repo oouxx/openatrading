@@ -8,12 +8,10 @@ pub mod order_book;
 pub mod sina;
 pub mod stock_metrics;
 pub mod stock_pool;
-pub mod taoguba;
 pub mod tencent;
 pub mod ths;
 pub mod utils;
 pub mod xuangubao;
-pub mod xueqiu;
 use cls::ClsClient;
 
 use cninfo::CninfoClient;
@@ -24,7 +22,6 @@ use stock_metrics::StockMetricsClient;
 use stock_pool::StockPoolClient;
 use tencent::TencentClient;
 use xuangubao::XuanguBaoClient;
-use xueqiu::XueqiuClient;
 
 use crate::eastmoney::EastmoneyClient;
 #[derive(Clone)]
@@ -39,7 +36,6 @@ pub struct Client {
     pub stock_metrics: StockMetricsClient,
     pub stock_pool: StockPoolClient,
     pub tencent: TencentClient,
-    pub xueqiu: XueqiuClient,
 }
 
 impl Client {
@@ -55,7 +51,6 @@ impl Client {
             stock_metrics: StockMetricsClient::new(),
             stock_pool: StockPoolClient::new(),
             tencent: TencentClient::new(),
-            xueqiu: XueqiuClient::new(),
         }
     }
 }
@@ -79,8 +74,7 @@ impl Client {
             anyhow::bail!("新浪盘口只支持沪深 A 股: {symbol}");
         }
 
-        let sina = crate::sina::SinaQuoteClient::new();
-        let quotes = sina.fetch_quotes(&[code]).await?;
+        let quotes = self.sina.fetch_quotes(&[code]).await?;
         let quote = quotes
             .into_iter()
             .next()

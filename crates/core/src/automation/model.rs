@@ -283,14 +283,7 @@ const NOTIFY_OUTPUT_LIMIT: usize = 500;
 
 /// 组装通知文本(有产出时)。
 pub fn notification_text(automation: &Automation, output: &str) -> String {
-    let trimmed = output.trim();
-    let body: String = if trimmed.chars().count() > NOTIFY_OUTPUT_LIMIT {
-        let head: String = trimmed.chars().take(NOTIFY_OUTPUT_LIMIT).collect();
-        log::debug!("[automation] notification output truncated to {NOTIFY_OUTPUT_LIMIT} chars");
-        format!("{head} …")
-    } else {
-        trimmed.to_string()
-    };
+    let body = truncate_for_notify(output.trim());
     format!("🔔 [自动化] {}\n{body}", automation.name)
 }
 
@@ -305,6 +298,7 @@ pub fn failure_text(automation: &Automation, error: &str) -> String {
 
 fn truncate_for_notify(text: &str) -> String {
     if text.chars().count() > NOTIFY_OUTPUT_LIMIT {
+        log::debug!("[automation] notification output truncated to {NOTIFY_OUTPUT_LIMIT} chars");
         let head: String = text.chars().take(NOTIFY_OUTPUT_LIMIT).collect();
         format!("{head} …")
     } else {

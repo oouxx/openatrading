@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useCopyToClipboard } from "@/hooks/useCopyToClipboard"
 import { Link } from "react-router-dom"
 import {
   ArrowRight,
@@ -350,14 +350,7 @@ function ProductPreview() {
 
 /** 代码块 + 复制。复制必须有反馈，否则用户不知道点没点成功。 */
 function CopyCodeBlock({ text, className }: { text: string; className?: string }) {
-  const [copied, setCopied] = useState(false)
-
-  const copy = () => {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    })
-  }
+  const { copied, copy } = useCopyToClipboard()
 
   return (
     <div
@@ -366,7 +359,7 @@ function CopyCodeBlock({ text, className }: { text: string; className?: string }
       <Button
         variant="ghost"
         size="xs"
-        onClick={copy}
+        onClick={() => copy(text)}
         aria-label={copied ? "已复制" : "复制命令"}
         className="text-tertiary hover:text-primary absolute top-1.5 right-1.5"
       >

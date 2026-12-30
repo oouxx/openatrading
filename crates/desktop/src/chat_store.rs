@@ -428,10 +428,4 @@ impl ChatStore {
         })
         .detach();
     }
-
-    /// 供测试/调试：当前正在流式的会话 id 列表。
-    #[allow(dead_code)]
-    pub fn streaming_ids(&self) -> Vec<String> {
-        self.streaming.iter().cloned().collect()
-    }
 }

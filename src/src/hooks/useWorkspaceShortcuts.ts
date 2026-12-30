@@ -1,5 +1,6 @@
 import { useEffect } from "react"
-import { eachLeaf, useLayoutStore } from "@/stores/layoutStore"
+import { eachLeaf } from "@/lib/layoutTypes"
+import { useLayoutStore } from "@/stores/layoutStore"
 import { combosFor, useLayoutShortcutStore } from "@/stores/layoutShortcutStore"
 import { pressedCombo } from "@/lib/shortcuts"
 import { useRightPanelStore } from "@/stores/rightPanelStore"

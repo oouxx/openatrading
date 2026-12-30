@@ -786,7 +786,7 @@ fn calendar_service(dir: &tempfile::TempDir) -> TradeService {
 
     let store = must(TradeStore::open(&dir.path().join("trade.db")), "打开交易库");
     let mut series = BTreeMap::new();
-    let day = openatrading_core::utils::time::beijing_now()
+    let day = openatrading_core::api::utils::beijing_now()
         .format("%Y-%m-%d")
         .to_string();
     series.insert(day.clone(), 12.0);
@@ -815,7 +815,7 @@ async fn pnl_calendar_uses_daily_close() {
         "下单",
     );
 
-    let today = openatrading_core::utils::time::beijing_now()
+    let today = openatrading_core::api::utils::beijing_now()
         .format("%Y-%m-%d")
         .to_string();
     let cal = must(

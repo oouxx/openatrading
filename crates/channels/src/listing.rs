@@ -1,7 +1,6 @@
 //! 编译时通道清单。
 //!
-//! 与 zeroclaw 的 `listing.rs` 对齐，提供 `compiled_channels()` 和
-//! `is_compiled()` 供 CLI 和配置校验使用。
+//! 供 CLI 展示各通道的编译状态。
 
 /// 通道编译时信息。
 #[derive(Debug, Clone)]
@@ -38,12 +37,4 @@ pub fn compiled_channels() -> Vec<ChannelEntry> {
             compiled: cfg!(feature = "channel-lark"),
         },
     ]
-}
-
-/// 检查指定通道是否已编译。
-pub fn is_compiled(config_key: &str) -> bool {
-    compiled_channels()
-        .iter()
-        .find(|e| e.config_key == config_key)
-        .is_some_and(|e| e.compiled)
 }

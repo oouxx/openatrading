@@ -568,7 +568,7 @@ pub struct LayoutModel {
 
 impl LayoutModel {
     fn path() -> PathBuf {
-        openatrading_core::atrading_home().join("workspace-layouts.json")
+        openatrading_core::utils::workspace_layouts_path()
     }
 
     pub fn load() -> Self {

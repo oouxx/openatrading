@@ -13,12 +13,14 @@ import {
   isFollowPaneKind,
   paneSizing,
   resolvePaneKind,
-  useLayoutStore,
   type LayoutNode,
   type PaneLeaf,
   type SplitNode,
   type SplitOrientation,
   type WorkspaceLayout,
+} from "@/lib/layoutTypes"
+import {
+  useLayoutStore,
 } from "@/stores/layoutStore"
 
 /**

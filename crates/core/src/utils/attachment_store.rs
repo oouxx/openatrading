@@ -111,7 +111,14 @@ pub fn guess_mime_from_name(name: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
         "pdf" => "application/pdf",
+        "md" => "text/markdown",
+        "txt" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
         _ => "application/octet-stream",
     }
 }
@@ -119,32 +126,11 @@ pub fn guess_mime_from_name(name: &str) -> &'static str {
 /// 「设置 → 缓存」的统计：文件数 + 磁盘占用（`.part` 不算附件）。
 #[must_use]
 pub fn dir_usage(dir: &Path) -> super::temp_files::DirUsage {
-    let mut usage = super::temp_files::DirUsage::default();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return usage;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_dir() {
-            let nested = dir_usage(&path);
-            usage.files = usage.files.saturating_add(nested.files);
-            usage.bytes = usage.bytes.saturating_add(nested.bytes);
-        } else if file_type.is_file() {
-            usage.bytes = usage
-                .bytes
-                .saturating_add(entry.metadata().map_or(0, |m| m.len()));
-            let is_part = path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("part"));
-            if !is_part {
-                usage.files = usage.files.saturating_add(1);
-            }
-        }
-    }
-    usage
+    super::temp_files::dir_usage_with(dir, &|path| {
+        !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("part"))
+    })
 }
 
 /// 删掉一个会话的附件目录（删会话时调用）。

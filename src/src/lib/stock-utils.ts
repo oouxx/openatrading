@@ -211,20 +211,3 @@ export function getKlineImageUrl(symbol: string, period: string): string {
       return `https://image.sinajs.cn/newchart/min/n/${s}.gif`
   }
 }
-
-// Sina v5 回退格式。
-export function getKlineImageUrlV5(symbol: string, period: string): string {
-  const s = normalizeSymbol(symbol)
-  switch (period) {
-    case "minute":
-      return `https://image.sinajs.cn/newchart/v5/min/n/${s}.gif`
-    case "day":
-      return `https://image.sinajs.cn/newchart/v5/daily/n/${s}.gif`
-    case "week":
-      return `https://image.sinajs.cn/newchart/v5/weekly/n/${s}.gif`
-    case "month":
-      return `https://image.sinajs.cn/newchart/v5/monthly/n/${s}.gif`
-    default:
-      return `https://image.sinajs.cn/newchart/v5/min/n/${s}.gif`
-  }
-}

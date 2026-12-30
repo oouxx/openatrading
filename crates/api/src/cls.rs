@@ -5,17 +5,12 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest as Sha1Digest, Sha1};
 use std::collections::BTreeMap;
 use url::form_urlencoded;
+
+use crate::utils::build_http_client;
+
 #[derive(Clone)]
 pub struct ClsClient {
     client: reqwest::Client,
-}
-#[derive(Debug, Clone)]
-pub struct News {
-    pub id: String,
-    pub title: String,
-    pub content: String,
-    pub create_time: String,
-    pub is_red: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClsTelegraphResp {
@@ -56,10 +51,10 @@ impl ClsClient {
     /// # Panics
     /// Panics if the reqwest client cannot be built (should never happen).
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .build()
-            .unwrap_or_else(|e| panic!("failed to build reqwest client: {e}"));
+        let client = build_http_client(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            None,
+        );
         Self { client }
     }
 }
@@ -108,15 +103,6 @@ impl ClsClient {
         let resp_data: ClsTelegraphResp = serde_json::from_str(&body_text)?;
         Ok(resp_data.data.roll_data)
     }
-
-    /// Shortcut for LLM tool: fetch latest telegraph without pagination
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_telegraph_latest(&self, category: &str) -> Result<Vec<TelegramInfo>> {
-        self.fetch_telegraph(category, None, 50).await
-    }
-
     /// Fetch all telegraph items for the current trading day via cursor pagination.
     /// Stops when reaching items before today 00:00 or empty page.
     ///
@@ -126,8 +112,7 @@ impl ClsClient {
     /// # Panics
     /// Panics if the UTC+8 offset is invalid (should never happen).
     pub async fn fetch_telegraph_allday(&self, category: &str) -> Result<Vec<TelegramInfo>> {
-        let offset = chrono::FixedOffset::east_opt(8 * 3600)
-            .unwrap_or_else(|| panic!("8*3600 is a valid offset"));
+        let offset = crate::utils::beijing_offset();
         let today = chrono::Utc::now().with_timezone(&offset).date_naive();
         let today_start = offset
             .from_local_datetime(

@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::backend::{Backend, StreamMsg, SubscriptionGuard};
+use crate::backend::{parse_stream, Backend, SubscriptionGuard};
 use crate::format;
 use crate::state::ActiveStockState;
 use crate::theme::palette;
@@ -695,7 +695,7 @@ impl WatchlistView {
                     div()
                         .text_xs()
                         .text_color(c.pct(pct))
-                        .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                        .child(format::fmt_pct_opt(pct)),
                     cols.w(3),
                     true,
                     make_handler(),
@@ -937,17 +937,4 @@ fn parse_watchlist(value: &Value) -> Vec<WatchItem> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn parse_stream(msg: StreamMsg) -> Result<Option<Value>, String> {
-    match msg {
-        Ok(text) => {
-            let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            if let Some(err) = value.get("error").and_then(Value::as_str) {
-                return Err(err.to_string());
-            }
-            Ok(Some(value))
-        }
-        Err(e) => Err(e),
-    }
 }

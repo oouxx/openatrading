@@ -37,14 +37,10 @@ pub fn automation_tools(hub: &Arc<AutomationHub>) -> Vec<ToolDefinition> {
 /// 空工具结果。因此必须包成 `{"type":"text","text":...}`;
 /// 结构化原文放 `details` 供 UI 使用。
 fn output(content: serde_json::Value) -> ToolCallOutput {
+    let text = serde_json::to_string(&content).unwrap_or_default();
     ToolCallOutput {
-        content: vec![json!({
-            "type": "text",
-            "text": serde_json::to_string(&content).unwrap_or_default()
-        })],
         details: Some(content),
-        is_error: false,
-        terminate: None,
+        ..ToolCallOutput::text(text)
     }
 }
 

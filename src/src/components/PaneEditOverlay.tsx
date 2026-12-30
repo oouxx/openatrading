@@ -15,11 +15,13 @@ import {
   MARKET_PANE_KINDS,
   PANE_HORIZONTAL_ONLY,
   countLeaves,
-  useLayoutStore,
   type PaneKind,
   type PaneLeaf,
   type SplitOrientation,
   type WorkspaceLayout,
+} from "@/lib/layoutTypes"
+import {
+  useLayoutStore,
 } from "@/stores/layoutStore"
 
 /**

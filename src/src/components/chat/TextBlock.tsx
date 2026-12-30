@@ -8,6 +8,7 @@ import {
   useRef,
   type ComponentProps,
 } from "react"
+import { useCopyToClipboard } from "@/hooks/useCopyToClipboard"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import rehypeRaw from "rehype-raw"
@@ -41,7 +42,7 @@ function loadHighlightPlugin(): Promise<HighlightPlugin> {
 }
 
 function CodeBlock({ className, children, ...props }: React.ComponentPropsWithoutRef<"code">) {
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopyToClipboard()
   // 只取 language-*，不要在标题里显示 hljs。
   const language =
     className
@@ -50,12 +51,8 @@ function CodeBlock({ className, children, ...props }: React.ComponentPropsWithou
       ?.slice("language-".length) ?? ""
 
   const handleCopy = useCallback(() => {
-    const text = String(children).replace(/\n$/, "")
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    })
-  }, [children])
+    copy(String(children).replace(/\n$/, ""))
+  }, [children, copy])
 
   return (
     <div className="bg-hover border-hairline group my-3 overflow-hidden rounded-lg border">

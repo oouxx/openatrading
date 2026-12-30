@@ -142,15 +142,6 @@ export interface RoleAccount {
 
 export type OrderSide = "buy" | "sell"
 
-/** 下单请求体 —— POST /api/roles/:name/orders */
-export interface PlaceOrderPayload {
-  side: OrderSide
-  symbol: string
-  stock_name?: string
-  shares: number
-  price: number
-}
-
 /** 成交流水 —— GET /api/roles/:name/trades */
 export interface RoleTrade {
   id: number
@@ -171,31 +162,6 @@ export interface PlaceOrderResponse {
   trade: RoleTrade
   position: RolePosition | null
 }
-
-export interface RoleLog {
-  date: string
-  action: string
-  symbol: string
-  price: number
-  shares: number
-  reason: string
-}
-
-export interface PnlPoint {
-  date: string
-  equity: number
-  cash: number
-  market_value: number
-  return_pct: number
-}
-
-export interface PnlHistoryResponse {
-  points: PnlPoint[]
-  initial_capital: number
-}
-
-/** 区间收益分析的粒度。 */
-export type PnlGranularity = "day" | "month" | "year"
 
 /** 区间收益曲线上的一点（与后端 `PnlPointView` 对齐）。 */
 export interface PnlCalendarPoint {
@@ -281,21 +247,32 @@ export interface StockSearchItem {
 }
 
 /**
- * 单只股票的实时行情 —— GET /api/realtime/:symbol
+ * 单只股票的实时行情。
  *
- * 后端字段远多于这里列出的，只声明交易场景（下单、持仓估值）真正用到的字段，
- * 避免给 `useRealtimeQuote` 调用方一个 `any`。
+ * REST `/api/realtime/:symbol` 返回完整快照（`symbol/name/last_px/...` 等）；
+ * SSE 行情流逐条只推发生变化的字段。两类调用方共用这一份定义，全部字段可选。
  */
 export interface RealtimeQuote {
-  symbol: string
-  name: string
-  last_px: number
-  px_change: number
-  px_change_rate: number
-  preclose_px: number
+  symbol?: string
+  name?: string
+  last_px?: number
+  px_change?: number
+  px_change_rate?: number
+  preclose_px?: number
   /** 交易状态（如 `TRADE` / `SUSP`）；停牌时现价不可用于下单参考 */
-  trade_status: string
-  update_time: number
+  trade_status?: string
+  update_time?: number
+  open_px?: number
+  high_px?: number
+  low_px?: number
+  amplitude?: number
+  turnover_ratio?: number
+  dyn_pe?: number
+  dyn_pb_rate?: number
+  market_value?: number
+  circulation_value?: number
+  volume_ratio?: number
+  turnover_volume?: number
 }
 
 /** 盘口里的一档 —— GET /api/order-book/:symbol */
@@ -326,18 +303,4 @@ export interface OrderBook {
   limit_down: number
   bids: OrderBookLevel[]
   asks: OrderBookLevel[]
-}
-
-/** K 线响应 —— GET /api/kline/:symbol */
-export interface KlineResponse {
-  symbol: string
-  period: string
-  candles: {
-    time: number
-    open?: number | null
-    close: number
-    high?: number | null
-    low?: number | null
-    volume?: number | null
-  }[]
 }

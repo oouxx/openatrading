@@ -17,32 +17,34 @@ use pi_extension_api::{
 };
 use serde_json::{json, Value};
 
-use openatrading_api::cls::ClsClient;
-use openatrading_api::cninfo::{CninfoClient, CninfoMarket, CninfoQuery};
+use openatrading_api::cninfo::{CninfoMarket, CninfoQuery};
 use openatrading_api::eastmoney::{
-    FundFlowOrder, LhbClient, ReportCategory, SeatFlag, StatsCycle, StockMarketFilter,
-    StockRankingOrder, StockRankingRequest,
+    FundFlowOrder, ReportCategory, SeatFlag, StatsCycle, StockMarketFilter, StockRankingOrder,
+    StockRankingRequest,
 };
-use openatrading_api::market_events::MarketEventsClient;
-use openatrading_api::market_overview::MarketOverviewClient;
-use openatrading_api::sina::SinaQuoteClient;
-use openatrading_api::stock_metrics::StockMetricsClient;
-use openatrading_api::stock_pool::StockPoolClient;
-use openatrading_api::tencent::{BoardKind, TencentClient};
+use openatrading_api::tencent::BoardKind;
 use openatrading_api::utils::to_yahoo_symbol;
-use openatrading_api::xuangubao::{KlinePeriod, PlateRankType, XuanguBaoClient};
+use openatrading_api::xuangubao::{KlinePeriod, PlateRankType};
 use openatrading_api::Client as ApiClient;
 
 /// Market data extension providing A-share market-data tools.
 ///
 /// 交易不在 agent 侧：模拟盘改为用户在 Web/桌面端手动记录
-/// （见 `openatrading_core::trade`），因此本扩展无状态，只提供行情/资讯工具。
-pub struct MarketDataExtension;
+/// （见 `openatrading_core::trade`），因此本扩展只持有共享的行情客户端。
+pub struct MarketDataExtension {
+    client: std::sync::OnceLock<ApiClient>,
+}
 
 impl MarketDataExtension {
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self {
+            client: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn client(&self) -> &ApiClient {
+        self.client.get_or_init(ApiClient::new)
     }
 
     /// Market-data tool definitions.
@@ -96,46 +98,38 @@ impl MarketDataExtension {
     /// Returns `Some(output)` when `tool_name` is handled by this extension,
     /// `None` otherwise (so other extensions / built-ins can handle it).
     async fn dispatch(&self, tool_name: &str, params: Value) -> Option<ToolCallOutput> {
+        let api = self.client();
         let result: Result<serde_json::Value, String> = match tool_name {
-            "get_limit_up" => {
-                call(|| async { StockPoolClient::new().fetch_limit_up().await }).await
-            }
-            "get_limit_down" => {
-                call(|| async { StockPoolClient::new().fetch_limit_down().await }).await
-            }
-            "get_super_stock" => {
-                call(|| async { StockPoolClient::new().fetch_super_stock().await }).await
-            }
+            "get_limit_up" => call(|| async { api.stock_pool.fetch_limit_up().await }).await,
+            "get_limit_down" => call(|| async { api.stock_pool.fetch_limit_down().await }).await,
+            "get_super_stock" => call(|| async { api.stock_pool.fetch_super_stock().await }).await,
             "get_market_overview" => {
-                call(|| async { MarketOverviewClient::new().fetch_market_overview().await }).await
+                call(|| async { api.market_overview.fetch_market_overview().await }).await
             }
             "get_yesterday_limit_up" => {
-                call(|| async { StockPoolClient::new().fetch_yesterday_limit_up().await }).await
+                call(|| async { api.stock_pool.fetch_yesterday_limit_up().await }).await
             }
             "get_dapan_abnormal" => {
-                call(|| async { XuanguBaoClient::new().fetch_dapan_abnormal().await }).await
+                call(|| async { api.xuangubao.fetch_dapan_abnormal().await }).await
             }
             "get_realtime_quote" => {
                 let symbol = str_arg(&params, "symbol");
-                call(|| async move { XuanguBaoClient::new().fetch_realtime(&symbol).await }).await
+                call(|| async move { api.xuangubao.fetch_realtime(&symbol).await }).await
             }
             "get_plates_by_stock" => {
                 let symbol = str_arg(&params, "symbol");
-                call(|| async move { LhbClient::new().stock_boards(&symbol).await }).await
+                call(|| async move { api.eastmoney.stock_boards(&symbol).await }).await
             }
             "get_market_trend" => {
                 let symbol = str_arg(&params, "symbol");
-                call(|| async move { XuanguBaoClient::new().fetch_market_trend(&symbol).await })
-                    .await
+                call(|| async move { api.xuangubao.fetch_market_trend(&symbol).await }).await
             }
             "get_plate_abnormal" => {
                 let count = parse_usize_arg(&params, "count", 30, 500);
                 match count {
                     Ok(count) => {
-                        call(|| async move {
-                            MarketEventsClient::new().fetch_plate_abnormal(count).await
-                        })
-                        .await
+                        call(|| async move { api.market_events.fetch_plate_abnormal(count).await })
+                            .await
                     }
                     Err(error) => Err(error),
                 }
@@ -153,7 +147,7 @@ impl MarketDataExtension {
                             }
                         };
                         call(|| async move {
-                            let client = TencentClient::new();
+                            let client = &api.tencent;
                             let mut gainers = Vec::new();
                             let mut losers = Vec::new();
                             for kind in kinds {
@@ -185,21 +179,15 @@ impl MarketDataExtension {
                 };
                 if code.trim().is_empty() {
                     return Some(ToolCallOutput {
-                        content: vec![json!({ "type": "text", "text": "缺少板块代码" })],
-                        details: None,
                         is_error: true,
-                        terminate: None,
+                        ..ToolCallOutput::text("缺少板块代码")
                     });
                 }
                 call(|| async move {
                     let rows = if code.trim().to_ascii_lowercase().starts_with("pt") {
-                        serde_json::to_value(
-                            TencentClient::new().board_constituents(&code, 200).await?,
-                        )?
+                        serde_json::to_value(api.tencent.board_constituents(&code, 200).await?)?
                     } else {
-                        serde_json::to_value(
-                            LhbClient::new().board_constituents(&code, 200).await?,
-                        )?
+                        serde_json::to_value(api.eastmoney.board_constituents(&code, 200).await?)?
                     };
                     Ok::<_, anyhow::Error>(rows)
                 })
@@ -218,28 +206,14 @@ impl MarketDataExtension {
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(100)
                     .min(500) as u32;
-                call(|| async move {
-                    XuanguBaoClient::new()
-                        .fetch_kline(&symbol, period, count)
-                        .await
-                })
-                .await
+                call(|| async move { api.xuangubao.fetch_kline(&symbol, period, count).await })
+                    .await
             }
             "get_market_indicators" => {
-                call(|| async {
-                    MarketOverviewClient::new()
-                        .fetch_market_indicator_line()
-                        .await
-                })
-                .await
+                call(|| async { api.market_overview.fetch_market_indicator_line().await }).await
             }
             "get_market_pcp_distribution" => {
-                call(|| async {
-                    MarketOverviewClient::new()
-                        .fetch_market_pcp_distribution()
-                        .await
-                })
-                .await
+                call(|| async { api.market_overview.fetch_market_pcp_distribution().await }).await
             }
             "get_fund_flow" => {
                 let codes = parse_codes_arg(&params, "codes");
@@ -248,7 +222,8 @@ impl MarketDataExtension {
                     (Ok(codes), Ok(day_count)) => {
                         call(|| async move {
                             let refs = codes.iter().map(String::as_str).collect::<Vec<_>>();
-                            let data = XuanguBaoClient::new()
+                            let data = api
+                                .xuangubao
                                 .fetch_fund_flow_batch(&refs, day_count)
                                 .await?;
                             Ok::<_, anyhow::Error>(
@@ -267,7 +242,7 @@ impl MarketDataExtension {
                     Ok(codes) => {
                         call(|| async move {
                             let refs = codes.iter().map(String::as_str).collect::<Vec<_>>();
-                            let data = StockMetricsClient::new().fetch_stock_data(&refs).await?;
+                            let data = api.stock_metrics.fetch_stock_data(&refs).await?;
                             Ok::<_, anyhow::Error>(
                                 data.into_iter()
                                     .collect::<std::collections::BTreeMap<_, _>>(),
@@ -284,7 +259,7 @@ impl MarketDataExtension {
                     Ok(codes) => {
                         call(|| async move {
                             let refs = codes.iter().map(String::as_str).collect::<Vec<_>>();
-                            let data = StockMetricsClient::new().fetch_stock_labels(&refs).await?;
+                            let data = api.stock_metrics.fetch_stock_labels(&refs).await?;
                             Ok::<_, anyhow::Error>(
                                 data.into_iter()
                                     .collect::<std::collections::BTreeMap<_, _>>(),
@@ -297,19 +272,17 @@ impl MarketDataExtension {
             }
             "get_security_type" => {
                 let symbol = str_arg(&params, "symbol");
-                call(|| async move { XuanguBaoClient::new().fetch_security_type(&symbol).await })
-                    .await
+                call(|| async move { api.xuangubao.fetch_security_type(&symbol).await }).await
             }
             "get_telegraph" => {
                 let category = str_arg(&params, "category");
-                call(|| async move { ClsClient::new().fetch_telegraph(&category, None, 20).await })
-                    .await
+                call(|| async move { api.cls.fetch_telegraph(&category, None, 20).await }).await
             }
             "get_telegraph_allday" => {
-                call(|| async { ClsClient::new().fetch_telegraph_allday("").await }).await
+                call(|| async { api.cls.fetch_telegraph_allday("").await }).await
             }
             "get_all_day_events" => {
-                call(|| async { MarketEventsClient::new().fetch_all_day_events().await }).await
+                call(|| async { api.market_events.fetch_all_day_events().await }).await
             }
             "get_auction_quotes" => {
                 let codes_str = str_arg(&params, "codes");
@@ -321,31 +294,26 @@ impl MarketDataExtension {
                 if codes.is_empty() {
                     Err("codes 不能为空".to_string())
                 } else {
-                    let client = SinaQuoteClient::new();
+                    let client = &api.sina;
                     call(|| async move { client.fetch_quotes(&codes).await }).await
                 }
             }
             "get_lhb_detail" => {
                 let start_date = str_arg(&params, "start_date");
                 let end_date = str_arg(&params, "end_date");
-                call(|| async move { LhbClient::new().lhb_detail(&start_date, &end_date).await })
-                    .await
+                call(|| async move { api.eastmoney.lhb_detail(&start_date, &end_date).await }).await
             }
             "get_lhb_combined" => {
                 let start_date = str_arg(&params, "start_date");
                 let end_date = str_arg(&params, "end_date");
-                call(|| async move { LhbClient::new().lhb_combined(&start_date, &end_date).await })
+                call(|| async move { api.eastmoney.lhb_combined(&start_date, &end_date).await })
                     .await
             }
             "get_lhb_active_yyb" => {
                 let start_date = str_arg(&params, "start_date");
                 let end_date = str_arg(&params, "end_date");
-                call(|| async move {
-                    LhbClient::new()
-                        .lhb_active_yyb(&start_date, &end_date)
-                        .await
-                })
-                .await
+                call(|| async move { api.eastmoney.lhb_active_yyb(&start_date, &end_date).await })
+                    .await
             }
             "get_reports" => {
                 let category = str_arg(&params, "category");
@@ -364,7 +332,7 @@ impl MarketDataExtension {
                     "stock" => ReportCategory::Stock,
                     _ => ReportCategory::StrategyReport,
                 };
-                call(|| async move { LhbClient::new().reports(cat, page, size).await }).await
+                call(|| async move { api.eastmoney.reports(cat, page, size).await }).await
             }
             "get_stock_reports" => {
                 let page = params
@@ -375,7 +343,7 @@ impl MarketDataExtension {
                     .get("size")
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(20) as u32;
-                call(|| async move { LhbClient::new().stock_reports(page, size).await }).await
+                call(|| async move { api.eastmoney.stock_reports(page, size).await }).await
             }
             "get_report_detail" => {
                 let info_code = str_arg(&params, "info_code");
@@ -387,14 +355,14 @@ impl MarketDataExtension {
                     "stock" => ReportCategory::Stock,
                     _ => ReportCategory::StrategyReport,
                 };
-                call(|| async move { LhbClient::new().report_detail(&info_code, cat).await }).await
+                call(|| async move { api.eastmoney.report_detail(&info_code, cat).await }).await
             }
             "search_stocks" => {
                 let keyword = str_arg(&params, "keyword");
                 if keyword.trim().is_empty() {
                     Err("keyword 不能为空".to_string())
                 } else {
-                    call(|| async move { LhbClient::new().search_stocks(&keyword).await }).await
+                    call(|| async move { api.eastmoney.search_stocks(&keyword).await }).await
                 }
             }
             "get_order_book" => {
@@ -402,7 +370,7 @@ impl MarketDataExtension {
                 if symbol.trim().is_empty() {
                     Err("symbol 不能为空".to_string())
                 } else {
-                    call(|| async move { ApiClient::new().fetch_order_book(&symbol).await }).await
+                    call(|| async move { api.fetch_order_book(&symbol).await }).await
                 }
             }
             "get_stock_rankings" => {
@@ -431,17 +399,18 @@ impl MarketDataExtension {
                 match parsed {
                     Ok(request) => {
                         call(|| async move {
-                            let sina = SinaQuoteClient::new();
+                            let sina = &api.sina;
                             match sina.stock_rankings(request).await {
                                 Ok(page) => Ok(page),
-                                Err(primary) => LhbClient::new()
-                                    .stock_rankings(request)
-                                    .await
-                                    .map_err(|fallback| {
-                                        anyhow::Error::msg(format!(
-                                            "新浪排行失败: {primary}; 东财回退失败: {fallback}"
-                                        ))
-                                    }),
+                                Err(primary) => {
+                                    api.eastmoney.stock_rankings(request).await.map_err(
+                                        |fallback| {
+                                            anyhow::Error::msg(format!(
+                                                "新浪排行失败: {primary}; 东财回退失败: {fallback}"
+                                            ))
+                                        },
+                                    )
+                                }
                             }
                         })
                         .await
@@ -450,7 +419,7 @@ impl MarketDataExtension {
                 }
             }
             "get_broken_board_pool" => {
-                call(|| async { StockPoolClient::new().fetch_broken_board_pool().await }).await
+                call(|| async { api.stock_pool.fetch_broken_board_pool().await }).await
             }
             "get_stock_fund_flow_ranking" => {
                 let order =
@@ -459,10 +428,11 @@ impl MarketDataExtension {
                 match (order, limit) {
                     (Ok(order), Ok(limit)) => {
                         call(|| async move {
-                            let sina = SinaQuoteClient::new();
+                            let sina = &api.sina;
                             match sina.stock_fund_flow_ranking(order, limit).await {
                                 Ok(rows) => Ok(rows),
-                                Err(primary) => LhbClient::new()
+                                Err(primary) => api
+                                    .eastmoney
                                     .stock_fund_flow_ranking(order, limit)
                                     .await
                                     .map_err(|fallback| {
@@ -485,18 +455,18 @@ impl MarketDataExtension {
                     (_, Err(error)) => Err(error),
                     (false, Ok(days)) => {
                         call(|| async move {
-                            let rows =
-                                match SinaQuoteClient::new().individual_fund_flow(&symbol).await {
-                                    Ok(rows) => rows,
-                                    Err(primary) => LhbClient::new()
-                                        .individual_fund_flow(&symbol)
-                                        .await
-                                        .map_err(|fallback| {
+                            let rows = match api.sina.individual_fund_flow(&symbol).await {
+                                Ok(rows) => rows,
+                                Err(primary) => {
+                                    api.eastmoney.individual_fund_flow(&symbol).await.map_err(
+                                        |fallback| {
                                             anyhow::Error::msg(format!(
                                         "新浪资金流历史失败: {primary}; 东财回退失败: {fallback}"
                                     ))
-                                        })?,
-                                };
+                                        },
+                                    )?
+                                }
+                            };
                             let start = rows.len().saturating_sub(days);
                             Ok::<_, anyhow::Error>(rows[start..].to_vec())
                         })
@@ -512,7 +482,7 @@ impl MarketDataExtension {
                 match (kind, order, limit) {
                     (Ok(kind), Ok(order), Ok(limit)) => {
                         call(|| async move {
-                            TencentClient::new()
+                            api.tencent
                                 .board_money_flow_ranking(kind, order, limit)
                                 .await
                         })
@@ -556,15 +526,14 @@ impl MarketDataExtension {
                 })();
                 match parsed {
                     Ok(query) => {
-                        call(|| async move { CninfoClient::new().announcements(&query).await })
-                            .await
+                        call(|| async move { api.cninfo.announcements(&query).await }).await
                     }
                     Err(error) => Err(error),
                 }
             }
             "get_index_quotes" => {
                 call(|| async {
-                    XuanguBaoClient::new()
+                    api.xuangubao
                         .fetch_market_real(&["000001.SS", "399001.SZ", "399006.SZ"])
                         .await
                 })
@@ -583,7 +552,7 @@ impl MarketDataExtension {
                     (Ok(_), true, _) => Err("date 不能为空（YYYYMMDD）".to_string()),
                     (Ok(_), _, Err(error)) => Err(error),
                     (Ok(code), false, Ok(side)) => call(|| async move {
-                        LhbClient::new().lhb_stock_seat(&code, &date, side).await
+                        api.eastmoney.lhb_stock_seat(&code, &date, side).await
                     })
                     .await,
                 }
@@ -592,8 +561,7 @@ impl MarketDataExtension {
                 let cycle = parse_stats_cycle(&params);
                 match cycle {
                     Ok(cycle) => {
-                        call(|| async move { LhbClient::new().lhb_stock_statistic(cycle).await })
-                            .await
+                        call(|| async move { api.eastmoney.lhb_stock_statistic(cycle).await }).await
                     }
                     Err(error) => Err(error),
                 }
@@ -602,21 +570,14 @@ impl MarketDataExtension {
         };
 
         Some(match result {
-            Ok(value) => ToolCallOutput {
-                content: vec![
-                    json!({ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }),
-                ],
-                details: None,
-                is_error: false,
-                terminate: None,
-            },
+            Ok(value) => {
+                ToolCallOutput::text(serde_json::to_string_pretty(&value).unwrap_or_default())
+            }
             Err(err) => {
                 tracing::warn!(tool = tool_name, error = %err, "market tool failed");
                 ToolCallOutput {
-                    content: vec![json!({ "type": "text", "text": err })],
-                    details: None,
                     is_error: true,
-                    terminate: None,
+                    ..ToolCallOutput::text(err)
                 }
             }
         })
@@ -1644,7 +1605,9 @@ mod tests {
             ("get_lhb_stock_statistic", json!({"cycle": "one_month"})),
         ];
 
-        if let Some(board) = LhbClient::new()
+        if let Some(board) = extension
+            .client()
+            .eastmoney
             .stock_boards("600519.SS")
             .await
             .ok()
@@ -1656,7 +1619,7 @@ mod tests {
         let dates = openatrading_api::utils::last_n_trading_days(10);
         let start = dates.last().cloned().unwrap_or_default();
         let end = dates.first().cloned().unwrap_or_default();
-        if let Ok(details) = LhbClient::new().lhb_detail(&start, &end).await {
+        if let Ok(details) = extension.client().eastmoney.lhb_detail(&start, &end).await {
             if let Some(first) = details.first() {
                 let date: String = first
                     .trade_date

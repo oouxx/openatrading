@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 use super::history::{ApiDailyCloseSource, DailyCloseSource};
 use super::order::{
-    round_money, Account, ClosedTrade, OrderRequest, PnlPoint, Position, PositionView, Side, Trade,
+    round_money, Account, ClosedTrade, OrderRequest, PnlPoint, PositionView, Side, Trade,
 };
 use super::pnl::{build_calendar, CalendarInput, Granularity, PnlCalendar};
 use super::quote::QuoteSource;
 use super::store::{OrderOutcome, PlaceOrderCtx, TradeStore};
-use super::{OrderError, Result};
+use super::{day_of, OrderError, Result};
 use crate::types::StockCode;
 
 /// 区间收益分析请求。
@@ -151,7 +151,7 @@ impl TradeService {
         } else {
             requested_name.to_string()
         };
-        let traded_at = crate::utils::time::beijing_now()
+        let traded_at = crate::api::utils::beijing_now()
             .format("%Y-%m-%d %H:%M:%S")
             .to_string();
 
@@ -182,7 +182,7 @@ impl TradeService {
             return Ok((Vec::new(), true));
         }
         // 当日买入按标的汇总一次，而不是每个持仓各查一次库。
-        let today = crate::utils::time::beijing_now()
+        let today = crate::api::utils::beijing_now()
             .format("%Y-%m-%d")
             .to_string();
         let bought_today = self.store.bought_shares_on(role, &today)?;
@@ -314,7 +314,7 @@ impl TradeService {
             if live_value > 0.0 {
                 points.push(make_point(
                     initial_capital,
-                    crate::utils::time::beijing_now()
+                    crate::api::utils::beijing_now()
                         .format("%Y-%m-%d")
                         .to_string(),
                     cash,
@@ -404,10 +404,6 @@ fn trading_days_between(from: &str, to: &str) -> u32 {
     u32::try_from(estimate).unwrap_or(750).max(10)
 }
 
-fn day_of(timestamp: &str) -> String {
-    timestamp.chars().take(10).collect()
-}
-
 fn make_point(initial_capital: f64, date: String, cash: f64, market_value: f64) -> PnlPoint {
     let equity = cash + market_value;
     let return_pct = if initial_capital > 0.0 {
@@ -421,18 +417,5 @@ fn make_point(initial_capital: f64, date: String, cash: f64, market_value: f64) 
         cash: round_money(cash),
         market_value: round_money(market_value),
         return_pct: (return_pct * 100.0).round() / 100.0,
-    }
-}
-
-/// 让 `Position` 的字段在估值缺位时也能被 API 层直接使用。
-impl Position {
-    /// 转成不带估值的视图（行情不可用时的兜底）。
-    ///
-    /// 不经过服务层就拿不到当日买入汇总，因此可卖股数直接给持仓股数——
-    /// 真正的 T+1 校验仍在 [`TradeStore::place_order`] 里，这里只影响展示。
-    #[must_use]
-    pub fn without_valuation(self) -> PositionView {
-        let shares = self.shares;
-        PositionView::with_last_price(self, None, shares)
     }
 }

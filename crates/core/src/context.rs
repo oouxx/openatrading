@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
-
 use crate::api::Client as ApiClient;
 use crate::llm::{create_factory, FactoryOptions, SessionPool, ToolRegistry};
 use crate::memory::sqlite::MemoryStore;
@@ -13,7 +11,7 @@ pub struct AppContext {
     /// Session pool managing all LLM agent sessions.
     pub pool: Arc<SessionPool>,
     pub api: ApiClient,
-    pub tool_registry: Arc<ArcSwap<ToolRegistry>>,
+    pub tool_registry: Arc<ToolRegistry>,
     pub memory: Arc<MemoryStore>,
     /// 模拟盘交易（手动记账，agent 不参与下单）。
     pub trade: Arc<TradeService>,
@@ -77,7 +75,7 @@ impl AppContext {
         let mut registry = ToolRegistry::new();
         let ext_registry = openatrading_extension::create_registry();
         registry.set_extension_tools(&ext_registry);
-        let tool_registry = Arc::new(ArcSwap::from_pointee(registry));
+        let tool_registry = Arc::new(registry);
         let session_dir = pi_coding_agent::config::get_sessions_dir()
             .to_string_lossy()
             .to_string();

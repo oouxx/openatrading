@@ -46,6 +46,17 @@ pub fn fmt_pct(v: f64) -> String {
     format!("{}{:.2}%", if v >= 0. { "+" } else { "" }, v)
 }
 
+/// `Option<f64>` 的百分比（带正负号）：缺省显示 `—`。
+pub fn fmt_pct_opt(v: Option<f64>) -> String {
+    v.map_or_else(|| "—".into(), fmt_pct)
+}
+
+/// `Option<f64>` 的百分比（不带符号，如换手率）：缺省显示 `—`。
+pub fn fmt_percent_opt(v: Option<f64>) -> String {
+    v.filter(|v| v.is_finite())
+        .map_or_else(|| "—".into(), |v| format!("{v:.2}%"))
+}
+
 pub fn fmt_compact(value: Option<f64>) -> String {
     let Some(v) = value.filter(|v| v.is_finite() && *v != 0.0) else {
         return "—".into();
@@ -103,4 +114,16 @@ pub fn fmt_i64_ts(ts: i64) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| "—".into())
+}
+
+/// 解析 `YYYYMMDD` / `YYYY-MM-DD` 形式的日期选择器输入。
+pub fn parse_picker_date(text: &str) -> Option<jiff::civil::Date> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 8 {
+        return None;
+    }
+    let year = digits[0..4].parse::<i16>().ok()?;
+    let month = digits[4..6].parse::<i8>().ok()?;
+    let day = digits[6..8].parse::<i8>().ok()?;
+    jiff::civil::Date::new(year, month, day).ok()
 }

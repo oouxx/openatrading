@@ -9,10 +9,10 @@
 use anyhow::{anyhow, Result};
 use chrono::NaiveTime;
 
+use crate::api::utils::beijing_now;
 use crate::api::xuangubao::{ReplayEvent, XuanguBaoClient};
 use crate::context::AppContext;
 use crate::memory::{ReplayDay, ReplayDayStatus};
-use crate::utils::time::beijing_now;
 
 /// 落库阈值比页面默认筛选阈值更低，保留细粒度数据供后续分析。
 pub const PERSIST_MIN_PCP: f64 = 0.005;
@@ -182,7 +182,7 @@ pub async fn ensure_latest_day(ctx: &AppContext) -> Result<ReplayDayData> {
 fn candidate_dates(latest: &str) -> Vec<String> {
     let mut dates = vec![latest.to_string()];
     dates.extend(
-        XuanguBaoClient::last_n_trading_days(7)
+        crate::api::utils::last_n_trading_days_iso(7)
             .into_iter()
             .filter(|date| date.as_str() < latest),
     );

@@ -17,7 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::backend::{Backend, StreamMsg, SubscriptionGuard};
+use crate::backend::parse_stream;
+use crate::backend::{Backend, SubscriptionGuard};
 use crate::format;
 use crate::state::ActiveStockState;
 use crate::theme::{alpha, palette};
@@ -805,7 +806,7 @@ impl StockDetailView {
             ("振幅", fmt_opt(num_at(&quote, "amplitude"), 2), None),
             (
                 "换手率",
-                fmt_pct_opt(num_at(&quote, "turnover_ratio")),
+                format::fmt_pct_opt(num_at(&quote, "turnover_ratio")),
                 None,
             ),
             ("量比", fmt_opt(num_at(&quote, "volume_ratio"), 2), None),
@@ -886,12 +887,7 @@ impl StockDetailView {
                 this.child(div().text_xs().text_color(c.muted_fg).child("K 线加载中…"))
             })
             .when(!self.candles.is_empty(), |this| {
-                let chart_height = if self.section == DetailSection::Kline {
-                    420.
-                } else {
-                    380.
-                };
-                this.child(div().w_full().h(px(chart_height)).child(self.chart.clone()))
+                this.child(div().w_full().h(px(380.)).child(self.chart.clone()))
             });
 
         let is_index = self.symbol.as_deref().is_some_and(is_index_symbol);
@@ -932,7 +928,7 @@ impl StockDetailView {
                             .w(px(72.))
                             .text_right()
                             .text_color(c.pct(pct))
-                            .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                            .child(format::fmt_pct_opt(pct)),
                     )
             }))
         };
@@ -986,7 +982,7 @@ impl StockDetailView {
                         div()
                             .w(px(66.))
                             .text_color(c.pct(pct))
-                            .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                            .child(format::fmt_pct_opt(pct)),
                     )
                     .child(
                         div()
@@ -998,7 +994,7 @@ impl StockDetailView {
                         div()
                             .w(px(60.))
                             .text_color(c.pct(ratio))
-                            .child(ratio.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                            .child(format::fmt_pct_opt(ratio)),
                     )
             }))
         };
@@ -1231,23 +1227,6 @@ fn render_orderbook(
     .into_any_element()
 }
 
-fn parse_stream(msg: StreamMsg) -> Result<Option<Value>, String> {
-    match msg {
-        Ok(text) => {
-            let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            if value.get("error").is_some() {
-                return Err(value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("行情流错误")
-                    .to_string());
-            }
-            Ok(Some(value))
-        }
-        Err(e) => Err(e),
-    }
-}
-
 fn watchlist_contains(value: &Value, symbol: &str) -> bool {
     value
         .as_array()
@@ -1269,13 +1248,6 @@ fn num_at(value: &Value, key: &str) -> Option<f64> {
 fn fmt_opt(value: Option<f64>, digits: usize) -> String {
     match value {
         Some(v) if v.is_finite() => format!("{:.*}", digits, v),
-        _ => "—".into(),
-    }
-}
-
-fn fmt_pct_opt(value: Option<f64>) -> String {
-    match value {
-        Some(v) if v.is_finite() => format!("{v:.2}%"),
         _ => "—".into(),
     }
 }

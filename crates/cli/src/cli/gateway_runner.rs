@@ -152,17 +152,14 @@ pub async fn cmd_gateway_run(cron_only: bool, web_only: bool, no_mcp: bool) -> R
         openatrading_core::log::info!("mcp: enabled at http://{mcp_bind}/mcp");
     }
 
-    // ── Telegram 交互 Bot（多轮会话 + /model 内联菜单） + 平台适配器 ──
-    // bot_polling 启用时由 TelegramBot 接管 Telegram 轮询，
-    // 同时从适配器列表移除 telegram，避免双 polling（409 冲突）。
-    let mut adapters = openatrading_core::social::build_adapters(&app_config.social);
+    // ── Telegram 交互 Bot（多轮会话 + /model 内联菜单） ──
+    let adapters = openatrading_core::social::build_adapters(&app_config.social);
     if let Some(tg) = app_config.social.as_ref().and_then(|s| s.telegram.as_ref()) {
         let tg_ready = tg.enabled
             && tg.bot_polling
             && tg.bot_token.as_deref().is_some_and(|t| !t.is_empty())
             && tg.chat_id.as_deref().is_some_and(|c| !c.is_empty());
         if tg_ready {
-            adapters.retain(|a| a.name() != "telegram");
             let bot_ctx = AppContext::build(ContextParams {
                 memory: memory.clone(),
                 trade_store: trade.clone(),

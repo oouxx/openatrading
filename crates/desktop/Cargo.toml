@@ -30,10 +30,6 @@ flate2 = "1"
 tar = "0.4"
 tempfile = "3"
 
-toml = "0.8"
-dotenvy = { workspace = true }
-
-
 
 [features]
 default = []

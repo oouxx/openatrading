@@ -20,7 +20,7 @@ use crate::cache::{self, CachePolicy};
 use crate::market_stream::{FetchFn, StreamSpec, StreamSubscription};
 use openatrading_core::api::eastmoney::{FundFlowBoardKind, FundFlowOrder};
 use openatrading_core::api::utils::to_yahoo_symbol;
-use openatrading_core::api::xuangubao::{KlinePeriod, XuanguBaoClient};
+use openatrading_core::api::xuangubao::KlinePeriod;
 
 // ── Response types ────────────────────────────────────
 
@@ -37,16 +37,6 @@ pub struct OverviewResponse {
     pub market_temperature: f64,
     pub yesterday_limit_up_avg_pcp: f64,
 }
-
-#[derive(Serialize)]
-pub struct SentimentHistoryDay {
-    pub date: String,
-    pub sentiment: f64,
-    pub limit_up_count: u32,
-    pub bomb_rate: f64,
-    pub rise_ratio: f64,
-}
-
 // ── Role CRUD types ────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -57,13 +47,6 @@ pub struct CreateRoleRequest {
     #[serde(default)]
     pub initial_capital: Option<f64>,
 }
-
-#[derive(Serialize)]
-pub struct PnlHistoryResponse {
-    pub points: Vec<openatrading_core::trade::PnlPoint>,
-    pub initial_capital: f64,
-}
-
 // ── Handlers ──────────────────────────────────────────
 
 /// GET /api/overview — market overview + risk level + decision summary
@@ -383,9 +366,9 @@ pub async fn subscribe_kline_stream(
     };
     let period_str = period.to_string();
     let cache = Arc::clone(&state.cache);
-    let client = Arc::new(XuanguBaoClient::new());
+    let client = state.ctx.api.xuangubao.clone();
     let fetch: FetchFn = Arc::new(move |syms: &[String]| {
-        let client = Arc::clone(&client);
+        let client = client.clone();
         let cache = Arc::clone(&cache);
         let period_str = period_str.clone();
         let syms: Vec<String> = syms.to_vec();
@@ -614,9 +597,9 @@ pub async fn subscribe_realtime_stream(
     // 实时行情全站共用一条上游轮询（hub 按 kind 去重，符号进并集），
     // fetch 同时回填逐票缓存供单发接口读取。
     let cache = Arc::clone(&state.cache);
-    let client = Arc::new(XuanguBaoClient::new());
+    let client = state.ctx.api.xuangubao.clone();
     let fetch: FetchFn = Arc::new(move |syms: &[String]| {
-        let client = Arc::clone(&client);
+        let client = client.clone();
         let cache = Arc::clone(&cache);
         let syms: Vec<String> = syms.to_vec();
         Box::pin(async move {
@@ -1016,10 +999,10 @@ pub struct ReplayNewsQuery {
 }
 
 pub async fn get_replay_news(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     Query(q): Query<ReplayNewsQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    crate::handlers::get_replay_news_data(q.tailmark, q.msg_id_mark)
+    crate::handlers::get_replay_news_data(&state, q.tailmark, q.msg_id_mark)
         .await
         .map(Json)
         .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
@@ -1027,9 +1010,9 @@ pub async fn get_replay_news(
 
 /// GET /api/replay/snapshots — 5-min bucketed emotion snapshots
 pub async fn get_replay_snapshots(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    crate::handlers::get_replay_snapshots_data()
+    crate::handlers::get_replay_snapshots_data(&state)
         .await
         .map(Json)
         .map_err(|error| json_error(StatusCode::INTERNAL_SERVER_ERROR, error))
@@ -1074,6 +1057,7 @@ pub async fn get_dragon_tiger_stock_seat(
 
 /// GET /api/search-stocks?q=keyword — search stocks by name or code
 pub async fn search_stocks(
+    State(state): State<Arc<AppState>>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let q = params
@@ -1088,7 +1072,7 @@ pub async fn search_stocks(
         )
             .into_response();
     }
-    match crate::handlers::search_stocks_data(&q).await {
+    match crate::handlers::search_stocks_data(&state, &q).await {
         Ok(data) => (StatusCode::OK, Json(data)).into_response(),
         Err(e) => {
             openatrading_core::log::error!("search_stocks: {e}");

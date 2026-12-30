@@ -2,7 +2,7 @@ import { Pin, PinOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePaneStock } from "@/hooks/usePaneStock"
 import { cn } from "@/lib/utils"
-import type { PaneLeaf, WorkspaceLayout } from "@/stores/layoutStore"
+import type { PaneLeaf, WorkspaceLayout } from "@/lib/layoutTypes"
 
 /** 看盘格右上角的「跟随 / 解绑」开关，只挂在 FOLLOW_PANE_KINDS 上。 */
 export default function PaneFollowToggle({

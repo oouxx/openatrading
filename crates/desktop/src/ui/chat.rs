@@ -194,7 +194,7 @@ impl ChatView {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "附件".to_string());
-            let mime = mime_for_name(&name);
+            let mime = attachment_store::guess_mime_from_name(&name).to_string();
             let is_image = mime.starts_with("image/");
             let id = self.next_attachment_id();
             self.attachments.push(ComposerAttachment {
@@ -2286,26 +2286,4 @@ impl Render for ChatView {
                     )
             })
     }
-}
-
-fn mime_for_name(name: &str) -> String {
-    let guessed = attachment_store::guess_mime_from_name(name);
-    if guessed != "application/octet-stream" {
-        return guessed.to_string();
-    }
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "svg" => "image/svg+xml",
-        "ico" => "image/x-icon",
-        "tif" | "tiff" => "image/tiff",
-        "md" => "text/markdown",
-        "txt" => "text/plain",
-        "json" => "application/json",
-        "csv" => "text/csv",
-        _ => "application/octet-stream",
-    }
-    .to_string()
 }

@@ -21,7 +21,6 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-chrono = { workspace = true }
 dotenvy = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 anyhow = { workspace = true }

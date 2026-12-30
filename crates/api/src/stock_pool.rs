@@ -5,7 +5,7 @@
 
 use ahash::AHashMap;
 use anyhow::Result;
-use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, TimeZone, Weekday};
+use chrono::{Datelike, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use crate::eastmoney::{
     BrokenBoardStock, EastmoneyClient, LimitDownStock, LimitUpStock, StrongStock,
@@ -391,9 +391,7 @@ pub(crate) fn seal_time_ts(date: &str, time: Option<&str>) -> i64 {
     let Ok(time) = NaiveTime::parse_from_str(time, "%H:%M:%S") else {
         return 0;
     };
-    let Some(offset) = FixedOffset::east_opt(8 * 3600) else {
-        return 0;
-    };
+    let offset = crate::utils::beijing_offset();
     offset
         .from_local_datetime(&date.and_time(time))
         .single()

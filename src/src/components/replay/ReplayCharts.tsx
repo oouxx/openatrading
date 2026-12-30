@@ -1,3 +1,4 @@
+import { formatRatioPct } from "@/lib/format"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { chartColors, withAlpha } from "@/lib/chartColors"
 import { useUiStore } from "@/stores/ui"
@@ -5,7 +6,6 @@ import {
   BUCKET_COUNT,
   TRADING_MINUTES,
   clamp,
-  formatPct,
   formatTradingMinute,
   type IndexPoint,
   type RotationData,
@@ -149,7 +149,7 @@ export function IndexMiniChart({
             />
             {item.label}
             <span className="font-number text-primary ml-0.5">
-              {item.active ? formatPct(item.active.pct / 100) : "—"}
+              {item.active ? formatRatioPct(item.active.pct / 100) : "—"}
             </span>
           </span>
         ))}
@@ -327,7 +327,7 @@ export function RotationHeatmap({
         >
           <div className="text-primary font-medium">{hoverRow.name}</div>
           <div className="font-number text-secondary">
-            {formatTradingMinute(hoverCell.minute)} · {formatPct(hoverCell.pcp)} · {hoverCell.count}{" "}
+            {formatTradingMinute(hoverCell.minute)} · {formatRatioPct(hoverCell.pcp)} · {hoverCell.count}{" "}
             次
           </div>
         </div>

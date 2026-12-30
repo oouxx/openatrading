@@ -24,18 +24,8 @@ pub fn find_session_file(id: &str) -> Option<std::path::PathBuf> {
     openatrading_core::llm::find_session_file_by_id(&dir.to_string_lossy(), id)
         .map(std::path::PathBuf::from)
 }
-
-#[derive(Serialize)]
-pub struct AiRoleItem {
-    pub name: String,
-    pub display_name: String,
-}
-
 pub async fn get_ai_commands() -> Json<Vec<CommandSpec>> {
-    let data = crate::handlers::get_ai_commands_data()
-        .await
-        .unwrap_or_default();
-    Json(serde_json::from_value(data).unwrap_or_default())
+    Json(get_ai_commands_inner().await)
 }
 
 /// GET /api/agent/settings — pi-rs default provider/model/thinking level.
@@ -329,13 +319,13 @@ pub struct ToolResponse {
 }
 
 pub async fn get_skills(State(_state): State<Arc<AppState>>) -> Json<Vec<SkillEntry>> {
-    Json(openatrading_core::skills::list_skill_entries())
+    Json(crate::handlers::get_skills_data())
 }
 
 pub async fn get_tools(State(state): State<Arc<AppState>>) -> Json<Vec<ToolResponse>> {
-    let registry = &state.ctx.tool_registry;
-    let tools = registry
-        .load()
+    let tools = state
+        .ctx
+        .tool_registry
         .all_tools()
         .iter()
         .map(|t| ToolResponse {
@@ -358,18 +348,17 @@ pub async fn save_skill(
         )
             .into_response();
     }
-    if let Err(e) = openatrading_core::skills::install_skill(&req) {
-        openatrading_core::log::error!("failed to save skill: {e}");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "failed to save skill"})),
-        )
-            .into_response();
+    match crate::handlers::save_skill_data(req) {
+        Ok(saved) => (StatusCode::OK, Json(Some(saved))).into_response(),
+        Err(e) => {
+            openatrading_core::log::error!("failed to save skill: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "failed to save skill"})),
+            )
+                .into_response()
+        }
     }
-    let saved = openatrading_core::skills::list_skill_entries()
-        .into_iter()
-        .find(|s| s.name == req.name);
-    (StatusCode::OK, Json(saved)).into_response()
 }
 
 /// DELETE /api/skills/:name — delete a skill
@@ -377,7 +366,7 @@ pub async fn delete_skill(
     State(_state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    match openatrading_core::skills::uninstall_skill(&name) {
+    match crate::handlers::delete_skill_data(&name) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
             openatrading_core::log::error!("failed to delete skill '{name}': {e}");
@@ -449,10 +438,7 @@ pub async fn run_session_slash_command(
 
 /// GET /api/ai/sessions — list all saved sessions
 pub async fn list_sessions(State(state): State<Arc<AppState>>) -> Json<Vec<serde_json::Value>> {
-    let data = crate::handlers::list_sessions_data(&state)
-        .await
-        .unwrap_or_default();
-    Json(serde_json::from_value(data).unwrap_or_default())
+    Json(list_sessions_inner(&state).await)
 }
 
 #[derive(Serialize)]
@@ -698,14 +684,18 @@ pub async fn get_session_messages(
     axum::extract::Path(id): axum::extract::Path<String>,
     State(_state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<SessionMessage>>, StatusCode> {
-    // File parsing is synchronous; offload it so we don't stall the executor.
-    // On panic (e.g. a corrupt session file that fails `SessionManager::open`),
-    // surface it in the logs rather than silently swallowing it.
+    Ok(Json(session_messages(&id).await))
+}
+
+/// 读一个会话的历史消息。文件解析是同步的，放到 blocking 线程池；解析失败
+/// （例如损坏的会话文件让 `SessionManager::open` panic）只记日志，返回空列表。
+pub async fn session_messages(id: &str) -> Vec<SessionMessage> {
+    let id = id.to_string();
     match tokio::task::spawn_blocking(move || read_messages_from_disk(&id)).await {
-        Ok(messages) => Ok(Json(messages_to_session_messages_cached(&messages))),
+        Ok(messages) => messages_to_session_messages_cached(&messages),
         Err(join_err) => {
             openatrading_core::log::error!("get_session_messages: read task failed: {join_err}");
-            Ok(Json(Vec::new()))
+            Vec::new()
         }
     }
 }
@@ -726,66 +716,16 @@ pub struct RenameSessionRequest {
 }
 
 /// PATCH /api/ai/sessions/:id — rename a session
-///
-/// Updates the session name in the JSONL file header. Returns 204 on success,
-/// 404 if the session file does not exist, 500 on I/O error.
 pub async fn rename_session(
-    axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Json(req): axum::Json<RenameSessionRequest>,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameSessionRequest>,
 ) -> StatusCode {
-    let Some(path) = find_session_file(&id) else {
-        return StatusCode::NOT_FOUND;
-    };
-    if !path.exists() {
-        return StatusCode::NOT_FOUND;
-    }
-
-    let content = match std::fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(e) => {
-            openatrading_core::log::error!("rename_session: read error: {e}");
-            return StatusCode::INTERNAL_SERVER_ERROR;
-        }
-    };
-
-    let mut lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return StatusCode::NOT_FOUND;
-    }
-
-    // Parse the header line (first line) and update the name field.
-    let header: serde_json::Value = match serde_json::from_str(lines[0]) {
-        Ok(v) => v,
-        Err(e) => {
-            openatrading_core::log::error!("rename_session: parse header error: {e}");
-            return StatusCode::INTERNAL_SERVER_ERROR;
-        }
-    };
-
-    let mut header = match header.as_object() {
-        Some(obj) => obj.clone(),
-        None => {
-            openatrading_core::log::error!("rename_session: header is not an object");
-            return StatusCode::INTERNAL_SERVER_ERROR;
-        }
-    };
-
-    header.insert("name".to_string(), serde_json::Value::String(req.name));
-
-    let new_header = match serde_json::to_string(&header) {
-        Ok(s) => s,
-        Err(e) => {
-            openatrading_core::log::error!("rename_session: serialize error: {e}");
-            return StatusCode::INTERNAL_SERVER_ERROR;
-        }
-    };
-
-    lines[0] = &new_header;
-
-    match std::fs::write(&path, lines.join("\n")) {
-        Ok(()) => StatusCode::NO_CONTENT,
-        Err(e) => {
-            openatrading_core::log::error!("rename_session: write error: {e}");
+    match crate::handlers::rename_session_data(&state, &id, &req.name).await {
+        Ok(_) => StatusCode::NO_CONTENT,
+        Err(error) if error == "not found" => StatusCode::NOT_FOUND,
+        Err(error) => {
+            openatrading_core::log::error!("rename_session: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         }
     }
@@ -802,58 +742,10 @@ pub async fn rename_session(
 pub async fn get_tool_result(
     axum::extract::Path((session_id, tool_call_id)): axum::extract::Path<(String, String)>,
 ) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
-    get_tool_result_data(&session_id, &tool_call_id)
+    crate::handlers::get_tool_result_data(&session_id, &tool_call_id)
+        .await
         .map(axum::Json)
         .map_err(|_| axum::http::StatusCode::NOT_FOUND)
-}
-
-/// Data-layer variant shared by the HTTP handler and the desktop dispatch.
-pub fn get_tool_result_data(
-    session_id: &str,
-    tool_call_id: &str,
-) -> Result<serde_json::Value, String> {
-    let Some(path) = find_session_file(session_id) else {
-        return Err("session not found".to_string());
-    };
-
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return Err("session not found".to_string());
-    };
-
-    // Scan the JSONL file for the matching tool result message
-    for line in content.lines().skip(1) {
-        if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
-            if entry.get("type").and_then(|v| v.as_str()) != Some("message") {
-                continue;
-            }
-            if let Some(msg) = entry.get("message") {
-                if msg.get("role").and_then(|v| v.as_str()) != Some("toolResult") {
-                    continue;
-                }
-                if msg.get("tool_call_id").and_then(|v| v.as_str()) != Some(tool_call_id) {
-                    continue;
-                }
-                // Found the matching tool result — extract the text content
-                let text: String = msg
-                    .get("content")
-                    .and_then(|v| v.as_array())
-                    .map(|blocks| {
-                        blocks
-                            .iter()
-                            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
-                return Ok(serde_json::json!({
-                    "tool_call_id": tool_call_id,
-                    "content": text,
-                }));
-            }
-        }
-    }
-
-    Err("tool result not found".to_string())
 }
 
 // ── Inner functions shared with desktop ───────────────────────────────────

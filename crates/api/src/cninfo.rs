@@ -4,7 +4,7 @@
 //! 时间、详情链接与 PDF 链接。接口来自巨潮资讯公开页面，不需要登录。
 
 use anyhow::{bail, ensure, Context, Result};
-use chrono::{DateTime, Duration, FixedOffset, Utc};
+use chrono::{DateTime, Duration, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,7 +12,7 @@ use std::fmt;
 use std::str::FromStr;
 use url::form_urlencoded;
 
-use crate::utils::{beijing_now, compact_date};
+use crate::utils::{beijing_now, build_http_client, compact_date};
 
 const QUERY_URL: &str = "https://www.cninfo.com.cn/new/hisAnnouncement/query";
 const DETAIL_URL: &str = "https://www.cninfo.com.cn/new/disclosure/detail";
@@ -348,13 +348,11 @@ impl CninfoClient {
     /// Panics if the reqwest client cannot be built (should never happen).
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
-                .user_agent(
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
-                     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-                )
-                .build()
-                .unwrap_or_else(|error| panic!("failed to build reqwest client: {error}")),
+            client: build_http_client(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+                 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                None,
+            ),
         }
     }
 
@@ -564,9 +562,7 @@ fn parse_announcement(row: CninfoRow) -> Announcement {
 }
 
 fn format_cninfo_time(timestamp_ms: i64) -> String {
-    let Some(offset) = FixedOffset::east_opt(8 * 3600) else {
-        return timestamp_ms.to_string();
-    };
+    let offset = crate::utils::beijing_offset();
     let Some(time) = DateTime::<Utc>::from_timestamp_millis(timestamp_ms) else {
         return timestamp_ms.to_string();
     };

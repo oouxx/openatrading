@@ -151,7 +151,7 @@ pub(super) async fn register_builtin(hub: &AutomationHub, config: CronConfig) ->
 
 /// 盘中每 10 分钟落一次当天事件，防止收盘任务失败丢数据。
 async fn run_replay_intraday(ctx: &AppContext) -> Result<()> {
-    let now = crate::utils::time::beijing_now();
+    let now = crate::api::utils::beijing_now();
     let open = chrono::NaiveTime::from_hms_opt(9, 30, 0)
         .unwrap_or_else(|| panic!("09:30:00 is a valid time"));
     let finalize_at = chrono::NaiveTime::from_hms_opt(15, 5, 0)
@@ -243,7 +243,7 @@ async fn run_collection(ctx: &AppContext) -> Result<()> {
     }
 
     let summary = CollectSummary {
-        timestamp: crate::utils::time::beijing_now().naive_local(),
+        timestamp: crate::api::utils::beijing_now().naive_local(),
         sources,
         snapshot_count,
     };
@@ -311,8 +311,7 @@ pub async fn run_news_push(api: &ApiClient, social: &dyn NotificationSender) -> 
         return Ok(());
     }
 
-    let beijing_tz =
-        chrono::FixedOffset::east_opt(8 * 3600).unwrap_or_else(|| panic!("invalid UTC+8 offset"));
+    let beijing_tz = crate::api::utils::beijing_offset();
     for item in &important {
         let title = item.title.as_deref().unwrap_or("");
         let brief = item.brief.as_deref().unwrap_or("");

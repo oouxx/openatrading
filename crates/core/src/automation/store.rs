@@ -59,8 +59,7 @@ impl AutomationStore {
     /// # Errors
     /// 数据库无法打开或建表失败时返回错误。
     pub fn open(db_path: &Path) -> Result<Self> {
-        let conn = Connection::open(db_path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        let conn = crate::utils::db::open_connection(db_path)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS automations (
                 id TEXT PRIMARY KEY,
@@ -532,9 +531,7 @@ impl AutomationStore {
     }
 
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
-        self.conn
-            .lock()
-            .map_err(|e| anyhow::anyhow!("automation store mutex poisoned: {e}"))
+        crate::utils::db::lock_conn(&self.conn)
     }
 }
 

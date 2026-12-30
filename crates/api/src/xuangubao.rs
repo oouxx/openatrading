@@ -1,14 +1,9 @@
 use anyhow::{Context, Result};
-use chrono::{Datelike, FixedOffset};
+use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 
-use crate::utils::to_yahoo_symbol;
-
-/// UTC+8 Beijing time — all A-share market clock calculations should use this.
-fn beijing_tz() -> FixedOffset {
-    FixedOffset::east_opt(8 * 3600).unwrap_or_else(|| panic!("8*3600 is a valid offset"))
-}
+use crate::utils::{build_http_client, to_yahoo_symbol, BROWSER_USER_AGENT};
 
 /// Convert f64 to i64, rounding to nearest integer.
 /// Timestamps from the API are always whole numbers.
@@ -46,18 +41,8 @@ fn dedup_events_by_id(events: &mut Vec<PlateOrStockAbnormalEvent>) {
 /// 接口（实时/K 线/分时/股票池/板块/资金流）一起挂掉。短域名是现在唯一可用的入口。
 const BASE_URL: &str = "https://flash-api.xuangubao.cn/api";
 const MARKET_BASE_URL: &str = "https://api-ddc-wscn.xuangubao.cn";
-const PLATE_INDEX_TYPE: &str = "1";
-const PLATE_INDEX_DATA_TYPE: &str = "2";
-
 /// 前端按 200 个标的拆分资金流批量请求，避免 URL 过长和单次响应过大。
 const FUND_FLOW_BATCH_SIZE: usize = 200;
-/// 前端按 200 个标的拆分股票指标批量请求。
-const STOCK_DATA_BATCH_SIZE: usize = 200;
-/// 前端按 200 个标的拆分股票标签批量请求。
-const STOCK_LABEL_BATCH_SIZE: usize = 200;
-const PLATE_SUMMARY_BATCH_SIZE: usize = 200;
-/// `/plate/incdec` 不带 `limit` 时上游返回空集合，因此未显式传时用这个上限。
-const DEFAULT_PLATE_INCDEC_LIMIT: usize = 50;
 /// 选股宝日线接口单次最多返回 5 个标的；多传的标的不会报错，而是被**静默丢弃**。
 /// 请求端必须自己分片，否则依赖「全部标的都有数据」的下游（如区间收益回放）
 /// 会拿不到部分持仓的收盘价，退化成按成本价估值。
@@ -81,19 +66,6 @@ pub struct SurgeReason {
     pub stock_reason: String,
     pub related_plates: Vec<PlateReason>,
 }
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct LimitTimelineItem {
-    pub timestamp: i64,
-    pub status: i32,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct LimitTimeline {
-    pub items: Vec<LimitTimelineItem>,
-}
-
-// ─── 板块异动数据 ───────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct RelatedStock {
@@ -161,30 +133,7 @@ pub struct BkjInfo {
     pub name: String,
 }
 
-/*
-      "BkYiDongType": 1,
-      "BkjInfo": {
-        "Id": "56_044_969",
-        "Name": "数字人民币"
-      },
-      "CreatedAt": 1_775_797_961,
-      "UpdatedAt": 1_775_798_032
-
-
-*/
-#[derive(Debug, Deserialize, Clone)]
-pub struct ApiResponse<T> {
-    pub code: i32,
-    pub message: String,
-    pub data: T,
-}
-
-/// 股票池（涨停/跌停/强势/昨日涨停）中的一行。
-///
-/// 上游 `pool/detail` 有两套字段：不带 `date` 的「当日快照」带 `stock_type`，
-/// 带 `date` 的「历史快照」没有 `stock_type` 但多一个 `prev_close_price`。
-/// 因此除 `symbol`/`stock_chi_name` 外的字段一律 `#[serde(default)]`，
-/// 避免上游漏字段时整池反序列化失败。
+/// 股票池（涨停/跌停/强势/昨日涨停）中的一行，由东财 + 同花顺数据映射而来。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Stock {
     pub symbol: String,
@@ -202,31 +151,15 @@ pub struct Stock {
     #[serde(default)]
     pub break_limit_up_times: u32,
     #[serde(default)]
-    pub first_break_limit_up: i64,
-    #[serde(default)]
-    pub last_break_limit_up: i64,
-    #[serde(default)]
     pub limit_down_days: u32,
-    #[serde(default)]
-    pub first_limit_down: i64,
     #[serde(default)]
     pub last_limit_down: i64,
     #[serde(default)]
     pub break_limit_down_times: u32,
     #[serde(default)]
-    pub first_break_limit_down: i64,
-    #[serde(default)]
-    pub last_break_limit_down: i64,
-    #[serde(default)]
     pub yesterday_first_limit_up: i64,
     #[serde(default)]
-    pub yesterday_last_limit_up: i64,
-    #[serde(default)]
-    pub yesterday_break_limit_up_times: u32,
-    #[serde(default)]
     pub yesterday_limit_up_days: u32,
-    #[serde(default)]
-    pub yesterday_limit_down_days: u32,
     #[serde(default)]
     pub non_restricted_capital: f64,
     #[serde(default)]
@@ -236,45 +169,13 @@ pub struct Stock {
     #[serde(default)]
     pub volume_bias_ratio: f64,
     #[serde(default)]
-    pub buy_lock_volume_ratio: f64,
-    #[serde(default)]
-    pub sell_lock_volume_ratio: f64,
-    /// 只有不带 `date` 的当日快照才有该字段。
-    #[serde(default)]
-    pub stock_type: i32,
-    #[serde(default)]
-    pub is_new_stock: bool,
-    #[serde(default)]
-    pub issue_price: f64,
-    #[serde(default)]
-    pub listed_date: i64,
-    /// 涨停当日的昨收价，只有带 `date` 的历史快照才有该字段。
-    #[serde(default)]
-    pub prev_close_price: f64,
-    #[serde(default)]
     pub surge_reason: Option<SurgeReason>,
-    #[serde(default)]
-    pub limit_timeline: Option<LimitTimeline>,
-    #[serde(default)]
-    pub mtm: f64,
     /// 「M 天 N 板」里的 N；上游在无连板概念时会给 -1，故用有符号类型。
     #[serde(default)]
     pub m_days_n_boards_boards: i32,
     /// 「M 天 N 板」里的 M；上游在无连板概念时会给 -1（曾导致 `u32` 反序列化失败 → 接口 500）。
     #[serde(default)]
     pub m_days_n_boards_days: i32,
-    #[serde(default)]
-    pub nearly_new_acc_pcp: f64,
-    #[serde(default)]
-    pub nearly_new_break_days: u32,
-    #[serde(default)]
-    pub new_stock_acc_pcp: f64,
-    #[serde(default)]
-    pub new_stock_break_limit_up: u32,
-    #[serde(default)]
-    pub new_stock_limit_up_days: u32,
-    #[serde(default)]
-    pub new_stock_limit_up_price_before_broken: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,40 +246,6 @@ pub struct MarketPcpDistribution {
     pub total_count: u32,
     pub timestamp: i64,
 }
-
-/// 题材摘要。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateSummary {
-    pub plate_id: i64,
-    pub plate_name: String,
-    #[serde(default)]
-    pub core_avg_pcp: Option<f64>,
-    #[serde(default)]
-    pub fund_flow: Option<f64>,
-    #[serde(default)]
-    pub rise_count: u32,
-    #[serde(default)]
-    pub fall_count: u32,
-    #[serde(default)]
-    pub stay_count: u32,
-    #[serde(default)]
-    pub limit_up_count: u32,
-    #[serde(default)]
-    pub core_avg_pcp_rank: Option<i32>,
-    #[serde(default)]
-    pub core_avg_pcp_rank_change: Option<i32>,
-    #[serde(default)]
-    pub top_n_stocks: PlateLeaderStocks,
-    #[serde(default)]
-    pub bottom_n_stocks: PlateLeaderStocks,
-    #[serde(default, rename = "jinrilongtou")]
-    pub today_leaders: Option<Vec<String>>,
-    #[serde(default, rename = "renqilongtou")]
-    pub popular_leaders: Option<Vec<String>>,
-    #[serde(default, rename = "hangyelongtou")]
-    pub industry_leaders: Option<Vec<String>>,
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlateLeaderStocks {
     #[serde(default)]
@@ -396,32 +263,6 @@ pub struct PlateLeaderStock {
     #[serde(default)]
     pub price_change: Option<f64>,
 }
-
-/// 按涨幅分组的板块排行。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlateRankings {
-    pub gainers: Vec<PlateSummary>,
-    pub losers: Vec<PlateSummary>,
-}
-
-/// 题材涨跌榜使用的上游类型编码。
-///
-/// 文档只确认前端使用 `1`、`2`，没有给出稳定的“上涨/下跌”语义，因此不要自行推断。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlateIncdecType {
-    One,
-    Two,
-}
-
-impl PlateIncdecType {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::One => "1",
-            Self::Two => "2",
-        }
-    }
-}
-
 /// 板块涨跌幅榜分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlateRankType {
@@ -442,161 +283,6 @@ impl PlateRankType {
         }
     }
 }
-
-/// 题材涨跌榜中的代表股。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateMoverStock {
-    pub symbol: String,
-    pub name: String,
-    #[serde(default)]
-    pub mtm: Option<f64>,
-}
-
-/// 题材涨跌榜条目。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateMover {
-    pub plate_id: i64,
-    pub plate_name: String,
-    pub pcp: f64,
-    #[serde(default)]
-    pub stocks: Vec<PlateMoverStock>,
-}
-
-/// 题材指数历史 K 线。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateIndexCandle {
-    #[serde(rename = "date_time")]
-    pub timestamp: i64,
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
-    pub close: f64,
-}
-
-/// 题材指数分时点。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateIndexPoint {
-    #[serde(rename = "time")]
-    pub timestamp: i64,
-    pub index: f64,
-}
-
-/// 题材指数分时序列。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateIndexRealtime {
-    pub prev_close: f64,
-    pub items: Vec<PlateIndexPoint>,
-}
-
-/// 题材成分股。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlateStock {
-    pub symbol: String,
-    #[serde(default)]
-    pub core_flag: Option<i32>,
-    #[serde(default)]
-    pub desc: String,
-    #[serde(default)]
-    pub desc_url: Option<String>,
-    #[serde(default)]
-    pub industrial_chain_id: Option<i64>,
-    #[serde(default)]
-    pub is_new: bool,
-    #[serde(default)]
-    pub need_pay: bool,
-}
-
-/// 题材产业链。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlateIndustrialChain {
-    pub id: i64,
-    pub name: String,
-    #[serde(default)]
-    pub order: i32,
-    #[serde(default)]
-    pub stocks: Vec<String>,
-    #[serde(default)]
-    pub stock_premium_infos: Vec<PlateStock>,
-}
-
-/// 题材常见问题。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlateQuestionAnswer {
-    #[serde(default)]
-    pub question: String,
-    #[serde(default)]
-    pub html_answer: String,
-}
-
-/// 题材子集。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateSubset {
-    pub plate_id: i64,
-    pub plate_name: String,
-}
-
-/// 题材详情及成分股。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlateDetail {
-    pub id: i64,
-    pub name: String,
-    #[serde(default)]
-    pub desc: String,
-    #[serde(default)]
-    pub avg_pcp: Option<f64>,
-    #[serde(default)]
-    pub core_avg_pcp: Option<f64>,
-    /// 上游返回的题材资金流数值；公开文档没有给出单位。
-    #[serde(default)]
-    pub fund_flow: Option<f64>,
-    #[serde(default)]
-    pub rise_count: u32,
-    #[serde(default)]
-    pub fall_count: u32,
-    #[serde(default)]
-    pub stay_count: u32,
-    #[serde(default)]
-    pub core_stocks_count: u32,
-    #[serde(default)]
-    pub stocks: Vec<PlateStock>,
-    #[serde(default)]
-    pub industrial_chains: Vec<PlateIndustrialChain>,
-    #[serde(default)]
-    pub allow_comment: bool,
-    #[serde(default)]
-    pub create_name: String,
-    #[serde(default)]
-    pub display_after_at: i64,
-    #[serde(default)]
-    pub hang_ye_long_tou_stocks_count: u32,
-    #[serde(default)]
-    pub has_north: i32,
-    #[serde(default)]
-    pub hide: bool,
-    #[serde(default)]
-    pub is_fav: bool,
-    #[serde(default)]
-    pub need_pay: bool,
-    #[serde(default)]
-    pub premium_desc: String,
-    #[serde(default)]
-    pub question_answers: Vec<PlateQuestionAnswer>,
-    #[serde(default)]
-    pub seo_desc: String,
-    #[serde(default)]
-    pub seo_keywords: String,
-    #[serde(default)]
-    pub seo_title: String,
-    #[serde(default)]
-    pub sub_sets: Option<Vec<PlateSubset>>,
-    #[serde(default)]
-    pub subject_id: i64,
-    #[serde(default)]
-    pub update_name: String,
-    #[serde(default)]
-    pub whether_display_plate_stock_portfolio: bool,
-}
-
 /// 单个标的单个交易日的资金流。
 ///
 /// 上游返回 20 列紧凑数组。文档只稳定定义了标的、交易日、中间指标区和末列时间戳；
@@ -729,10 +415,6 @@ pub enum ApiField {
     CirculationShares,
     /// 总股本
     TotalShares,
-    /// 板块核心涨幅
-    CoreAvgPcp,
-    /// 板块名称
-    PlateName,
 }
 
 impl ApiField {
@@ -772,8 +454,6 @@ impl ApiField {
             Self::VolumeRatio => "volume_ratio",
             Self::CirculationShares => "circulation_shares",
             Self::TotalShares => "total_shares",
-            Self::CoreAvgPcp => "core_avg_pcp",
-            Self::PlateName => "plate_name",
         }
     }
 
@@ -921,153 +601,6 @@ fn parse_market_pcp_distribution(resp: &serde_json::Value) -> Result<MarketPcpDi
 
     Ok(distribution)
 }
-
-fn parse_plate_summaries(resp: &serde_json::Value) -> Result<Vec<PlateSummary>> {
-    ensure_api_success(resp, "题材摘要查询")?;
-    let data = resp["data"]
-        .as_object()
-        .context("题材摘要响应缺少 data 对象")?;
-
-    // api-ddc 的 /plate/data 返回 `data.fields` + `data.snapshot.<plate_id>`
-    // 的列式结构，需要按 fields 把每一行还原成对象再反序列化。
-    if let (Some(fields), Some(snapshot)) = (
-        data.get("fields").and_then(serde_json::Value::as_array),
-        data.get("snapshot").and_then(serde_json::Value::as_object),
-    ) {
-        let field_names: Vec<&str> = fields
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        let mut summaries = Vec::with_capacity(snapshot.len());
-        for (plate_id, row) in snapshot {
-            let row = row
-                .as_array()
-                .with_context(|| format!("题材摘要 snapshot.{plate_id} 不是数组"))?;
-            let mut object = serde_json::Map::with_capacity(field_names.len());
-            for (name, value) in field_names.iter().zip(row) {
-                object.insert((*name).to_string(), value.clone());
-            }
-            let mut value = serde_json::Value::Object(object);
-            drop_null_fields(&mut value);
-            let summary = serde_json::from_value(value)
-                .with_context(|| format!("题材摘要 snapshot.{plate_id} 字段格式异常"))?;
-            summaries.push(summary);
-        }
-        return Ok(summaries);
-    }
-
-    // 老 flash-api 形态：data 直接是 `{plate_id: {...}}` 映射。
-    data.iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "fields" | "snapshot"))
-        .map(|(_, value)| serde_json::from_value(value.clone()).context("题材摘要字段格式异常"))
-        .collect()
-}
-
-fn parse_plate_rank_ids(resp: &serde_json::Value) -> Result<Vec<i64>> {
-    ensure_api_success(resp, "板块排行榜查询")?;
-    if let Some(ids) = resp["data"].as_array() {
-        return ids
-            .iter()
-            .map(|value| value.as_i64().context("板块排行榜 ID 不是整数"))
-            .collect();
-    }
-    // api-ddc 的 /plate/rank 返回 `{top_result: [...], bottom_result: [...]}`，
-    // 每项是带 plate_id 的对象；旧 flash-api 直接返回 ID 数组。
-    let data = resp["data"]
-        .as_object()
-        .context("板块排行榜响应缺少 data 对象")?;
-    let mut ids = Vec::new();
-    for key in ["top_result", "bottom_result"] {
-        let Some(items) = data.get(key).and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-        for item in items {
-            let id = item
-                .as_i64()
-                .or_else(|| item.get("plate_id").and_then(serde_json::Value::as_i64))
-                .context("板块排行榜 ID 不是整数")?;
-            ids.push(id);
-        }
-    }
-    Ok(ids)
-}
-
-fn parse_plate_incdec(resp: &serde_json::Value) -> Result<Vec<PlateMover>> {
-    ensure_api_success(resp, "题材涨跌榜查询")?;
-    let items = resp["data"]["items"]
-        .as_array()
-        .context("题材涨跌榜响应缺少 data.items 数组")?;
-    items
-        .iter()
-        .map(|value| serde_json::from_value(value.clone()).context("题材涨跌榜字段格式异常"))
-        .collect()
-}
-
-fn parse_plate_index_history(resp: &serde_json::Value) -> Result<Vec<PlateIndexCandle>> {
-    ensure_api_success(resp, "题材指数历史查询")?;
-    let data = resp["data"]
-        .as_array()
-        .context("题材指数历史响应缺少 data 数组")?;
-    data.iter()
-        .map(|value| serde_json::from_value(value.clone()).context("题材指数历史字段格式异常"))
-        .collect()
-}
-
-fn parse_plate_index_realtime(resp: &serde_json::Value) -> Result<PlateIndexRealtime> {
-    ensure_api_success(resp, "题材指数分时查询")?;
-    let data = resp["data"]
-        .as_object()
-        .context("题材指数分时响应缺少 data 对象")?;
-    let prev_close = data
-        .get("prev_close_idx")
-        .and_then(serde_json::Value::as_f64)
-        .context("题材指数分时响应缺少 prev_close_idx")?;
-    let items = data
-        .get("items")
-        .and_then(serde_json::Value::as_array)
-        .context("题材指数分时响应缺少 data.items 数组")?
-        .iter()
-        .map(|value| serde_json::from_value(value.clone()).context("题材指数分时字段格式异常"))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(PlateIndexRealtime { prev_close, items })
-}
-
-/// 递归删除 JSON 对象里的 null 字段。
-///
-/// 上游的空集合 / 空串有时序列化成 `null`（例如 `question_answers`、`sub_sets`）。
-/// `#[serde(default)]` 只处理"字段缺失"，遇到显式 null 仍会反序列化失败；把 null
-/// 摘掉正好等价于"这个字段没给"，对 `Option<T>` 也是同一个结果。
-fn drop_null_fields(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            map.retain(|_, item| !item.is_null());
-            for item in map.values_mut() {
-                drop_null_fields(item);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items.iter_mut() {
-                drop_null_fields(item);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn parse_plate_detail(resp: &serde_json::Value) -> Result<PlateDetail> {
-    ensure_api_success(resp, "题材详情查询")?;
-    let data = resp.get("data").context("题材详情响应缺少 data")?;
-    // 上游把"空"写成 null（`"question_answers": null`），而 `#[serde(default)]`
-    // 只在字段**缺失**时生效，显式 null 会直接报 `invalid type: null, expected
-    // a sequence`——电子鼻这类新题材的详情整页因此 500。
-    // 先递归删掉 null 字段，让 default 按设计生效（Option 字段删掉后同样是 None）。
-    let mut data = data.clone();
-    drop_null_fields(&mut data);
-    // 把 serde 的具体原因带出来：上游字段一漂移，接口错误里就能直接看到是哪个字段，
-    // 不用再回来加日志重跑。
-    serde_json::from_value(data).map_err(|e| anyhow::anyhow!("题材详情字段格式异常: {e}"))
-}
-
 fn parse_fund_flow_number(value: &serde_json::Value, column: usize) -> Result<f64> {
     value
         .as_f64()
@@ -1144,68 +677,6 @@ fn parse_fund_flow_batch(
 
     Ok(result)
 }
-
-fn parse_stock_data(resp: &serde_json::Value) -> Result<ahash::AHashMap<String, StockMetrics>> {
-    ensure_api_success(resp, "股票指标查询")?;
-    let data = resp["data"]
-        .as_object()
-        .context("股票指标响应缺少 data 对象")?;
-    data.iter()
-        .map(|(symbol, value)| {
-            let metrics: StockMetrics = serde_json::from_value(value.clone())
-                .with_context(|| format!("股票指标 {symbol} 字段格式异常"))?;
-            Ok((symbol.clone(), metrics))
-        })
-        .collect()
-}
-
-fn parse_stock_labels(
-    resp: &serde_json::Value,
-) -> Result<ahash::AHashMap<String, Vec<StockLabel>>> {
-    ensure_api_success(resp, "股票标签查询")?;
-    let data = resp["data"]
-        .as_object()
-        .context("股票标签响应缺少 data 对象")?;
-    data.iter()
-        .map(|(symbol, value)| {
-            if value.is_null() {
-                return Ok((symbol.clone(), Vec::new()));
-            }
-            let labels = value
-                .as_array()
-                .with_context(|| format!("股票标签 {symbol} 不是数组"))?
-                .iter()
-                .map(|label| {
-                    serde_json::from_value(label.clone())
-                        .with_context(|| format!("股票标签 {symbol} 字段格式异常"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok((symbol.clone(), labels))
-        })
-        .collect()
-}
-
-/// 股票池查询的日期回退窗口（自然日，含被跳过的周末）。
-const POOL_DATE_LOOKBACK: usize = 12;
-
-/// 股票池查询候选日期：从今天（北京时间）开始按自然日向前回退，跳过周末。
-///
-/// 只跳过周末、不含节假日日历；节假日由上游返回 `data: null`，调用方继续回退即可。
-fn pool_candidate_dates() -> Vec<String> {
-    let mut date = chrono::Utc::now().with_timezone(&beijing_tz()).date_naive();
-    let mut dates = Vec::with_capacity(POOL_DATE_LOOKBACK);
-    while dates.len() < POOL_DATE_LOOKBACK {
-        if !matches!(date.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
-            dates.push(date.format("%Y-%m-%d").to_string());
-        }
-        match date.pred_opt() {
-            Some(previous) => date = previous,
-            None => break,
-        }
-    }
-    dates
-}
-
 #[derive(Clone)]
 pub struct XuanguBaoClient {
     client: reqwest::Client,
@@ -1229,11 +700,6 @@ impl XuanguBaoClient {
     pub fn new() -> Self {
         Self::with_urls(BASE_URL.to_string(), MARKET_BASE_URL.to_string())
     }
-
-    pub fn with_base_url(base_url: String) -> Self {
-        Self::with_urls(base_url, MARKET_BASE_URL.to_string())
-    }
-
     pub fn with_urls(base_url: String, market_base_url: String) -> Self {
         let client = Self::build_client();
         Self {
@@ -1245,11 +711,7 @@ impl XuanguBaoClient {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn build_client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|e| panic!("failed to build reqwest client: {e}"))
+        build_http_client(BROWSER_USER_AGENT, Some(Duration::from_secs(15)))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1283,111 +745,6 @@ impl XuanguBaoClient {
             )
         })
     }
-
-    /// 拉取某个股票池的明细。
-    ///
-    /// 上游有两条可用路径：
-    /// - `GET /pool/{pool_name}`：当日实时池，盘中秒级更新，但开盘前/休市时是空数组；
-    /// - `GET /pool/detail?pool_name=..&date=YYYY-MM-DD`：按日归档的历史快照。
-    ///
-    /// 注意 `/pool/detail` **不带** `date` 时会走服务端「默认日期」分支，该分支目前
-    /// 稳定返回 `{"code":50000,"message":"timed out"}`（10s 后失败），必须显式带日期。
-    ///
-    /// 所以先取实时池；为空或失败时再按日期向前回退到最近一个有归档的交易日。
-    async fn fetch_pool(&self, pool_name: &str) -> Result<Vec<Stock>> {
-        match self.fetch_live_pool(pool_name).await {
-            Ok(stocks) if !stocks.is_empty() => return Ok(stocks),
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!("实时股票池 {pool_name} 拉取失败，回退到历史快照: {error}");
-            }
-        }
-        self.fetch_dated_pool(pool_name).await
-    }
-
-    /// 当日实时股票池（`GET /pool/{pool_name}`）。
-    ///
-    /// # Errors
-    /// 请求失败、业务状态码异常或响应字段不符合约定时返回错误。
-    async fn fetch_live_pool(&self, pool_name: &str) -> Result<Vec<Stock>> {
-        let url = format!("{}/pool/{pool_name}", self.base_url);
-
-        let resp: ApiResponse<Option<Vec<Stock>>> =
-            self.client.get(&url).send().await?.json().await?;
-
-        anyhow::ensure!(
-            resp.code == 20000,
-            "股票池 {pool_name} 返回错误码: {} ({})",
-            resp.code,
-            resp.message
-        );
-        Ok(resp.data.unwrap_or_default())
-    }
-
-    /// 历史股票池（`GET /pool/detail?pool_name=..&date=..`），按日期向前回退。
-    ///
-    /// # Errors
-    /// 请求失败或业务状态码异常时返回错误；回退窗口内均为 `data: null` 时返回空池。
-    async fn fetch_dated_pool(&self, pool_name: &str) -> Result<Vec<Stock>> {
-        let url = format!("{}/pool/detail", self.base_url);
-
-        for date in pool_candidate_dates() {
-            let resp: ApiResponse<Option<Vec<Stock>>> = self
-                .client
-                .get(&url)
-                .query(&[("pool_name", pool_name), ("date", date.as_str())])
-                .send()
-                .await?
-                .json()
-                .await?;
-
-            anyhow::ensure!(
-                resp.code == 20000,
-                "股票池 {pool_name} @ {date} 返回错误码: {} ({})",
-                resp.code,
-                resp.message
-            );
-
-            if let Some(stocks) = resp.data {
-                return Ok(stocks);
-            }
-        }
-
-        // 回退窗口内每一天都没有数据（例如长假）：返回空池，不当作错误。
-        Ok(Vec::new())
-    }
-
-    /// Fetch limit-up stocks.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_limit_up(&self) -> Result<Vec<Stock>> {
-        self.fetch_pool("limit_up").await
-    }
-
-    /// Fetch limit-down stocks.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_limit_down(&self) -> Result<Vec<Stock>> {
-        self.fetch_pool("limit_down").await
-    }
-
-    /// Fetch yesterday's limit-up stocks.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_yesterday_limit_up(&self) -> Result<Vec<Stock>> {
-        self.fetch_pool("yesterday_limit_up").await
-    }
-    /// Fetch super stocks.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_super_stock(&self) -> Result<Vec<Stock>> {
-        self.fetch_pool("super_stock").await
-    }
-
     /// Fetch market overview data.
     ///
     /// # Errors
@@ -1473,34 +830,6 @@ impl XuanguBaoClient {
             .await
             .context("涨跌幅分布响应不是合法 JSON")?;
         parse_market_pcp_distribution(&resp)
-    }
-
-    /// Fetch intraday market overview for a specific date, returns the last (most recent) snapshot.
-    /// Generate the last `n` trading day dates (YYYY-MM-DD), skipping weekends.
-    /// Generate the last `n` trading day dates (YYYY-MM-DD), skipping weekends.
-    ///
-    /// # Panics
-    /// Panics if date underflow occurs (should never happen with current dates).
-    pub fn last_n_trading_days(n: usize) -> Vec<String> {
-        let mut dates = Vec::with_capacity(n);
-        let mut current = chrono::Utc::now().with_timezone(&beijing_tz()).date_naive();
-        // If today is a weekend, start from Friday
-        while dates.len() < n {
-            match current.weekday() {
-                chrono::Weekday::Sat | chrono::Weekday::Sun => {
-                    current = current.pred_opt().unwrap_or_else(|| {
-                        panic!("date underflow - should not happen with current dates")
-                    });
-                }
-                _ => {
-                    dates.push(current.format("%Y-%m-%d").to_string());
-                    current = current.pred_opt().unwrap_or_else(|| {
-                        panic!("date underflow - should not happen with current dates")
-                    });
-                }
-            }
-        }
-        dates
     }
 
     /// Fetch market overview for a specific date.
@@ -1664,243 +993,13 @@ impl XuanguBaoClient {
             .context("证券类型响应不是合法 JSON")?;
         parse_security_type_metadata(&symbol, &resp)
     }
-
-    /// 批量获取题材摘要。
-    ///
-    /// # Errors
-    /// 题材列表为空、请求失败、业务状态码异常或响应字段不符合约定时返回错误。
-    pub async fn fetch_plate_summaries(&self, plate_ids: &[i64]) -> Result<Vec<PlateSummary>> {
-        anyhow::ensure!(!plate_ids.is_empty(), "至少需要一个题材 ID");
-        let mut result = Vec::with_capacity(plate_ids.len());
-        for chunk in plate_ids.chunks(PLATE_SUMMARY_BATCH_SIZE) {
-            result.extend(self.fetch_plate_summaries_chunk(chunk).await?);
-        }
-        Ok(result)
-    }
-
-    async fn fetch_plate_summaries_chunk(&self, plate_ids: &[i64]) -> Result<Vec<PlateSummary>> {
-        let plates = plate_ids
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let fields = "plate_id,plate_name,fund_flow,rise_count,fall_count,stay_count,limit_up_count,core_avg_pcp,core_avg_pcp_rank,core_avg_pcp_rank_change,top_n_stocks,bottom_n_stocks";
-        let url = format!(
-            "{}/plate/data?plate_ids={plates}&fields={fields}",
-            self.market_base_url
-        );
-        let resp = self.get_json(&url, "题材摘要").await?;
-        parse_plate_summaries(&resp)
-    }
-
-    /// 获取指定分类的板块涨跌幅排名 ID。
-    ///
-    /// # Errors
-    /// 请求失败、业务状态码异常或响应字段不符合约定时返回错误。
-    pub async fn fetch_plate_rank_ids(&self, rank_type: PlateRankType) -> Result<Vec<i64>> {
-        let url = format!(
-            "{}/plate/rank?field=core_avg_pcp&type={}",
-            self.market_base_url,
-            rank_type.as_str()
-        );
-        let resp = self.get_json(&url, "板块排行榜").await?;
-        parse_plate_rank_ids(&resp)
-    }
-
-    /// 获取指定分类的板块涨跌榜，正涨幅和负涨幅分别排序。
-    ///
-    /// # Errors
-    /// `limit` 为 0、排行榜或板块摘要请求失败时返回错误。
-    pub async fn fetch_plate_rankings(
-        &self,
-        rank_type: PlateRankType,
-        limit: usize,
-    ) -> Result<PlateRankings> {
-        anyhow::ensure!(limit > 0, "板块排行数量必须大于 0");
-        let ids = self.fetch_plate_rank_ids(rank_type).await?;
-        let summaries = self.fetch_plate_summaries(&ids).await?;
-        let mut seen = std::collections::HashSet::with_capacity(summaries.len());
-        let mut ranked: Vec<PlateSummary> = summaries
-            .into_iter()
-            .filter(|summary| summary.core_avg_pcp.is_some())
-            .filter(|summary| seen.insert(summary.plate_id))
-            .collect();
-        ranked.sort_by(|left, right| {
-            right
-                .core_avg_pcp
-                .unwrap_or_default()
-                .total_cmp(&left.core_avg_pcp.unwrap_or_default())
-                .then_with(|| left.plate_id.cmp(&right.plate_id))
-        });
-        let gainers = ranked
-            .iter()
-            .filter(|summary| summary.core_avg_pcp.is_some_and(|pcp| pcp > 0.0))
-            .take(limit)
-            .cloned()
-            .collect();
-        let mut losers: Vec<PlateSummary> = ranked
-            .into_iter()
-            .filter(|summary| summary.core_avg_pcp.is_some_and(|pcp| pcp < 0.0))
-            .collect();
-        losers.sort_by(|left, right| {
-            left.core_avg_pcp
-                .unwrap_or_default()
-                .total_cmp(&right.core_avg_pcp.unwrap_or_default())
-                .then_with(|| left.plate_id.cmp(&right.plate_id))
-        });
-        losers.truncate(limit);
-        Ok(PlateRankings { gainers, losers })
-    }
-
-    /// 获取题材涨跌榜。
-    ///
-    /// `move_type` 的原生语义未公开确认，只保留文档观测到的编码。
-    ///
-    /// # Errors
-    /// `limit` 为 0、请求失败、业务状态码异常或响应字段不符合约定时返回错误。
-    pub async fn fetch_plate_incdec(
-        &self,
-        move_type: PlateIncdecType,
-        limit: Option<usize>,
-    ) -> Result<Vec<PlateMover>> {
-        if let Some(limit) = limit {
-            anyhow::ensure!(limit > 0, "题材涨跌榜数量必须大于 0");
-        }
-        // 短域名的 `/plate/incdec` 不带 `limit` 时返回 `data: {}`（老域名会按默认值
-        // 返回），所以缺省也显式给一个上限。
-        let limit = limit.unwrap_or(DEFAULT_PLATE_INCDEC_LIMIT);
-        let limit = limit.to_string();
-        let resp: serde_json::Value = self
-            .client
-            .get(format!("{}/plate/incdec", self.base_url))
-            .query(&[("move_type", move_type.as_str()), ("limit", limit.as_str())])
-            .send()
-            .await
-            .context("题材涨跌榜请求失败")?
-            .json()
-            .await
-            .context("题材涨跌榜响应不是合法 JSON")?;
-        parse_plate_incdec(&resp)
-    }
-
-    /// 获取题材指数历史 K 线。
-    ///
-    /// # Errors
-    /// `data_count` 为 0、请求失败、业务状态码异常或响应字段不符合约定时返回错误。
-    pub async fn fetch_plate_index_history(
-        &self,
-        plate_id: i64,
-        data_count: usize,
-        end_time: Option<i64>,
-    ) -> Result<Vec<PlateIndexCandle>> {
-        anyhow::ensure!(plate_id > 0, "题材 ID 必须大于 0");
-        anyhow::ensure!(data_count > 0, "题材指数 K 线数量必须大于 0");
-        let plate_id = plate_id.to_string();
-        let data_count = data_count.to_string();
-        let mut request = self
-            .client
-            .get(format!("{}/plate/index_history", self.base_url))
-            .query(&[
-                ("plate_id", plate_id.as_str()),
-                ("index_type", PLATE_INDEX_TYPE),
-                ("data_count", data_count.as_str()),
-            ]);
-        if let Some(end_time) = end_time {
-            request = request.query(&[("end_time", end_time)]);
-        }
-        let resp: serde_json::Value = request
-            .send()
-            .await
-            .context("题材指数历史请求失败")?
-            .json()
-            .await
-            .context("题材指数历史响应不是合法 JSON")?;
-        parse_plate_index_history(&resp)
-    }
-
-    /// 获取题材指数分时序列。
-    ///
-    /// # Errors
-    /// 题材 ID 非正、请求失败、业务状态码异常或响应字段不符合约定时返回错误。
-    pub async fn fetch_plate_index_realtime(&self, plate_id: i64) -> Result<PlateIndexRealtime> {
-        anyhow::ensure!(plate_id > 0, "题材 ID 必须大于 0");
-        let plate_id = plate_id.to_string();
-        let resp: serde_json::Value = self
-            .client
-            .get(format!("{}/plate/index_realtime", self.base_url))
-            .query(&[
-                ("plate_id", plate_id.as_str()),
-                ("index_type", PLATE_INDEX_TYPE),
-                ("data_type", PLATE_INDEX_DATA_TYPE),
-            ])
-            .send()
-            .await
-            .context("题材指数分时请求失败")?
-            .json()
-            .await
-            .context("题材指数分时响应不是合法 JSON")?;
-        parse_plate_index_realtime(&resp)
-    }
-
-    /// 获取题材详情、产业链与成分股。
-    ///
-    /// 该接口单次响应可能达到数百 KB；调用方应缓存结果。
-    ///
-    /// # Errors
-    /// 题材 ID 非正、请求失败、业务状态码异常或响应字段不符合约定时返回错误。
-    pub async fn fetch_plate_detail(&self, plate_id: i64) -> Result<PlateDetail> {
-        anyhow::ensure!(plate_id > 0, "题材 ID 必须大于 0");
-        let plate_id = plate_id.to_string();
-        let resp: serde_json::Value = self
-            .client
-            .get(format!("{}/plate/plate_set", self.base_url))
-            .query(&[("id", plate_id.as_str())])
-            .send()
-            .await
-            .context("题材详情请求失败")?
-            .json()
-            .await
-            .context("题材详情响应不是合法 JSON")?;
-        parse_plate_detail(&resp)
-    }
-
-    /// Fetch plate abnormal events.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_plate_abnormal(&self, count: i32) -> Result<Vec<PlateOrStockAbnormalEvent>> {
-        let types =
-            "10001,10005,10003,10007,10002,10006,10004,10008,10012,10014,10009,10010,11000,11001";
-        let url = format!(
-            "{}/event/history?count={}&types={}",
-            self.base_url, count, types
-        );
-
-        let resp: ApiResponse<Vec<PlateOrStockAbnormalEvent>> =
-            self.client.get(&url).send().await?.json().await?;
-
-        anyhow::ensure!(resp.code == 20000, "API 返回错误码: {}", resp.code);
-        Ok(resp.data)
-    }
-
-    /// `fetch_plate_abnormal` with String count — for LLM tool use
-    /// Fetch plate abnormal events as raw JSON.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_plate_abnormal_str(&self, count: &str) -> Result<serde_json::Value> {
-        let n: i32 = count.parse().unwrap_or(30);
-        let data = self.fetch_plate_abnormal(n).await?;
-        Ok(serde_json::to_value(&data).unwrap_or_default())
-    }
-
     /// Cursor-paginate to fetch ALL events for the latest trading day (09:30–15:00).
     /// Returns events sorted by `event_timestamp` ascending.
     /// Fetch a page of abnormal events.
     ///
     /// # Errors
     /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn fetch_events_page(
+    async fn fetch_events_page(
         &self,
         timestamp: i64,
         count: u32,
@@ -2010,7 +1109,7 @@ impl XuanguBaoClient {
     ///
     /// 只跳过周末，不含节假日日历；节假日会取到空数据，调用方需自行回退。
     pub fn latest_completed_trade_date() -> String {
-        let now = chrono::Utc::now().with_timezone(&beijing_tz());
+        let now = chrono::Utc::now().with_timezone(&crate::utils::beijing_offset());
         let close = chrono::NaiveTime::from_hms_opt(15, 0, 0)
             .unwrap_or_else(|| panic!("15:00:00 is a valid time"));
         let mut date = now.date_naive();
@@ -2032,33 +1131,24 @@ impl XuanguBaoClient {
             .with_context(|| format!("非法交易日: {date}"))?
             .and_hms_opt(15, 0, 0)
             .with_context(|| format!("非法收盘时间: {date}"))?;
-        Ok(naive.and_local_timezone(beijing_tz()).single().map_or_else(
-            || panic!("fixed offset always resolves to a single local time"),
-            |dt| dt.timestamp(),
-        ))
+        Ok(naive
+            .and_local_timezone(crate::utils::beijing_offset())
+            .single()
+            .map_or_else(
+                || panic!("fixed offset always resolves to a single local time"),
+                |dt| dt.timestamp(),
+            ))
     }
 
     /// 当天盘中只回放到当前时刻，收盘后回放到 15:00。
     fn effective_event_end_ts(date: &str, close_ts: i64) -> i64 {
-        let now = chrono::Utc::now().with_timezone(&beijing_tz());
+        let now = chrono::Utc::now().with_timezone(&crate::utils::beijing_offset());
         if date == now.format("%Y-%m-%d").to_string() {
             now.timestamp().min(close_ts)
         } else {
             close_ts
         }
     }
-
-    /// Unix timestamp for 15:00 on the latest completed trading day (Beijing time).
-    /// If today's market hasn't closed yet, returns the previous trading day's close.
-    ///
-    /// # Panics
-    /// Panics if the computed date is invalid (should never happen).
-    pub fn latest_trading_day_close_ts() -> i64 {
-        let date = Self::latest_completed_trade_date();
-        Self::trade_date_close_ts(&date)
-            .unwrap_or_else(|e| panic!("latest trading day close timestamp: {e}"))
-    }
-
     // ---大盘异动---------------------------------------
     /// Fetch dapan (大盘) abnormal events.
     ///
@@ -2084,8 +1174,6 @@ impl XuanguBaoClient {
 
         Ok(result)
     }
-
-    // ─── K线数据 ───────────────────────────────────────
 
     /// Fetch K-line data for a symbol.
     ///
@@ -2273,83 +1361,6 @@ impl XuanguBaoClient {
 
         Ok(result)
     }
-
-    /// 批量获取股票指标（连板数、最新涨停时间、市值、换手率等）。
-    ///
-    /// # Errors
-    /// 标的列表为空、证券代码非法、请求失败或响应字段不符合约定时返回错误。
-    pub async fn fetch_stock_data(
-        &self,
-        symbols: &[&str],
-    ) -> Result<ahash::AHashMap<String, StockMetrics>> {
-        anyhow::ensure!(!symbols.is_empty(), "至少需要一个证券代码");
-        let normalized = symbols
-            .iter()
-            .map(|symbol| to_yahoo_symbol(symbol))
-            .collect::<Result<Vec<_>>>()?;
-        let mut result = ahash::AHashMap::with_capacity(normalized.len());
-        for chunk in normalized.chunks(STOCK_DATA_BATCH_SIZE) {
-            let mut partial = self.fetch_stock_data_chunk(chunk).await?;
-            result.extend(partial.drain());
-        }
-        Ok(result)
-    }
-
-    async fn fetch_stock_data_chunk(
-        &self,
-        symbols: &[String],
-    ) -> Result<ahash::AHashMap<String, StockMetrics>> {
-        let symbols = symbols.join(",");
-        let fields = "symbol,stock_chi_name,change_percent,price,turnover_ratio,non_restricted_capital,total_capital,per,limit_up_days,last_limit_up,limit_status,nearly_new_acc_pcp";
-        let resp: serde_json::Value = self
-            .client
-            .get(format!("{}/stock/data", self.base_url))
-            .query(&[
-                ("symbols", symbols.as_str()),
-                ("fields", fields),
-                ("strict", "true"),
-            ])
-            .send()
-            .await
-            .context("股票指标请求失败")?
-            .json()
-            .await
-            .context("股票指标响应不是合法 JSON")?;
-        parse_stock_data(&resp)
-    }
-
-    /// 批量获取股票标签。
-    ///
-    /// # Errors
-    /// 标的列表为空、证券代码非法、请求失败或响应字段不符合约定时返回错误。
-    pub async fn fetch_stock_labels(
-        &self,
-        symbols: &[&str],
-    ) -> Result<ahash::AHashMap<String, Vec<StockLabel>>> {
-        anyhow::ensure!(!symbols.is_empty(), "至少需要一个证券代码");
-        let normalized = symbols
-            .iter()
-            .map(|symbol| to_yahoo_symbol(symbol))
-            .collect::<Result<Vec<_>>>()?;
-        let mut result = ahash::AHashMap::with_capacity(normalized.len());
-        for chunk in normalized.chunks(STOCK_LABEL_BATCH_SIZE) {
-            let symbols = chunk.join(",");
-            let resp: serde_json::Value = self
-                .client
-                .get(format!("{}/stock_label/labels", self.base_url))
-                .query(&[("symbols", symbols.as_str())])
-                .send()
-                .await
-                .context("股票标签请求失败")?
-                .json()
-                .await
-                .context("股票标签响应不是合法 JSON")?;
-            let mut partial = parse_stock_labels(&resp)?;
-            result.extend(partial.drain());
-        }
-        Ok(result)
-    }
-
     /// 批量获取证券最近若干交易日的资金流。
     ///
     /// 返回映射的键是规范化后的证券代码；每行中间指标保存在
@@ -2659,55 +1670,7 @@ impl XuanguBaoClient {
 
         Ok(result)
     }
-    /// Fetch plates that contain the given stock.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    /// Fetch plates that contain the given stock.
-    ///
-    /// # Panics
-    /// Panics if the `plate_id` value does not fit in `i32`.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails or the response cannot be parsed.
-    pub async fn plates_by_any_stock(&self, symbol: &str) -> Result<Vec<PlateAndReason>> {
-        let url = format!(
-            "{}/stage2/plates_by_any_stock?symbol={symbol}&fields={}",
-            self.base_url,
-            ApiField::join(&[ApiField::CoreAvgPcp, ApiField::PlateName]),
-        );
-
-        let resp: serde_json::Value = self.client.get(&url).send().await?.json().await?;
-        anyhow::ensure!(
-            resp["code"] == 20000,
-            "Plates API error: {}",
-            resp["message"]
-        );
-        let plates = resp["data"]
-            .as_object()
-            .context("missing plates data")?
-            .values()
-            .filter_map(|v| {
-                let obj = v.as_object()?;
-                Some(PlateAndReason {
-                    core_avg_pcp: obj.get("core_avg_pcp")?.as_f64()?,
-                    plate_id: i32::try_from(obj.get("plate_id")?.as_i64()?)
-                        .unwrap_or_else(|e| panic!("plate_id should fit in i32: {e}")),
-                    plate_name: obj.get("plate_name")?.as_str()?.to_string(),
-                    reason: obj
-                        .get("reason")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                })
-            })
-            .collect();
-
-        Ok(plates)
-    }
 }
-
-// ─── K线数据结构 ──────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy)]
 pub enum KlinePeriod {
@@ -2824,17 +1787,6 @@ pub struct IndexQuote {
     pub trade_status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlateAndReason {
-    pub core_avg_pcp: f64,
-    pub plate_id: i32,
-    pub plate_name: String,
-    #[serde(default)]
-    pub reason: String,
-}
-
-// ─── 行情回放 ────────────────────────────────────────────
-
 /// 某一天的完整事件批次。`reached_open` 表示分页已经覆盖到 09:30 或
 /// 确认没有更早的事件，收盘对账时用它判断数据是否完整。
 #[derive(Debug, Clone)]
@@ -2901,16 +1853,6 @@ impl From<&PlateOrStockAbnormalEvent> for ReplayEvent {
             related_stocks,
         }
     }
-}
-
-/// Paginated replay response.
-#[derive(Debug, Serialize)]
-pub struct ReplayPage {
-    pub date: String,
-    pub market_phase: String,
-    pub events: Vec<ReplayEvent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<i64>,
 }
 
 /// Aggregated view of a 5‑minute window.
@@ -3052,8 +1994,6 @@ fn unix_to_hhmm(ts: i64) -> String {
     let m = (secs_since_midnight % 3600) / 60;
     format!("{h:02}:{m:02}")
 }
-
-// ─── 指数走势（三指数并发） ──────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct IndexTrendData {
@@ -3217,111 +2157,6 @@ mod tests {
             Err(error) => error,
         }
     }
-
-    /// 依次为每个请求返回一份 JSON：第 i 个请求拿到 `bodies[i]`。
-    ///
-    /// 用 `bodies` 长度界定 accept 次数，并设截止时间，避免被测实现少发请求时挂死。
-    fn serve_json_sequence(bodies: Vec<serde_json::Value>) -> (String, JoinHandle<Vec<String>>) {
-        let listener = ok_or_panic(TcpListener::bind("127.0.0.1:0"), "bind test server");
-        let address = ok_or_panic(listener.local_addr(), "test server address");
-        let handle = thread::spawn(move || {
-            ok_or_panic(listener.set_nonblocking(true), "set nonblocking");
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            let mut requests = Vec::new();
-            while requests.len() < bodies.len() && std::time::Instant::now() < deadline {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        ok_or_panic(stream.set_nonblocking(false), "set blocking");
-                        ok_or_panic(
-                            stream.set_read_timeout(Some(Duration::from_secs(2))),
-                            "set read timeout",
-                        );
-                        let mut buffer = [0_u8; 16 * 1024];
-                        let read = ok_or_panic(stream.read(&mut buffer), "read test request");
-                        requests.push(String::from_utf8_lossy(&buffer[..read]).to_string());
-                        let body = bodies[requests.len() - 1].to_string();
-                        let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        ok_or_panic(stream.write_all(response.as_bytes()), "write test response");
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("accept test request: {error}"),
-                }
-            }
-            requests
-        });
-        (format!("http://{address}"), handle)
-    }
-
-    /// 上游 `pool/detail` 单只股票的完整字段，按「带 `date` 的历史快照」布局：
-    /// 有 `prev_close_price`、没有 `stock_type`；含 `-1` 这类哨兵值与可空字段。
-    ///
-    /// 分两段 `json!` 拼接：单个 `json!` 描述 42 个字段会撞上宏递归上限。
-    fn stock_payload(symbol: &str, m_days_n_boards_days: i32) -> serde_json::Value {
-        let mut row = serde_json::json!({
-            "symbol": symbol,
-            "stock_chi_name": "贵州茅台",
-            "price": 1500.0,
-            "change_percent": 0.1,
-            "limit_up_days": 1,
-            "first_limit_up": 1_795_065_945_i64,
-            "last_limit_up": 1_795_070_709_i64,
-            "break_limit_up_times": 3,
-            "first_break_limit_up": 1_795_066_236_i64,
-            "last_break_limit_up": 1_795_068_795_i64,
-            "limit_down_days": 0,
-            "first_limit_down": 0,
-            "last_limit_down": 0,
-            "break_limit_down_times": 0,
-            "first_break_limit_down": 0,
-            "last_break_limit_down": 0,
-            "yesterday_first_limit_up": 0,
-            "yesterday_last_limit_up": 0,
-            "yesterday_break_limit_up_times": 0,
-            "yesterday_limit_up_days": 0,
-            "yesterday_limit_down_days": 0,
-        });
-        let tail = serde_json::json!({
-            "non_restricted_capital": 1.0,
-            "total_capital": 1.0,
-            "turnover_ratio": 0.01,
-            "volume_bias_ratio": 0.01,
-            "buy_lock_volume_ratio": 0.5,
-            "sell_lock_volume_ratio": 0.0,
-            "prev_close_price": 1485.0,
-            "is_new_stock": false,
-            "issue_price": 4.1,
-            "listed_date": 948_297_600_i64,
-            "surge_reason": serde_json::Value::Null,
-            "limit_timeline": serde_json::Value::Null,
-            "mtm": 0.004_444_444_4,
-            "m_days_n_boards_boards": 0,
-            "m_days_n_boards_days": m_days_n_boards_days,
-            "nearly_new_acc_pcp": 0.0,
-            "nearly_new_break_days": 0,
-            "new_stock_acc_pcp": 0.0,
-            "new_stock_break_limit_up": 0,
-            "new_stock_limit_up_days": 0,
-            "new_stock_limit_up_price_before_broken": 0.0,
-        });
-        if let (Some(base), serde_json::Value::Object(tail)) = (row.as_object_mut(), tail) {
-            base.extend(tail);
-        }
-        row
-    }
-
-    fn request_date(request: &str) -> String {
-        request
-            .split(['?', '&', ' '])
-            .find_map(|pair| pair.strip_prefix("date="))
-            .unwrap_or_default()
-            .to_string()
-    }
-
     fn serve_json(body: serde_json::Value) -> (String, JoinHandle<String>) {
         let listener = ok_or_panic(TcpListener::bind("127.0.0.1:0"), "bind test server");
         let address = ok_or_panic(listener.local_addr(), "test server address");
@@ -3562,111 +2397,6 @@ mod tests {
             "老域名 api-ddc-wscn.xuangubao.com.cn 已下线（200 + 空 body）"
         );
     }
-
-    /// 回归点 1：上游在「M 天 N 板」没有意义时给 `-1`（盘中快照很常见），
-    /// 字段曾是 `u32`，导致整个股票池反序列化失败 ——
-    /// `/api/limit-up`、`/api/super-stock`、`/api/yesterday-limit-up` 全部 500。
-    ///
-    /// 回归点 2：带 `date` 查询时上游不给 `stock_type`，只多一个 `prev_close_price`，
-    /// 缺字段同样会让整池解析失败；不带 `date` 的当日快照又是反过来没有 `prev_close_price`。
-    #[test]
-    fn pool_rows_tolerate_both_upstream_layouts() {
-        let dated: Stock = ok_or_panic(
-            serde_json::from_value(stock_payload("600519.SS", -1)),
-            "historical pool row should deserialize",
-        );
-        assert_eq!(dated.m_days_n_boards_days, -1);
-        assert_eq!(dated.prev_close_price, 1485.0);
-        assert_eq!(
-            dated.stock_type, 0,
-            "历史快照没有 stock_type，应回退到默认值"
-        );
-        assert!(dated.limit_timeline.is_none());
-        assert!(dated.surge_reason.is_none());
-
-        let mut live = stock_payload("600519.SS", 0);
-        if let serde_json::Value::Object(row) = &mut live {
-            row.remove("prev_close_price");
-            row.insert("stock_type".into(), serde_json::json!(11));
-        }
-        let live: Stock = ok_or_panic(
-            serde_json::from_value(live),
-            "live pool row should deserialize",
-        );
-        assert_eq!(live.stock_type, 11);
-        assert_eq!(live.prev_close_price, 0.0, "当日快照没有 prev_close_price");
-    }
-
-    /// 盘中：当日实时池（`/pool/{pool_name}`）有数据时直接返回，不再打归档接口。
-    #[tokio::test]
-    async fn live_pool_short_circuits_dated_queries() {
-        let (base_url, server) = serve_json_sequence(vec![serde_json::json!({
-            "code": 20000,
-            "message": "OK",
-            "data": [stock_payload("600519.SS", 0)],
-        })]);
-        let client = XuanguBaoClient::with_urls(format!("{base_url}/api"), base_url);
-
-        let stocks = ok_or_panic(client.fetch_limit_up().await, "live pool should parse");
-        let requests = server
-            .join()
-            .unwrap_or_else(|_| panic!("test server should finish"));
-
-        assert_eq!(stocks.len(), 1);
-        assert_eq!(requests.len(), 1, "实时池有数据时不应再请求归档接口");
-        assert!(
-            requests[0].starts_with("GET /api/pool/limit_up "),
-            "{}",
-            requests[0]
-        );
-    }
-
-    /// 回归点：`pool/detail` 不带 `date` 时上游稳定返回 `code:50000 timed out`，
-    /// 客户端必须显式带日期；当天（开盘前/休市）是 `data: null`，要回退到上一交易日。
-    #[tokio::test]
-    async fn dated_pool_sends_date_and_falls_back_past_null_days() {
-        let (base_url, server) = serve_json_sequence(vec![
-            // 1) 实时池：开盘前/休市是空数组
-            serde_json::json!({"code": 20000, "message": "OK", "data": []}),
-            // 2) 今天归档：没有数据
-            serde_json::json!({"code": 20000, "message": "OK", "data": serde_json::Value::Null}),
-            // 3) 上一交易日归档：有数据
-            serde_json::json!({
-                "code": 20000,
-                "message": "OK",
-                "data": [stock_payload("600519.SS", -1)],
-            }),
-        ]);
-        let client = XuanguBaoClient::with_urls(format!("{base_url}/api"), base_url);
-
-        let stocks = ok_or_panic(client.fetch_limit_up().await, "limit up pool should parse");
-        let requests = server
-            .join()
-            .unwrap_or_else(|_| panic!("test server should finish"));
-
-        assert_eq!(stocks.len(), 1);
-        assert_eq!(stocks[0].symbol, "600519.SS");
-        assert_eq!(
-            requests.len(),
-            3,
-            "空实时池 + data: null 时必须回退到上一交易日"
-        );
-        assert!(
-            requests[0].starts_with("GET /api/pool/limit_up "),
-            "{}",
-            requests[0]
-        );
-
-        let dated = &requests[1..];
-        let dates = pool_candidate_dates();
-        for (request, expected) in dated.iter().zip(&dates) {
-            assert!(request.starts_with("GET /api/pool/detail?"), "{request}");
-            assert!(request.contains("pool_name=limit_up"), "{request}");
-            assert_eq!(&request_date(request), expected);
-        }
-        assert_ne!(request_date(&dated[0]), request_date(&dated[1]));
-    }
-
     /// 选股宝全线接口的联网冒烟测试（默认跳过）。
     ///
     /// 运行：`cargo test -p openatrading-api live_xuangubao_endpoints -- --ignored --nocapture`
@@ -3712,28 +2442,6 @@ mod tests {
             client.fetch_market_real(&["399001.SZ", "399006.SZ"])
         );
         check!("security_type", client.fetch_security_type("600519.SS"));
-        check!(
-            "plate_rank_ids",
-            client.fetch_plate_rank_ids(PlateRankType::Concept)
-        );
-        check!(
-            "plate_rankings",
-            client.fetch_plate_rankings(PlateRankType::Concept, 20)
-        );
-        check!(
-            "plate_incdec",
-            client.fetch_plate_incdec(PlateIncdecType::One, Some(10))
-        );
-        check!(
-            "plate_index_history",
-            client.fetch_plate_index_history(17928146, 10, None)
-        );
-        check!(
-            "plate_index_realtime",
-            client.fetch_plate_index_realtime(17928146)
-        );
-        check!("plate_detail", client.fetch_plate_detail(17928146));
-        check!("plate_abnormal", client.fetch_plate_abnormal(30));
         check!("all_day_events", client.fetch_all_day_events(0.0));
         check!("dapan_abnormal", client.fetch_dapan_abnormal());
         check!(
@@ -3753,17 +2461,11 @@ mod tests {
             "kline_index_minute",
             client.fetch_kline("399006.SZ", KlinePeriod::Minute, 30)
         );
-        check!("stock_data", client.fetch_stock_data(&["600519.SS"]));
-        check!("stock_labels", client.fetch_stock_labels(&["600519.SS"]));
         check!("fund_flow", client.fetch_fund_flow_batch(&["600519.SS"], 5));
         check!("realtime", client.fetch_realtime("600519.SS"));
         check!(
             "realtime_batch",
             client.fetch_realtime_batch(&["600519.SS".to_string()])
-        );
-        check!(
-            "plates_by_any_stock",
-            client.plates_by_any_stock("600519.SS")
         );
         check!("index_trends", fetch_index_trends(&client));
         check!("news_stream", client.fetch_news_stream(None, None));
@@ -3775,46 +2477,6 @@ mod tests {
             failures.join("\n")
         );
     }
-
-    #[test]
-    fn pool_candidate_dates_start_today_and_skip_weekends() {
-        let dates = pool_candidate_dates();
-        assert_eq!(dates.len(), POOL_DATE_LOOKBACK);
-
-        // 周末首个候选日是上一个工作日：断言必须跟"跳过周末"的规则一致，
-        // 否则这个测试在周六/周日必然失败（不是数据有问题）。
-        let mut expected_first = chrono::Utc::now().with_timezone(&beijing_tz()).date_naive();
-        while matches!(
-            expected_first.weekday(),
-            chrono::Weekday::Sat | chrono::Weekday::Sun
-        ) {
-            match expected_first.pred_opt() {
-                Some(previous) => expected_first = previous,
-                None => break,
-            }
-        }
-        assert_eq!(dates[0], expected_first.format("%Y-%m-%d").to_string());
-
-        let parsed = dates
-            .iter()
-            .map(|date| {
-                ok_or_panic(
-                    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d"),
-                    "candidate date format",
-                )
-            })
-            .collect::<Vec<_>>();
-        for window in parsed.windows(2) {
-            assert!(window[0] > window[1], "候选日期必须严格递减");
-        }
-        for date in &parsed {
-            assert!(
-                !matches!(date.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun),
-                "{date} 是周末，不应该出现在候选里"
-            );
-        }
-    }
-
     #[tokio::test]
     async fn fund_flow_batch_round_trips_documented_compact_rows() {
         // 回归点：上游在 `data` 里混了一个 `fields` 列名数组，符号行之外还有元数据键，
@@ -3917,65 +2579,6 @@ mod tests {
         });
         assert!(parse_fund_flow_batch(&invalid_metric).is_err());
     }
-
-    #[test]
-    fn parses_stock_data_limit_up_fields() {
-        let data = ok_or_panic(
-            parse_stock_data(&serde_json::json!({
-                "code": 20000,
-                "data": {
-                    "300539.SZ": {
-                        "symbol": "300539.SZ",
-                        "stock_chi_name": "横河精密",
-                        "change_percent": 0.2,
-                        "price": 19.68,
-                        "turnover_ratio": 0.1144,
-                        "non_restricted_capital": 4299386024.16,
-                        "total_capital": 5287566548.16,
-                        "per": 110.9983,
-                        "limit_up_days": 1,
-                        "last_limit_up": 1793066691_i64,
-                        "limit_status": 1,
-                        "nearly_new_acc_pcp": 0
-                    }
-                }
-            })),
-            "stock data should parse",
-        );
-
-        let metrics = &data["300539.SZ"];
-        assert_eq!(metrics.stock_chi_name, "横河精密");
-        assert_eq!(metrics.limit_up_days, 1);
-        assert_eq!(metrics.last_limit_up, 1_793_066_691);
-        assert_eq!(metrics.limit_status, 1);
-    }
-
-    #[test]
-    fn parses_stock_labels_by_symbol() {
-        let labels = ok_or_panic(
-            parse_stock_labels(&serde_json::json!({
-                "code": 20000,
-                "data": {
-                    "000333.SZ": [{
-                        "code": "000333.SZ",
-                        "symbol": "美的集团",
-                        "label_name": "白马",
-                        "label_type": "bai_ma",
-                        "description": "业绩稳定且优良的行业龙头公司。",
-                        "effect": 1
-                    }],
-                    "000048.SZ": null
-                }
-            })),
-            "stock labels should parse",
-        );
-
-        assert_eq!(labels["000333.SZ"][0].label_name, "白马");
-        assert_eq!(labels["000333.SZ"][0].symbol, "美的集团");
-        assert_eq!(labels["000333.SZ"][0].effect, 1);
-        assert!(labels["000048.SZ"].is_empty());
-    }
-
     #[tokio::test]
     async fn fund_flow_rejects_empty_request_before_network() {
         let client = XuanguBaoClient::new();
@@ -3985,232 +2588,6 @@ mod tests {
             .await
             .is_err());
     }
-
-    #[test]
-    fn parses_plate_detail_fund_flow_and_constituents() {
-        let response = serde_json::json!({
-            "code": 20000,
-            "data": {
-                "id": 26346142_i64,
-                "name": "机器人",
-                "desc": "产业链",
-                "avg_pcp": 0.0123,
-                "core_avg_pcp": 0.0178,
-                "fund_flow": 1206444563.59,
-                "rise_count": 360,
-                "fall_count": 180,
-                "stay_count": 30,
-                "core_stocks_count": 541,
-                "stocks": [{
-                    "symbol": "603370.SS",
-                    "core_flag": 100,
-                    "desc": "核心零部件",
-                    "need_pay": false
-                }],
-                "industrial_chains": [{
-                    "id": 9488,
-                    "name": "终端应用",
-                    "order": 3,
-                    "stocks": ["000034.SZ"],
-                    "stock_premium_infos": [{
-                        "symbol": "000034.SZ",
-                        "core_flag": 100,
-                        "desc": "机器人业务",
-                        "need_pay": false
-                    }]
-                }],
-                "allow_comment": true,
-                "create_name": "编辑",
-                "display_after_at": 0,
-                "hang_ye_long_tou_stocks_count": 3,
-                "has_north": 2,
-                "hide": false,
-                "is_fav": false,
-                "need_pay": false,
-                "premium_desc": "高级内容",
-                "question_answers": [{
-                    "question": "题材是什么？",
-                    "html_answer": "<p>机器人产业链</p>"
-                }],
-                "seo_desc": "机器人题材",
-                "seo_keywords": "机器人",
-                "seo_title": "机器人",
-                "sub_sets": [{"plate_id": 1, "plate_name": "子题材"}],
-                "subject_id": 9527,
-                "update_name": "编辑二",
-                "whether_display_plate_stock_portfolio": true
-            }
-        });
-
-        let detail = ok_or_panic(parse_plate_detail(&response), "plate detail should parse");
-        assert_eq!(detail.id, 26_346_142);
-        assert_eq!(detail.fund_flow, Some(1_206_444_563.59));
-        assert_eq!(detail.hang_ye_long_tou_stocks_count, 3);
-        assert_eq!(detail.has_north, 2);
-        assert_eq!(detail.question_answers[0].question, "题材是什么？");
-        assert_eq!(
-            detail.sub_sets.as_deref().map(|subsets| subsets.len()),
-            Some(1)
-        );
-        assert!(detail.whether_display_plate_stock_portfolio);
-        assert_eq!(detail.stocks[0].symbol, "603370.SS");
-        assert_eq!(detail.industrial_chains[0].stocks, vec!["000034.SZ"]);
-        assert_eq!(
-            detail.industrial_chains[0].stock_premium_infos[0].symbol,
-            "000034.SZ"
-        );
-    }
-
-    /// 上游对空集合可能返回 null 而不是 []。
-    #[test]
-    fn plate_detail_tolerates_null_collections() {
-        let response = serde_json::json!({
-            "code": 20000,
-            "data": {
-                "id": 97970574_i64,
-                "name": "电子鼻",
-                "desc": "MEMS 气体传感",
-                "industrial_chains": [],
-                "question_answers": null,
-                "sub_sets": null,
-                "premium_desc": null,
-                "stocks": [
-                    {"symbol": "688655.SS", "desc_url": null, "core_flag": 100},
-                    {"symbol": "300456.SZ"}
-                ]
-            }
-        });
-
-        let detail = ok_or_panic(
-            parse_plate_detail(&response),
-            "null collections should parse",
-        );
-        assert_eq!(detail.name, "电子鼻");
-        assert!(detail.question_answers.is_empty());
-        assert!(detail.sub_sets.is_none());
-        assert!(detail.premium_desc.is_empty());
-        assert_eq!(detail.stocks.len(), 2);
-        assert_eq!(detail.stocks[0].desc_url, None);
-    }
-
-    #[test]
-    fn plate_rankings_allow_missing_stock_mtm_and_empty_items() {
-        let response = serde_json::json!({
-            "code": 20000,
-            "data": {
-                "items": [{
-                    "plate_id": 22114510_i64,
-                    "plate_name": "玻纤",
-                    "pcp": 0.0174,
-                    "stocks": [{"symbol": "600545.SS", "name": "卓郎智能"}]
-                }]
-            }
-        });
-        let items = ok_or_panic(parse_plate_incdec(&response), "ranking should parse");
-        assert_eq!(items[0].stocks[0].mtm, None);
-
-        let empty = ok_or_panic(
-            parse_plate_incdec(&serde_json::json!({
-                "code": 20000,
-                "data": { "items": [] }
-            })),
-            "empty ranking should parse",
-        );
-        assert!(empty.is_empty());
-    }
-
-    #[test]
-    fn parses_plate_rank_ids_and_type_codes() {
-        let ids = ok_or_panic(
-            parse_plate_rank_ids(&serde_json::json!({
-                "code": 20000,
-                "data": [49981185_i64, 16997081_i64]
-            })),
-            "plate rank should parse",
-        );
-        assert_eq!(ids, vec![49_981_185, 16_997_081]);
-        assert_eq!(PlateRankType::All.as_str(), "0");
-        assert_eq!(PlateRankType::Concept.as_str(), "1");
-        assert_eq!(PlateRankType::Industry.as_str(), "2");
-        assert_eq!(PlateRankType::Style.as_str(), "3");
-    }
-
-    #[test]
-    fn parses_ddc_plate_rank_and_snapshot_summaries() {
-        let ids = ok_or_panic(
-            parse_plate_rank_ids(&serde_json::json!({
-                "code": 20000,
-                "data": {
-                    "top_result": [{"plate_id": 43539673_i64, "plate_name": "培育钻石"}],
-                    "bottom_result": [{"plate_id": 24291465_i64, "plate_name": "复牌股"}]
-                }
-            })),
-            "ddc plate rank should parse",
-        );
-        assert_eq!(ids, vec![43_539_673, 24_291_465]);
-
-        let summaries = ok_or_panic(
-            parse_plate_summaries(&serde_json::json!({
-                "code": 20000,
-                "data": {
-                    "fields": [
-                        "plate_id", "plate_name", "avg_pcp", "core_avg_pcp",
-                        "fund_flow", "rise_count", "fall_count", "stay_count",
-                        "limit_up_count", "core_avg_pcp_rank",
-                        "core_avg_pcp_rank_change", "top_n_stocks", "bottom_n_stocks"
-                    ],
-                    "snapshot": {
-                        "43539673": [
-                            43539673_i64, "培育钻石", 0.0097, 0.0131, -9492054.2,
-                            9, 8, 0, 1, null, null, null, null
-                        ]
-                    }
-                }
-            })),
-            "ddc plate snapshot should parse",
-        );
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].plate_id, 43_539_673);
-        assert_eq!(summaries[0].plate_name, "培育钻石");
-        assert_eq!(summaries[0].core_avg_pcp, Some(0.0131));
-        assert_eq!(summaries[0].fund_flow, Some(-9_492_054.2));
-        assert_eq!(summaries[0].rise_count, 9);
-        assert_eq!(summaries[0].limit_up_count, 1);
-        assert!(summaries[0].top_n_stocks.items.is_empty());
-    }
-
-    #[test]
-    fn parses_plate_index_history_and_realtime() {
-        let history = ok_or_panic(
-            parse_plate_index_history(&serde_json::json!({
-                "code": 20000,
-                "data": [{
-                    "date_time": 1_793_059_200_i64,
-                    "open": 1407.06,
-                    "high": 1420.29,
-                    "low": 1396.92,
-                    "close": 1401.71
-                }]
-            })),
-            "plate history should parse",
-        );
-        assert_eq!(history[0].timestamp, 1_793_059_200);
-        assert_eq!(history[0].close, 1401.71);
-
-        let realtime = ok_or_panic(
-            parse_plate_index_realtime(&serde_json::json!({
-                "code": 20000,
-                "data": {
-                    "items": [{"time": 1_793_064_300_i64, "index": 1665.97806}],
-                    "prev_close_idx": 1662.3212
-                }
-            })),
-            "plate realtime should parse",
-        );
-        assert_eq!(realtime.prev_close, 1662.3212);
-        assert_eq!(realtime.items[0].timestamp, 1_793_064_300);
-    }
-
     #[test]
     fn parses_market_indicators_distribution_and_security_metadata() {
         let indicators = ok_or_panic(
@@ -4272,63 +2649,5 @@ mod tests {
             "security metadata should parse",
         );
         assert_eq!(metadata.securities_type, "index");
-    }
-
-    #[test]
-    fn parses_null_plate_leaders_and_reports_business_errors() {
-        let summaries = ok_or_panic(
-            parse_plate_summaries(&serde_json::json!({
-                "code": 20000,
-                "data": {
-                    "26346142": {
-                        "plate_id": 26346142_i64,
-                        "plate_name": "机器人",
-                        "core_avg_pcp": -0.004164,
-                    "fund_flow": 1206444563.59,
-                    "rise_count": 360,
-                    "fall_count": 180,
-                    "stay_count": 30,
-                    "limit_up_count": 8,
-                    "core_avg_pcp_rank": 12,
-                    "core_avg_pcp_rank_change": 3,
-                    "top_n_stocks": {
-                        "items": [{
-                            "symbol": "603370.SS",
-                            "stock_chi_name": "柯力传感",
-                            "change_percent": 0.02,
-                            "price_change": 1.2
-                        }]
-                    },
-                    "bottom_n_stocks": {"items": []},
-                        "jinrilongtou": null,
-                        "renqilongtou": ["301196.SZ"],
-                        "hangyelongtou": ["300124.SZ"]
-                    }
-                }
-            })),
-            "plate summaries should parse",
-        );
-        assert_eq!(summaries[0].today_leaders, None);
-        assert_eq!(summaries[0].fund_flow, Some(1_206_444_563.59));
-        assert_eq!(summaries[0].rise_count, 360);
-        assert_eq!(summaries[0].core_avg_pcp_rank, Some(12));
-        assert_eq!(
-            summaries[0].top_n_stocks.items[0].stock_chi_name,
-            "柯力传感"
-        );
-        assert_eq!(
-            summaries[0].popular_leaders.as_deref(),
-            Some(&["301196.SZ".to_string()][..])
-        );
-
-        let error = error_or_panic(
-            parse_plate_summaries(&serde_json::json!({
-                "code": 50000,
-                "message": "参数错误",
-                "data": {}
-            })),
-            "business error should fail",
-        );
-        assert!(error.to_string().contains("参数错误"));
     }
 }

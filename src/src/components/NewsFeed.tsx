@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react"
 import { useTelegraphInfinite, type TelegraphItem } from "@/hooks/query/useTelegraph"
 import { DataEmpty, DataError, DataLoading } from "@/components/data-state"
+import { formatClock } from "@/lib/format"
 
 interface NewsItem {
   id: number
@@ -10,21 +11,11 @@ interface NewsItem {
   detail: string
 }
 
-function formatTime(ts?: number | string): string {
-  if (!ts) return ""
-  const t = typeof ts === "string" ? parseInt(ts) : ts
-  if (isNaN(t) || t === 0) return ""
-  const d = new Date(t * 1000)
-  const h = d.getHours().toString().padStart(2, "0")
-  const m = d.getMinutes().toString().padStart(2, "0")
-  return `${h}:${m}`
-}
-
 function toNewsItem(item: TelegraphItem, idx: number): NewsItem {
   return {
     id: item.id || idx,
     severity: (item.level === "R" || item.level === "B" ? "major" : "normal") as "major" | "normal",
-    time: formatTime(item.ctime || item.modified_time),
+    time: formatClock(item.ctime || item.modified_time),
     title: item.brief || item.title || (item.content || "").substring(0, 60),
     detail: item.title || "",
   }

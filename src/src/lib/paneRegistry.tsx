@@ -124,10 +124,6 @@ export const SWITCHABLE_PANE_KINDS: readonly PaneKind[] = PANE_KINDS.filter(
   (kind) => kind !== "market-tabs"
 )
 
-export function paneIcon(kind: PaneKind): typeof MessageSquare {
-  return PANE_DEFINITIONS[kind].icon
-}
-
 /** 类型到图标的映射；渲染期直接查表，避免把函数返回值当作组件。 */
 export const PANE_ICONS: Record<PaneKind, typeof MessageSquare> = Object.fromEntries(
   PANE_KINDS.map((kind) => [kind, PANE_DEFINITIONS[kind].icon])

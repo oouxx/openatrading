@@ -7,6 +7,7 @@ import { usePlaceOrder } from "@/hooks/query/useRoleMutations"
 import { useRealtimeQuote } from "@/hooks/query/useRealtimeQuote"
 import { searchStocks } from "@/lib/stock-utils"
 import { formatMoney } from "@/lib/format"
+import { errorText } from "@/lib/errors"
 import {
   BOARD_LOT,
   buyShareOptions,
@@ -19,11 +20,6 @@ import type { RolePosition, StockSearchItem } from "@/stores/data"
 /** 模拟盘下单表单：弹窗（模拟盘页）与网格下单格共用同一套校验与快捷仓位。 */
 
 const DASH = "—"
-
-function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return error ? String(error) : "未知错误"
-}
 
 function FieldError({ children }: { children: string }) {
   return <p className="text-danger text-caption mt-1">{children}</p>

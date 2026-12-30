@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react"
+import { useCallback } from "react"
+import { useCopyToClipboard } from "@/hooks/useCopyToClipboard"
 import { Check, Copy } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
@@ -9,14 +10,8 @@ import { Button } from "@/components/ui/button"
  * 按钮会在每一轮对话尾部堆一列重复控件。
  */
 export function TurnActions({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false)
-
-  const copy = useCallback(() => {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    })
-  }, [text])
+  const { copied, copy: copyText } = useCopyToClipboard()
+  const copy = useCallback(() => copyText(text), [text, copyText])
 
   if (!text.trim()) return null
 

@@ -61,9 +61,7 @@ pub struct ReplayStore {
 impl ReplayStore {
     pub(crate) fn new(conn: Arc<Mutex<Connection>>) -> Result<Self> {
         {
-            let guard = conn
-                .lock()
-                .map_err(|e| anyhow::anyhow!("mutex poisoned: {e}"))?;
+            let guard = crate::utils::db::lock_conn(&conn)?;
             guard.execute_batch(
                 "CREATE TABLE IF NOT EXISTS replay_events (
                     trade_date TEXT NOT NULL,
@@ -99,9 +97,7 @@ impl ReplayStore {
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
-        self.conn
-            .lock()
-            .map_err(|e| anyhow::anyhow!("mutex poisoned: {e}"))
+        crate::utils::db::lock_conn(&self.conn)
     }
 
     /// 增量写入事件（按 `(trade_date, event_id)` 幂等）。

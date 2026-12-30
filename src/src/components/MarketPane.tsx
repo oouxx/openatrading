@@ -1,8 +1,8 @@
 import MarketView from "@/components/MarketView"
 import { PaneNavProvider } from "@/components/PaneNav"
 import { MARKET_VIEW_ICONS } from "@/lib/marketViews"
-import { PANE_KIND_LABELS } from "@/stores/layoutStore"
-import type { MarketPaneKind } from "@/stores/layoutStore"
+import { PANE_KIND_LABELS } from "@/lib/layoutTypes"
+import type { MarketPaneKind } from "@/lib/layoutTypes"
 
 /** 行情格：表头只显示当前榜名，切换面板统一走右上角 PaneKindSwitcher。 */
 export default function MarketPane({ leafId, kind }: { leafId: string; kind: MarketPaneKind }) {

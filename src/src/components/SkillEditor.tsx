@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
+import { errorText } from "@/lib/errors"
 import {
   AlertCircle,
   Check,
@@ -99,10 +100,6 @@ function draftsEqual(a: SkillDraft, b: SkillDraft): boolean {
     a.content === b.content &&
     a.disableModelInvocation === b.disableModelInvocation
   )
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error ?? "未知错误")
 }
 
 function loadErrorMessage(raw: string): string {

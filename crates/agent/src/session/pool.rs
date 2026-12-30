@@ -21,7 +21,7 @@ use pi_coding_agent::core::sdk::{SessionStartEvent, SessionStartReason};
 use pi_coding_agent::core::session_manager::{NewSessionOptions, SessionManager};
 use tokio::sync::Mutex;
 
-use super::actor::{spawn_session_actor, SessionHandle, SessionStatus};
+use super::actor::{spawn_session_actor, SessionHandle};
 use super::factory::{CreateSessionFactory, CreateSessionParams};
 use super::runtime::find_session_file_by_id;
 use crate::events::SessionEventState;
@@ -206,15 +206,6 @@ impl SessionPool {
         self.event_state_for(session_id).await
     }
 
-    /// Send a prompt to a session (streaming output via event subscribers).
-    pub async fn prompt(&self, session_id: &str, text: &str) -> Result<(), String> {
-        let handle = self
-            .get_session(session_id)
-            .await
-            .ok_or_else(|| "Session not found".to_string())?;
-        handle.prompt(text, PromptOptions::default()).await
-    }
-
     /// Send a prompt with full options.
     ///
     /// If another turn is in flight, the prompt steers that run by default;
@@ -296,16 +287,6 @@ impl SessionPool {
         updated
     }
 
-    /// List all active session IDs.
-    pub async fn list_session_ids(&self) -> Vec<String> {
-        self.sessions
-            .lock()
-            .await
-            .iter()
-            .map(|(k, _)| k.clone())
-            .collect()
-    }
-
     /// Check if a session exists in the pool.
     pub async fn has_session(&self, session_id: &str) -> bool {
         self.sessions.lock().await.contains(session_id)
@@ -319,12 +300,6 @@ impl SessionPool {
             return false;
         };
         handle.is_streaming()
-    }
-
-    /// Get a richer status snapshot for a session (streaming + queue depth).
-    pub async fn status(&self, session_id: &str) -> Option<SessionStatus> {
-        let handle = self.get_session(session_id).await?;
-        handle.status().await
     }
 
     /// Signal an in-flight prompt for `session_id` to abort.

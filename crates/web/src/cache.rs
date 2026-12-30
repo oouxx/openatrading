@@ -107,18 +107,6 @@ pub enum MarketPhase {
 }
 
 impl MarketPhase {
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::PreOpen => "preopen",
-            Self::CallAuction => "callauction",
-            Self::MorningOpen => "morningopen",
-            Self::MorningBreak => "morningbreak",
-            Self::AfternoonOpen => "afternoonopen",
-            Self::Closed => "closed",
-            Self::Weekend => "weekend",
-        }
-    }
-
     /// 行情活跃时段（连续竞价 + 集合竞价）：策略里的短 TTL 与行情流刷新
     /// 都按它判断。集合竞价期间价格也在动，算"非交易时段"会把它冻到 9:30。
     pub const fn is_live(self) -> bool {
@@ -130,7 +118,7 @@ impl MarketPhase {
 }
 
 pub fn current_market_phase() -> MarketPhase {
-    market_phase_at(openatrading_core::utils::time::beijing_now())
+    market_phase_at(openatrading_core::api::utils::beijing_now())
 }
 
 /// 指定时刻所处的交易时段（`now` 必须带北京时间偏移）。
@@ -241,13 +229,6 @@ impl CachePolicy {
             Self::NonTradingUntilOpen
         }
     }
-
-    /// 和盘口同档（3 秒）的行情字段，例如个股的所属板块涨幅：它跟着板块指数
-    /// 走，挂在屏幕上时应该和五档一样快地更新，而不是十分钟一动不动。
-    pub fn tick() -> Self {
-        Self::order_book()
-    }
-
     /// 资金流榜单/明细：上游对外部查资金流的频率限制较紧（高频会被掐连接），
     /// 交易时段内 120 秒一轮就够跟上日内资金变化，非交易时段沿用冻到开盘。
     pub fn fund_flow() -> Self {
@@ -287,20 +268,6 @@ impl CachePolicy {
     pub const fn daily() -> Self {
         Self::Always(Duration::from_secs(3600 * 6))
     }
-
-    /// Replay data: cache after close until next open; no cache during trading.
-    pub fn replay() -> Self {
-        if is_trading_hours() {
-            Self::Never
-        } else {
-            Self::TradingTtl(Duration::from_secs(60))
-        }
-    }
-
-    pub const fn never() -> Self {
-        Self::Never
-    }
-
     pub fn telegraph() -> Self {
         if is_trading_hours() {
             Self::TradingTtl(Duration::from_secs(30))
@@ -310,7 +277,7 @@ impl CachePolicy {
     }
 
     fn compute_expires_at(&self) -> Option<i64> {
-        self.compute_expires_at_at(openatrading_core::utils::time::beijing_now())
+        self.compute_expires_at_at(openatrading_core::api::utils::beijing_now())
     }
 
     fn compute_expires_at_at(&self, now: chrono::DateTime<chrono::FixedOffset>) -> Option<i64> {
@@ -353,13 +320,13 @@ fn in_backoff(entry: &CachedEntry, now: i64) -> bool {
 /// 这个 key 是否正处于失败退避窗口内；窗口内调用方不应回源。
 #[must_use]
 pub fn upstream_backoff_active(cache: &AppCache, key: &str) -> bool {
-    let now = openatrading_core::utils::time::beijing_now().timestamp();
+    let now = openatrading_core::api::utils::beijing_now().timestamp();
     cache.get(key).is_some_and(|entry| in_backoff(&entry, now))
 }
 
 /// 记一次失败：保留旧数据（同样可用于 stale 兜底），失败次数 +1。
 pub fn record_failure(cache: &AppCache, key: &str) {
-    let now = openatrading_core::utils::time::beijing_now().timestamp();
+    let now = openatrading_core::api::utils::beijing_now().timestamp();
     match cache.get(key) {
         Some(mut entry) => {
             entry.fail_count = entry.fail_count.saturating_add(1);
@@ -388,7 +355,7 @@ pub fn get(cache: &AppCache, key: &str) -> Option<String> {
 /// 只返回 fresh 数据；过期但仍在 stale window 内的数据不会被删除。
 pub fn get_fresh(cache: &AppCache, key: &str) -> Option<String> {
     let entry = cache.get(key)?;
-    let now = openatrading_core::utils::time::beijing_now().timestamp();
+    let now = openatrading_core::api::utils::beijing_now().timestamp();
     if entry.expires_at.is_some_and(|expires_at| now > expires_at) {
         return None;
     }
@@ -398,7 +365,7 @@ pub fn get_fresh(cache: &AppCache, key: &str) -> Option<String> {
 /// 返回过期但仍在 stale window 内的数据和生成时间。
 pub fn get_stale(cache: &AppCache, key: &str) -> Option<(String, i64)> {
     let entry = cache.get(key)?;
-    let now = openatrading_core::utils::time::beijing_now().timestamp();
+    let now = openatrading_core::api::utils::beijing_now().timestamp();
     if entry.expires_at.is_some_and(|expires_at| now <= expires_at) {
         return None;
     }
@@ -421,7 +388,7 @@ pub fn set_with_stale(
     policy: CachePolicy,
     stale_window: Option<Duration>,
 ) {
-    let now = openatrading_core::utils::time::beijing_now().timestamp();
+    let now = openatrading_core::api::utils::beijing_now().timestamp();
     let expires_at = policy.compute_expires_at();
     if expires_at.is_none() && matches!(policy, CachePolicy::Never) {
         return;
@@ -446,30 +413,6 @@ pub fn set_with_stale(
 }
 
 use axum::{http::StatusCode, Json};
-
-/// Fetch a value from cache or call `fetch` to populate it.
-///
-/// # Errors
-/// Returns `StatusCode` if the fetch function fails.
-pub async fn get_or_fetch<F, Fut>(
-    cache: &AppCache,
-    key: &str,
-    policy: CachePolicy,
-    fetch: F,
-) -> Result<String, StatusCode>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<String, StatusCode>>,
-{
-    if let Some(cached) = get_fresh(cache, key) {
-        return Ok(cached);
-    }
-
-    let value = fetch().await?;
-    set(cache, key, &value, policy);
-    Ok(value)
-}
-
 /// 带 single-flight 与 stale-if-error 的 JSON 缓存读取。
 ///
 /// 同 key 的并发未命中只允许一个 leader 回源；leader 失败时，如果存在仍在
@@ -571,8 +514,7 @@ mod tests {
         hour: u32,
         minute: u32,
     ) -> chrono::DateTime<chrono::FixedOffset> {
-        let offset =
-            chrono::FixedOffset::east_opt(8 * 3600).unwrap_or_else(|| panic!("8*3600 是合法偏移"));
+        let offset = openatrading_core::api::utils::beijing_offset();
         offset
             .with_ymd_and_hms(year, month, day, hour, minute, 0)
             .single()
@@ -728,7 +670,7 @@ mod tests {
         let mut entry = cache
             .get(key)
             .unwrap_or_else(|| panic!("entry should exist"));
-        entry.fail_at = Some(openatrading_core::utils::time::beijing_now().timestamp() - 3600);
+        entry.fail_at = Some(openatrading_core::api::utils::beijing_now().timestamp() - 3600);
         cache.insert(key.to_string(), entry);
 
         let result = get_or_fetch_json_resilient(
@@ -797,7 +739,7 @@ mod tests {
                 data: r#"{"generated_at":123,"items":[],"next_offset":null}"#.to_string(),
                 expires_at: Some(0),
                 generated_at: 123,
-                stale_until: Some(openatrading_core::utils::time::beijing_now().timestamp() + 60),
+                stale_until: Some(openatrading_core::api::utils::beijing_now().timestamp() + 60),
                 fail_at: None,
                 fail_count: 0,
             },

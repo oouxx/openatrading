@@ -87,7 +87,7 @@ pub fn list_roles_from_disk() -> Vec<crate::RoleEntry> {
 }
 
 fn validate_role_name(name: &str) -> Result<()> {
-    if name.contains('/') || name.contains('\\') || name.contains("..") || name.is_empty() {
+    if !crate::utils::is_safe_path_segment(name) {
         anyhow::bail!("无效的角色名: {name}");
     }
     Ok(())

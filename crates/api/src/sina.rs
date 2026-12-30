@@ -8,7 +8,7 @@ use crate::eastmoney::{
     FundFlowDay, FundFlowOrder, MarketStock, StockFundFlow, StockMarketFilter, StockRankingOrder,
     StockRankingPage, StockRankingRequest,
 };
-use crate::utils::to_yahoo_symbol;
+use crate::utils::{is_st_name, json_f64, parse_prefixed_symbol, to_yahoo_symbol};
 
 const MARKET_CENTER_URL: &str =
     "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
@@ -358,27 +358,22 @@ fn sina_includes_stock(stock: &MarketStock, market: StockMarketFilter, exclude_s
 fn parse_sina_market_stock_row(row: &Value) -> Option<MarketStock> {
     let code = row["code"].as_str()?.to_string();
     let raw_symbol = row["symbol"].as_str()?;
-    let suffix = match raw_symbol.get(..2)? {
-        "sh" => "SS",
-        "sz" => "SZ",
-        "bj" => "BJ",
-        _ => return None,
-    };
+    let (symbol, _) = parse_prefixed_symbol(raw_symbol)?;
     Some(MarketStock {
-        symbol: format!("{code}.{suffix}"),
+        symbol,
         code,
         name: row["name"].as_str()?.to_string(),
-        price: json_number(row, "trade"),
-        change_percent: json_number(row, "changepercent"),
-        turnover_rate: json_number(row, "turnoverratio"),
-        total_market_cap: json_number(row, "mktcap").map(|value| value * MARKET_CAP_UNIT),
-        float_market_cap: json_number(row, "nmc").map(|value| value * MARKET_CAP_UNIT),
+        price: json_f64(row, "trade"),
+        change_percent: json_f64(row, "changepercent"),
+        turnover_rate: json_f64(row, "turnoverratio"),
+        total_market_cap: json_f64(row, "mktcap").map(|value| value * MARKET_CAP_UNIT),
+        float_market_cap: json_f64(row, "nmc").map(|value| value * MARKET_CAP_UNIT),
     })
 }
 
 fn parse_stock_fund_flow_row(row: &Value) -> Option<StockFundFlow> {
     let raw_symbol = row["symbol"].as_str()?.trim();
-    let (symbol, code) = sina_stock_symbol(raw_symbol)?;
+    let (symbol, code) = parse_prefixed_symbol(raw_symbol)?;
     let name = row["name"].as_str()?.trim();
     if name.is_empty() {
         return None;
@@ -387,11 +382,11 @@ fn parse_stock_fund_flow_row(row: &Value) -> Option<StockFundFlow> {
         symbol,
         code,
         name: name.to_string(),
-        price: json_number(row, "trade"),
-        change_percent: json_number(row, "changeratio").map(|value| value * 100.0),
-        main_net: json_number(row, "netamount"),
-        main_net_ratio: json_number(row, "ratioamount").map(|value| value * 100.0),
-        super_large_net: json_number(row, "r0_net"),
+        price: json_f64(row, "trade"),
+        change_percent: json_f64(row, "changeratio").map(|value| value * 100.0),
+        main_net: json_f64(row, "netamount"),
+        main_net_ratio: json_f64(row, "ratioamount").map(|value| value * 100.0),
+        super_large_net: json_f64(row, "r0_net"),
         large_net: None,
         medium_net: None,
         small_net: None,
@@ -405,12 +400,12 @@ fn parse_day_fund_flow_row(row: &Value) -> Option<FundFlowDay> {
     }
     Some(FundFlowDay {
         date: date.to_string(),
-        close: json_number(row, "trade"),
-        change_percent: json_number(row, "changeratio").map(|value| value * 100.0),
-        main_net: json_number(row, "netamount"),
-        main_net_ratio: json_number(row, "ratioamount").map(|value| value * 100.0),
-        super_large_net: json_number(row, "r0_net"),
-        super_large_ratio: json_number(row, "r0_ratio").map(|value| value * 100.0),
+        close: json_f64(row, "trade"),
+        change_percent: json_f64(row, "changeratio").map(|value| value * 100.0),
+        main_net: json_f64(row, "netamount"),
+        main_net_ratio: json_f64(row, "ratioamount").map(|value| value * 100.0),
+        super_large_net: json_f64(row, "r0_net"),
+        super_large_ratio: json_f64(row, "r0_ratio").map(|value| value * 100.0),
         large_net: None,
         large_ratio: None,
         medium_net: None,
@@ -418,33 +413,6 @@ fn parse_day_fund_flow_row(row: &Value) -> Option<FundFlowDay> {
         small_net: None,
         small_ratio: None,
     })
-}
-
-fn sina_stock_symbol(raw: &str) -> Option<(String, String)> {
-    let prefix = raw.get(..2)?;
-    let code = raw.get(2..)?;
-    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let suffix = match prefix {
-        "sh" => "SS",
-        "sz" => "SZ",
-        "bj" => "BJ",
-        _ => return None,
-    };
-    Some((format!("{code}.{suffix}"), code.to_string()))
-}
-
-fn json_number(row: &Value, key: &str) -> Option<f64> {
-    row.get(key).and_then(|value| {
-        value
-            .as_f64()
-            .or_else(|| value.as_str()?.parse::<f64>().ok())
-    })
-}
-
-fn is_st_name(name: &str) -> bool {
-    name.to_ascii_uppercase().contains("ST")
 }
 
 fn prefix_for(code: &str) -> &'static str {

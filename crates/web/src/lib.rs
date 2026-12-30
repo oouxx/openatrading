@@ -22,8 +22,10 @@ use tokio::sync::RwLock;
 
 use axum::{
     extract::DefaultBodyLimit,
+    http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
-    Router,
+    Json, Router,
 };
 use openatrading_core::log::Level;
 use tower_http::cors::{Any, CorsLayer};
@@ -34,6 +36,11 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use openatrading_core::context::AppContext;
 use openatrading_core::llm::McpConfigStore;
 pub use openatrading_core::RoleEntry;
+
+/// 统一的 JSON 错误响应（`{"error": ...}`）。
+pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
+}
 
 pub struct AppState {
     pub ctx: AppContext,

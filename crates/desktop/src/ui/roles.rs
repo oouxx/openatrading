@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 
 use crate::backend::{Backend, SubscriptionGuard};
 use crate::format;
+use crate::format::parse_picker_date;
 use crate::state::ActiveStockState;
 use crate::theme::{palette, Palette};
 use crate::ui::common;
@@ -136,7 +137,7 @@ struct PnlChartPoint {
 }
 
 fn today_str() -> String {
-    openatrading_core::utils::time::beijing_now()
+    openatrading_core::api::utils::beijing_now()
         .format("%Y-%m-%d")
         .to_string()
 }
@@ -1207,7 +1208,7 @@ impl RolesView {
                     format!(
                         "{} ({})",
                         format::fmt_signed_money(total_pnl.unwrap_or(0.)),
-                        total_pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())
+                        format::fmt_pct_opt(total_pct)
                     ),
                     c.pct(total_pnl),
                     c,
@@ -1385,7 +1386,7 @@ impl RolesView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(c.pct(pct))
-                                    .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                                    .child(format::fmt_pct_opt(pct)),
                             ),
                     ),
                     common::cell_box(cols.w(6)).child(
@@ -1587,7 +1588,7 @@ impl RolesView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(c.pct(pct))
-                                    .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                                    .child(format::fmt_pct_opt(pct)),
                             ),
                     ),
                 ];
@@ -1771,70 +1772,67 @@ impl RolesView {
         } else {
             "区间累计收益".to_string()
         };
-        let header =
-            v_flex()
-                .w_full()
-                .gap(px(4.))
-                .p(px(16.))
-                .child(div().text_xs().text_color(c.muted_fg).child(summary_label))
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_semibold()
-                        .text_color(c.pct(Some(total_pct)))
-                        .child(format::fmt_pct(total_pct)),
-                )
-                .child(
+        let header = v_flex()
+            .w_full()
+            .gap(px(4.))
+            .p(px(16.))
+            .child(div().text_xs().text_color(c.muted_fg).child(summary_label))
+            .child(
+                div()
+                    .text_2xl()
+                    .font_semibold()
+                    .text_color(c.pct(Some(total_pct)))
+                    .child(format::fmt_pct(total_pct)),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(20.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(kv_block(
+                        "盈亏",
+                        format::fmt_signed_money(total_pnl),
+                        c.pct(Some(total_pnl)),
+                        c,
+                    ))
+                    .child(kv_block(
+                        "权益",
+                        format!("¥{}", format::fmt_money(last_equity)),
+                        c.fg,
+                        c,
+                    ))
+                    .when_some(excess, |this, excess| {
+                        this.child(kv_block(
+                            "较上证",
+                            format::fmt_pct(excess),
+                            c.pct(Some(excess)),
+                            c,
+                        ))
+                    }),
+            )
+            .when(!other_benchmarks.is_empty(), |this| {
+                this.child(
                     h_flex()
                         .w_full()
-                        .gap(px(20.))
-                        .items_center()
+                        .gap(px(12.))
                         .flex_wrap()
-                        .child(kv_block(
-                            "盈亏",
-                            format::fmt_signed_money(total_pnl),
-                            c.pct(Some(total_pnl)),
-                            c,
-                        ))
-                        .child(kv_block(
-                            "权益",
-                            format!("¥{}", format::fmt_money(last_equity)),
-                            c.fg,
-                            c,
-                        ))
-                        .when_some(excess, |this, excess| {
-                            this.child(kv_block(
-                                "较上证",
-                                format::fmt_pct(excess),
-                                c.pct(Some(excess)),
-                                c,
-                            ))
-                        }),
+                        .text_xs()
+                        .children(other_benchmarks.into_iter().map(|b| {
+                            let name = b
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let pct = b.get("pct").and_then(Value::as_f64);
+                            h_flex()
+                                .gap(px(4.))
+                                .child(div().text_color(c.muted_fg).child(name))
+                                .child(div().text_color(c.pct(pct)).child(format::fmt_pct_opt(pct)))
+                                .into_any_element()
+                        })),
                 )
-                .when(!other_benchmarks.is_empty(), |this| {
-                    this.child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(12.))
-                            .flex_wrap()
-                            .text_xs()
-                            .children(other_benchmarks.into_iter().map(|b| {
-                                let name = b
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let pct = b.get("pct").and_then(Value::as_f64);
-                                h_flex()
-                                    .gap(px(4.))
-                                    .child(div().text_color(c.muted_fg).child(name))
-                                    .child(div().text_color(c.pct(pct)).child(
-                                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                                    ))
-                                    .into_any_element()
-                            })),
-                    )
-                });
+            });
 
         let view_idx = if self.pnl_view == PnlView::Curve {
             0
@@ -2804,17 +2802,6 @@ fn parse_search(value: &Value) -> Vec<SearchItem> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn parse_picker_date(text: &str) -> Option<jiff::civil::Date> {
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() != 8 {
-        return None;
-    }
-    let year = digits[0..4].parse::<i16>().ok()?;
-    let month = digits[4..6].parse::<i8>().ok()?;
-    let day = digits[6..8].parse::<i8>().ok()?;
-    jiff::civil::Date::new(year, month, day).ok()
 }
 
 const BOARD_LOT: f64 = 100.;

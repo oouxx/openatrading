@@ -1,4 +1,4 @@
-import { PANE_KIND_LABELS, type PaneKind } from "@/stores/layoutStore"
+import { PANE_KIND_LABELS, type PaneKind } from "@/lib/layoutTypes"
 import { PANE_ICONS } from "@/lib/paneRegistry"
 import { Terminal } from "lucide-react"
 

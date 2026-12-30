@@ -9,8 +9,10 @@ import {
   eachLeaf,
   isMarketPaneKind,
   resolvePaneKind,
-  useLayoutStore,
   type PaneKind,
+} from "@/lib/layoutTypes"
+import {
+  useLayoutStore,
 } from "@/stores/layoutStore"
 import { cn } from "@/lib/utils"
 

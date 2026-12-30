@@ -11,24 +11,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::atrading_home;
-
 /// 附件缓存目录名：`<data_dir>/attachments`。
 pub const ATTACHMENTS_DIR_NAME: &str = "attachments";
 /// 通用临时目录名：`<data_dir>/tmp`。
 pub const TEMP_DIR_NAME: &str = "tmp";
-
-/// 附件落盘目录。
-#[must_use]
-pub fn attachments_dir() -> PathBuf {
-    atrading_home().join(ATTACHMENTS_DIR_NAME)
-}
-
-/// 通用临时目录。
-#[must_use]
-pub fn temp_dir() -> PathBuf {
-    atrading_home().join(TEMP_DIR_NAME)
-}
 
 /// 一个目录的用量：常规文件数量与字节数（递归，不跟随符号链接）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -61,12 +47,12 @@ pub fn is_inside_dir(path: &Path, root: &Path) -> bool {
     path.starts_with(root) && path != root
 }
 
-/// 统计目录用量。
+/// 统计目录用量；`count_file` 决定某个常规文件是否计入文件数（字节数总是计入）。
 ///
 /// 单项读取失败（无权限、统计过程中被并发删除）直接跳过：这是一个展示型
 /// 接口，不该因为一个坏条目整体失败。
 #[must_use]
-pub fn dir_usage(dir: &Path) -> DirUsage {
+pub fn dir_usage_with(dir: &Path, count_file: &dyn Fn(&Path) -> bool) -> DirUsage {
     let mut usage = DirUsage::default();
     let Ok(entries) = fs::read_dir(dir) else {
         return usage;
@@ -77,16 +63,24 @@ pub fn dir_usage(dir: &Path) -> DirUsage {
         };
         if file_type.is_dir() {
             // 符号链接指向目录时 `file_type` 是 symlink，不会走这里，避免绕出去。
-            usage.add(dir_usage(&entry.path()));
+            usage.add(dir_usage_with(&entry.path(), count_file));
         } else if file_type.is_file() {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            usage.files = usage.files.saturating_add(1);
+            if count_file(&entry.path()) {
+                usage.files = usage.files.saturating_add(1);
+            }
             usage.bytes = usage.bytes.saturating_add(meta.len());
         }
     }
     usage
+}
+
+/// 统计目录用量（所有常规文件都计入）。
+#[must_use]
+pub fn dir_usage(dir: &Path) -> DirUsage {
+    dir_usage_with(dir, &|_| true)
 }
 
 /// 清理结果。
@@ -98,20 +92,15 @@ pub struct ClearedDir {
     pub errors: Vec<String>,
 }
 
-/// 删除目录下的全部内容，保留目录本身。
+/// 删除目录下的全部内容，保留目录本身；`skip` 里列出的路径不清理。
 ///
 /// `root` 是允许清理的数据根：`dir` 必须落在它内部（见 [`is_inside_dir`]）。
 /// 目录不存在时视为"已经干净"，返回零值而不是错误：用户点清理时缓存目录
 /// 通常还没被创建，那不该报错。
 ///
 /// 符号链接只删链接本身（`remove_file`），不跟进目标目录。
-pub fn clear_dir(dir: &Path, root: &Path) -> ClearedDir {
-    clear_dir_skipping(dir, root, &std::collections::HashSet::new())
-}
-
-/// 同 [`clear_dir`]，但跳过 `skip` 里列出的路径。
 ///
-/// 用途：清理缓存时正好有 prompt 在读某个附件（在途），删掉它会让那一轮直接
+/// `skip` 用于清理时正好有 prompt 在读某个附件（在途），删掉它会让那一轮直接
 /// 失败。跳过的条目会在 `errors` 里留一句说明——静默保留比静默删除更容易解释。
 pub fn clear_dir_skipping(
     dir: &Path,
@@ -211,6 +200,7 @@ pub fn save_cache_state(root: &Path, state: &CacheState) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atrading_home;
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -232,7 +222,11 @@ mod tests {
         assert_eq!(usage, DirUsage::new(2, 42));
 
         // 数据根 = 系统临时目录，缓存目录是它的子目录（与品牌根的真实关系一致）。
-        let cleared = clear_dir(&root, &std::env::temp_dir());
+        let cleared = clear_dir_skipping(
+            &root,
+            &std::env::temp_dir(),
+            &std::collections::HashSet::new(),
+        );
         assert_eq!(cleared.removed, DirUsage::new(2, 42));
         assert!(cleared.errors.is_empty(), "{}", cleared.errors.join("; "));
         assert!(root.is_dir(), "目录本身要保留");
@@ -246,7 +240,7 @@ mod tests {
         let root = scratch("missing");
         let gone = root.join("never-created");
         assert_eq!(dir_usage(&gone), DirUsage::default());
-        let cleared = clear_dir(&gone, &root);
+        let cleared = clear_dir_skipping(&gone, &root, &std::collections::HashSet::new());
         assert_eq!(cleared, ClearedDir::default());
         let _ = fs::remove_dir_all(&root);
     }
@@ -257,7 +251,7 @@ mod tests {
         fs::write(root.join("keep.bin"), b"do not delete").unwrap_or_else(|e| panic!("write: {e}"));
 
         let data_dir = atrading_home();
-        let cleared = clear_dir(&root, &data_dir);
+        let cleared = clear_dir_skipping(&root, &data_dir, &std::collections::HashSet::new());
 
         assert_eq!(cleared.removed, DirUsage::default());
         assert_eq!(cleared.errors.len(), 1);
@@ -331,7 +325,7 @@ mod tests {
         };
         save_cache_state(&root, &state).unwrap_or_else(|e| panic!("save: {e}"));
 
-        let cleared = clear_dir(&cache, &root);
+        let cleared = clear_dir_skipping(&cache, &root, &std::collections::HashSet::new());
         assert_eq!(cleared.removed, DirUsage::new(1, 1));
 
         // 记录文件在数据根、不在缓存目录里，清理不应当把它一起删了。
@@ -358,7 +352,7 @@ mod tests {
 
         // 用另一个根去清同一路径：必须被拒。
         let other_root = root.join("other-data");
-        let cleared = clear_dir(&cache, &other_root);
+        let cleared = clear_dir_skipping(&cache, &other_root, &std::collections::HashSet::new());
 
         assert_eq!(cleared.removed, DirUsage::default());
         assert_eq!(cleared.errors.len(), 1);

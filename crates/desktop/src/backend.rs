@@ -22,12 +22,30 @@ use openatrading_core::utils::attachments::{
     AttachmentScope, AttachmentService, FileAttachment, ImageAttachment,
 };
 use openatrading_web::gateway::Gateway;
-use openatrading_web::{chat, handlers, mcp, AppState, RoleEntry};
+use openatrading_web::{chat, handlers, mcp, AppState};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 pub type StreamMsg = Result<String, String>;
+
+/// 解析行情流的一条 SSE 消息：`{"error": ...}` 视为失败，其余返回解析后的 JSON。
+pub fn parse_stream(msg: StreamMsg) -> Result<Option<Value>, String> {
+    match msg {
+        Ok(text) => {
+            let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            if value.get("error").is_some() {
+                return Err(value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("行情流错误")
+                    .to_string());
+            }
+            Ok(Some(value))
+        }
+        Err(e) => Err(e),
+    }
+}
 
 pub struct Backend {
     pub state: Arc<AppState>,
@@ -39,64 +57,6 @@ pub struct Backend {
 struct DesktopServices {
     mcp: tokio::sync::Mutex<Option<watch::Sender<bool>>>,
     telegram: tokio::sync::Mutex<Option<watch::Sender<bool>>>,
-}
-
-pub fn load_env() {
-    let global_env = openatrading_core::atrading_home().join(".env");
-    if global_env.exists() {
-        dotenvy::from_path(&global_env).ok();
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let project_env = cwd.join(".atrading").join(".env");
-        if project_env.exists() {
-            dotenvy::from_path(&project_env).ok();
-        }
-    }
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-fn build_roles() -> Vec<RoleEntry> {
-    let mut roles: Vec<RoleEntry> = Vec::new();
-    let config_path = openatrading_core::atrading_home().join("config.toml");
-    if config_path.exists() {
-        if let Ok(raw) = std::fs::read_to_string(&config_path) {
-            #[derive(serde::Deserialize)]
-            struct RolesCfg {
-                #[serde(default)]
-                roles: Vec<RoleItem>,
-            }
-            #[derive(serde::Deserialize)]
-            struct RoleItem {
-                name: String,
-                #[serde(default)]
-                display_name: Option<String>,
-                #[serde(default = "default_true")]
-                readonly: bool,
-                #[serde(default)]
-                initial_capital: Option<f64>,
-            }
-            if let Ok(parsed) = toml::from_str::<RolesCfg>(&raw) {
-                for rc in parsed.roles {
-                    if !roles.iter().any(|r| r.name == rc.name) {
-                        let display_name = rc.display_name.unwrap_or_else(|| rc.name.clone());
-                        roles.push(RoleEntry {
-                            name: rc.name,
-                            display_name,
-                            readonly: rc.readonly,
-                            initial_capital: rc
-                                .initial_capital
-                                .unwrap_or(openatrading_core::roles::DEFAULT_INITIAL_CAPITAL),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    roles.extend(openatrading_core::roles::list_roles_from_disk());
-    roles
 }
 
 impl Backend {
@@ -275,7 +235,8 @@ impl Backend {
         &self,
         query: String,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-        self.run_future(async move { handlers::search_stocks_data(&query).await })
+        let state = self.state.clone();
+        self.run_future(async move { handlers::search_stocks_data(&state, &query).await })
     }
 
     pub fn realtime(
@@ -1423,9 +1384,12 @@ fn mcp_error(err: McpConfigError) -> String {
 async fn bootstrap_gateway() -> Result<Arc<AppState>> {
     let db_path = openatrading_core::atrading_home().join("data.db");
     let gateway = Gateway::init(&db_path)?;
-    let roles = build_roles();
 
     let app_config = openatrading_cli::cli::config::AppConfig::load().ok();
+    let roles = app_config
+        .as_ref()
+        .map(openatrading_cli::cli::service_cmd::build_roles)
+        .unwrap_or_default();
     let social: Arc<dyn openatrading_core::social::NotificationSender> = app_config
         .as_ref()
         .and_then(|cfg| cfg.social.as_ref())

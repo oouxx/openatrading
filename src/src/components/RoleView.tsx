@@ -8,6 +8,8 @@ import { StatusBanner } from "@/components/status-banner"
 import { DataEmpty, DataError, DataLoading } from "@/components/data-state"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { errorText } from "@/lib/errors"
+import { formatSignedMoney } from "@/lib/format"
 import {
   Dialog,
   DialogContent,
@@ -17,7 +19,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import {
-  fetchJson,
   type RoleEntry,
   type RolePosition,
   type RoleAccount,
@@ -25,8 +26,8 @@ import {
   type ClosedPosition,
 } from "@/stores/data"
 import { cn } from "@/lib/utils"
-import { roleKeys } from "@/hooks/query/queryKeys"
 import {
+  rolePositionsQueryOptions,
   useRoleList,
   useRolePositions,
   useRoleAccount,
@@ -48,16 +49,6 @@ const DASH = "—"
 /** 成交/平仓时间统一到分钟。 */
 function formatTradeTime(value: string): string {
   return value.replace("T", " ").slice(0, 16)
-}
-
-/** 带正负号的金额。 */
-function formatSignedMoney(v: number): string {
-  return `${v >= 0 ? "+" : "-"}¥${formatMoney(Math.abs(v))}`
-}
-
-function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return error ? String(error) : "未知错误"
 }
 
 /** 表格区域的加载/错误状态。 */
@@ -426,12 +417,10 @@ export default function RoleView() {
   // Fetch all visible roles' positions for sidebar PnL stats
   const positionQueries = useQueries({
     queries: visibleRoles.map((r) => ({
-      queryKey: roleKeys.positions(r.name),
-      queryFn: () => fetchJson<RolePosition[]>(`/api/roles/${r.name}/positions`),
+      ...rolePositionsQueryOptions(r.name),
       staleTime: ROLE_LIVE_REFRESH_MS,
       refetchInterval: ROLE_SIDEBAR_REFRESH_MS,
       refetchOnWindowFocus: true,
-      enabled: !!r.name,
     })),
   })
 

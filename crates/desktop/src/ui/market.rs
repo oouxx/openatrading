@@ -35,6 +35,7 @@ use serde_json::Value;
 
 use crate::backend::Backend;
 use crate::format;
+use crate::format::parse_picker_date;
 use crate::state::ActiveStockState;
 use crate::theme::{palette, Palette};
 use crate::ui::common;
@@ -1140,11 +1141,7 @@ impl MarketView {
                 cols.w(1),
                 vec![
                     (format::fmt_price(price), c.pct(pct), cols.w(2)),
-                    (
-                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                        c.pct(pct),
-                        cols.w(3),
-                    ),
+                    (format::fmt_pct_opt(pct), c.pct(pct), cols.w(3)),
                     (
                         days.map(|d| format!("{d:.0}板"))
                             .unwrap_or_else(|| "—".into()),
@@ -1689,9 +1686,7 @@ impl MarketView {
                                 vec![
                                     (board_text, pct_color, ladder_cols.w(2)),
                                     (
-                                        item.turnover
-                                            .map(|v| format!("{v:.2}%"))
-                                            .unwrap_or_else(|| "—".into()),
+                                        format::fmt_percent_opt(item.turnover),
                                         c.fg,
                                         ladder_cols.w(3),
                                     ),
@@ -1779,15 +1774,9 @@ impl MarketView {
                         first_cols.w(1),
                         vec![
                             (format::fmt_price(item.price), c.fg, first_cols.w(2)),
+                            (format::fmt_pct_opt(item.pct), pct_color, first_cols.w(3)),
                             (
-                                item.pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                                pct_color,
-                                first_cols.w(3),
-                            ),
-                            (
-                                item.turnover
-                                    .map(|v| format!("{v:.2}%"))
-                                    .unwrap_or_else(|| "—".into()),
+                                format::fmt_percent_opt(item.turnover),
                                 c.fg,
                                 first_cols.w(4),
                             ),
@@ -2250,15 +2239,9 @@ impl MarketView {
                         c.pct(pct),
                         cols.w(2),
                     ),
+                    (format::fmt_pct_opt(pct), c.pct(pct), cols.w(3)),
                     (
-                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                        c.pct(pct),
-                        cols.w(3),
-                    ),
-                    (
-                        num(item, "turnover_ratio")
-                            .map(|v| format!("{v:.2}%"))
-                            .unwrap_or_else(|| "—".into()),
+                        format::fmt_percent_opt(num(item, "turnover_ratio")),
                         c.fg,
                         cols.w(4),
                     ),
@@ -2378,12 +2361,7 @@ impl MarketView {
             let leader_pct = num(item, "leading_stock_pct");
             let cells = vec![
                 common::cell_stacked(name, String::new(), None, c.fg, c.muted_fg),
-                common::cell_text(
-                    pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                    c.pct(pct),
-                    cols.w(1),
-                    true,
-                ),
+                common::cell_text(format::fmt_pct_opt(pct), c.pct(pct), cols.w(1), true),
                 common::cell_text(
                     format::fmt_yuan_compact(net.unwrap_or(0.)),
                     c.pct(net),
@@ -2634,15 +2612,9 @@ impl MarketView {
                 cols.w(1),
                 vec![
                     (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(2)),
+                    (format::fmt_pct_opt(pct), c.pct(pct), cols.w(3)),
                     (
-                        pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                        c.pct(pct),
-                        cols.w(3),
-                    ),
-                    (
-                        num(item, "turnover_rate")
-                            .map(|v| format!("{v:.2}%"))
-                            .unwrap_or_else(|| "—".into()),
+                        format::fmt_percent_opt(num(item, "turnover_rate")),
                         c.fg,
                         cols.w(4),
                     ),
@@ -2804,7 +2776,7 @@ impl MarketView {
                 div()
                     .text_xs()
                     .text_color(c.pct(pct))
-                    .child(pct.map(format::fmt_pct).unwrap_or_else(|| "—".into())),
+                    .child(format::fmt_pct_opt(pct)),
             )
             .child(
                 h_flex()
@@ -3027,12 +2999,7 @@ impl MarketView {
                     cols.w(1),
                     true,
                 ),
-                common::cell_text(
-                    change.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-                    c.pct(change),
-                    cols.w(2),
-                    true,
-                ),
+                common::cell_text(format::fmt_pct_opt(change), c.pct(change), cols.w(2), true),
                 common::cell_text(
                     format::fmt_yuan_compact(num(day, "main_net").unwrap_or(0.)),
                     c.pct(num(day, "main_net")),
@@ -3646,7 +3613,7 @@ impl MarketView {
             ))
             .child(metric_card(
                 "涨跌幅",
-                pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
+                format::fmt_pct_opt(pct),
                 c.pct(pct),
                 c,
             ))
@@ -6081,17 +6048,6 @@ fn num(value: &Value, key: &str) -> Option<f64> {
     value.get(key).and_then(Value::as_f64)
 }
 
-fn parse_picker_date(text: &str) -> Option<jiff::civil::Date> {
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() != 8 {
-        return None;
-    }
-    let year = digits[0..4].parse::<i16>().ok()?;
-    let month = digits[4..6].parse::<i8>().ok()?;
-    let day = digits[6..8].parse::<i8>().ok()?;
-    jiff::civil::Date::new(year, month, day).ok()
-}
-
 fn common_stat(label: &'static str, value: String, color: Hsla, muted: Hsla) -> AnyElement {
     v_flex()
         .gap(px(1.))
@@ -6303,12 +6259,7 @@ fn dragon_row(
         );
     let data_cells = vec![
         (format_seat_amount(net), c.pct(net), cols.w(1), true),
-        (
-            pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-            c.pct(pct),
-            cols.w(2),
-            true,
-        ),
+        (format::fmt_pct_opt(pct), c.pct(pct), cols.w(2), true),
         (reason_text, c.secondary_fg, cols.w(3), false),
     ];
     let mut cells = vec![common::cell_clickable(
@@ -6361,20 +6312,14 @@ fn stock_flow_row(
         .child(div().min_w_0().truncate().text_xs().child(name));
     let data_cells = vec![
         (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(2)),
-        (
-            pct.map(format::fmt_pct).unwrap_or_else(|| "—".into()),
-            c.pct(pct),
-            cols.w(3),
-        ),
+        (format::fmt_pct_opt(pct), c.pct(pct), cols.w(3)),
         (
             format::fmt_yuan_compact(num(item, "main_net").unwrap_or(0.)),
             c.pct(num(item, "main_net")),
             cols.w(4),
         ),
         (
-            num(item, "main_net_ratio")
-                .map(|v| format!("{v:.2}%"))
-                .unwrap_or_else(|| "—".into()),
+            format::fmt_percent_opt(num(item, "main_net_ratio")),
             c.pct(num(item, "main_net_ratio")),
             cols.w(5),
         ),

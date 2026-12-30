@@ -5,7 +5,7 @@
 //! - [`DiscordAdapter`]：双向通道（`Channel`），通过 Gateway WebSocket 接收消息
 
 use crate::event::{AdapterError, MessageEvent, Platform};
-use crate::{Channel, NotificationSender};
+use crate::{split_text_chunks, Channel, NotificationSender};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures_util::stream::SplitSink;
@@ -40,7 +40,7 @@ impl DiscordChannel {
 #[async_trait]
 impl NotificationSender for DiscordChannel {
     async fn send_text(&self, text: &str) -> Result<()> {
-        for chunk in split_chunks(text, MAX_MESSAGE_LEN) {
+        for chunk in split_text_chunks(text, MAX_MESSAGE_LEN) {
             self.send_chunk(chunk).await?;
         }
         Ok(())
@@ -65,20 +65,6 @@ impl DiscordChannel {
         }
         Ok(())
     }
-}
-
-fn split_chunks(text: &str, max_len: usize) -> Vec<&str> {
-    if text.len() <= max_len {
-        return vec![text];
-    }
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    while start < text.len() {
-        let end = (start + max_len).min(text.len());
-        chunks.push(&text[start..end]);
-        start = end;
-    }
-    chunks
 }
 
 // ── Gateway WebSocket 双向通道 ────────────────────────────────
@@ -184,7 +170,7 @@ impl Channel for DiscordAdapter {
     /// 通过 REST API 回复消息。
     async fn reply(&self, event: &MessageEvent, text: &str) -> Result<(), AdapterError> {
         let url = format!("{}/channels/{}/messages", API_BASE, event.channel_id);
-        for chunk in split_chunks(text, MAX_MESSAGE_LEN) {
+        for chunk in split_text_chunks(text, MAX_MESSAGE_LEN) {
             let resp = self
                 .client
                 .post(&url)

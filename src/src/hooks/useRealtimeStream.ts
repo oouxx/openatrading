@@ -1,16 +1,7 @@
 import { getApiBaseUrl } from "@/stores/data"
 
-import { toYahooSymbol } from "@/lib/stock-utils"
+import { toUpstreamSymbol } from "@/lib/stock-utils"
 import { pickSymbolPayload } from "@/lib/stream-payload"
-
-/** 归一化失败时回退原始输入，保持与后端容错行为一致。 */
-function normalizeSymbolSafe(raw: string): string {
-  try {
-    return toYahooSymbol(raw)
-  } catch {
-    return raw
-  }
-}
 
 function safeParse(raw: string, context: string): Record<string, unknown> | null {
   try {
@@ -21,44 +12,24 @@ function safeParse(raw: string, context: string): Record<string, unknown> | null
   }
 }
 
-/** 实时行情（后端 RealtimeQuote）。 */
-export interface RealtimeQuote {
-  last_px?: number
-  preclose_px?: number
-  open_px?: number
-  high_px?: number
-  low_px?: number
-  px_change_rate?: number
-  amplitude?: number
-  turnover_ratio?: number
-  dyn_pe?: number
-  dyn_pb_rate?: number
-  market_value?: number
-  circulation_value?: number
-  volume_ratio?: number
-  turnover_volume?: number
-}
+export type { RealtimeQuote } from "@/stores/data"
 
-/** 订阅单只股票的实时行情（SSE），返回取消订阅函数。 */
-export function subscribeRealtime<T = unknown>(
-  symbol: string,
-  onData: (data: T) => void,
+/** 打开一条行情 SSE 连接，把解析后的事件交给 `onPayload`（`error` 事件走 `onError`）。 */
+function openStream(
+  path: string,
+  query: string,
+  context: string,
+  onPayload: (data: Record<string, unknown>) => void,
   onError?: (err: string) => void
 ): () => void {
-  if (!symbol) return () => {}
-  const normalized = normalizeSymbolSafe(symbol)
-
-  const es = new EventSource(
-    `${getApiBaseUrl()}/api/realtime/stream?symbols=${encodeURIComponent(normalized)}`
-  )
+  const es = new EventSource(`${getApiBaseUrl()}${path}?${query}`)
   es.onmessage = (e) => {
-    const parsed = safeParse(e.data, "realtime")
+    const parsed = safeParse(e.data, context)
     if (!parsed) return
     if (parsed.error) {
       onError?.(String(parsed.error))
     } else {
-      const found = pickSymbolPayload(parsed, normalized)
-      if (found) onData(found as T)
+      onPayload(parsed)
     }
   }
   es.onerror = () => {
@@ -68,6 +39,27 @@ export function subscribeRealtime<T = unknown>(
     }
   }
   return () => es.close()
+}
+
+/** 订阅单只股票的实时行情（SSE），返回取消订阅函数。 */
+export function subscribeRealtime<T = unknown>(
+  symbol: string,
+  onData: (data: T) => void,
+  onError?: (err: string) => void
+): () => void {
+  if (!symbol) return () => {}
+  const normalized = toUpstreamSymbol(symbol)
+
+  return openStream(
+    "/api/realtime/stream",
+    `symbols=${encodeURIComponent(normalized)}`,
+    "realtime",
+    (parsed) => {
+      const found = pickSymbolPayload(parsed, normalized)
+      if (found) onData(found as T)
+    },
+    onError
+  )
 }
 
 /** 批量订阅实时行情（按连接分片），按原始代码回调 `{ code, data }`。 */
@@ -104,56 +96,20 @@ function subscribeRealtimeBatchChunk<T = unknown>(
 ): () => void {
   if (symbols.length === 0) return () => {}
 
-  const normalizedSymbols = symbols.map(normalizeSymbolSafe)
-  const code = normalizedSymbols.join(",")
+  const normalizedSymbols = symbols.map(toUpstreamSymbol)
 
-  const es = new EventSource(
-    `${getApiBaseUrl()}/api/realtime/stream?symbols=${encodeURIComponent(code)}`
-  )
-  es.onmessage = (e) => {
-    const parsed = safeParse(e.data, "realtime-batch")
-    if (!parsed) return
-    if (parsed.error) {
-      onError?.(String(parsed.error))
-    } else {
+  return openStream(
+    "/api/realtime/stream",
+    `symbols=${encodeURIComponent(normalizedSymbols.join(","))}`,
+    "realtime-batch",
+    (parsed) => {
       for (let i = 0; i < symbols.length; i++) {
         const found = pickSymbolPayload(parsed, normalizedSymbols[i])
         if (found) onData(symbols[i], found as T)
       }
-    }
-  }
-  es.onerror = () => {
-    onError?.("connection error")
-    if (es.readyState === EventSource.CLOSED) {
-      es.close()
-    }
-  }
-  return () => es.close()
-}
-
-function sseStream(
-  urlPath: string,
-  onData: (data: unknown) => void,
-  onError?: (err: string) => void
-): () => void {
-  const es = new EventSource(`${getApiBaseUrl()}${urlPath}`)
-
-  es.onmessage = (e) => {
-    const data = safeParse(e.data, urlPath)
-    if (!data) return
-    if (data.error) {
-      onError?.(String(data.error))
-    } else {
-      onData(data)
-    }
-  }
-  es.onerror = () => {
-    onError?.("connection error")
-    if (es.readyState === EventSource.CLOSED) {
-      es.close()
-    }
-  }
-  return () => es.close()
+    },
+    onError
+  )
 }
 
 /** 订阅盘口五档（SSE），返回清理函数。 */
@@ -164,12 +120,12 @@ export function subscribeOrderBook<T = unknown>(
 ): () => void {
   if (!symbol) return () => {}
 
-  return sseStream(
-    `/api/order-book/stream?symbols=${encodeURIComponent(symbol)}`,
+  return openStream(
+    "/api/order-book/stream",
+    `symbols=${encodeURIComponent(symbol)}`,
+    "order-book",
     (data) => {
-      const map = data as Record<string, unknown>
-
-      const found = pickSymbolPayload(map, symbol)
+      const found = pickSymbolPayload(data, symbol)
       if (found) onData(found as T)
     },
     onError
@@ -186,15 +142,14 @@ export function subscribeKline<T = unknown>(
 ): () => void {
   if (!symbol) return () => {}
 
-  const wrappedOnData = (data: unknown) => {
-    const map = data as Record<string, unknown>
-    const found = pickSymbolPayload(map, symbol)
-    if (found) onData(found as T)
-  }
-
-  return sseStream(
-    `/api/kline/stream?symbols=${encodeURIComponent(symbol)}&period=${period}&count=${count}`,
-    wrappedOnData,
+  return openStream(
+    "/api/kline/stream",
+    `symbols=${encodeURIComponent(symbol)}&period=${period}&count=${count}`,
+    "kline",
+    (data) => {
+      const found = pickSymbolPayload(data, symbol)
+      if (found) onData(found as T)
+    },
     onError
   )
 }

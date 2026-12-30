@@ -12,22 +12,16 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
+use crate::error_response;
+
 /// 落盘上限。正常布局只有几 KB，512KB 既够极端自定义，也能挡住误传的大文件。
 const MAX_BYTES: usize = 512 * 1024;
 /// 自定义布局数量上限（与前端导入上限保持一致）。
 const MAX_LAYOUTS: usize = 50;
 
-fn layouts_path() -> std::path::PathBuf {
-    openatrading_core::atrading_home().join("workspace-layouts.json")
-}
-
-fn error_response(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
-}
-
 /// 读取快照；文件不存在或内容损坏都返回 `None`（前端会回落到本地缓存并重新上传）。
 fn read_snapshot() -> Option<Value> {
-    let path = layouts_path();
+    let path = openatrading_core::utils::workspace_layouts_path();
     let text = std::fs::read_to_string(&path).ok()?;
     match serde_json::from_str::<Value>(&text) {
         Ok(value) if value.is_object() => Some(value),
@@ -40,7 +34,7 @@ fn read_snapshot() -> Option<Value> {
 }
 
 fn write_snapshot(text: &str) -> Result<(), String> {
-    let path = layouts_path();
+    let path = openatrading_core::utils::workspace_layouts_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

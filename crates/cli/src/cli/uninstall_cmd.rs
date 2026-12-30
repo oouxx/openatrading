@@ -6,35 +6,9 @@ pub fn cmd_uninstall() -> Result<()> {
 
     println!("🗑  正在卸载 openatrading...\n");
 
-    // 停止并移除 systemd 服务
-    if std::process::Command::new("systemctl")
-        .arg("--user")
-        .arg("status")
-        .arg("openatrading")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
-        println!("  停止 systemd 服务...");
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "stop", "openatrading"])
-            .status();
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "disable", "openatrading"])
-            .status();
-
-        let service_path = std::env::var("HOME")
-            .map(|h| std::path::PathBuf::from(h).join(".config/systemd/user/openatrading.service"))
-            .ok();
-        if let Some(ref path) = service_path {
-            if path.exists() {
-                let _ = std::fs::remove_file(path);
-                println!("  ✓ 已移除 systemd 服务文件");
-            }
-        }
-
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "daemon-reload"])
-            .status();
+    // 停止并卸载 gateway 服务（与 `openatrading gateway uninstall` 同一实现）
+    if let Err(error) = crate::cli::service_cmd::cmd_gateway_uninstall() {
+        println!("  ⚠ 服务卸载跳过: {error}");
     }
 
     // 询问是否删除配置

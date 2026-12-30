@@ -1,3 +1,4 @@
+import { formatRatioPct } from "@/lib/format"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Pause, Play, RefreshCw, RotateCcw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -31,7 +32,6 @@ import {
   eventPcp,
   eventTradingMinute,
   filterReplayEvents,
-  formatPct,
   formatTradingMinute,
   normalizeIndex,
   type DirectionFilter,
@@ -569,7 +569,7 @@ export default function ReplayView() {
                         good ? "text-up" : "text-down"
                       }`}
                     >
-                      {formatPct(eventPcp(event))}
+                      {formatRatioPct(eventPcp(event))}
                     </span>
                   </Button>
                 )
@@ -657,7 +657,7 @@ function SignalRow({
             good ? "text-up" : "text-down"
           }`}
         >
-          {formatPct(signal.pcp)}
+          {formatRatioPct(signal.pcp)}
         </span>
       </div>
       <div className="mt-1 flex items-center gap-2">
@@ -707,7 +707,7 @@ function EventDetail({
             <span className="text-tertiary text-caption shrink-0">{eventKindLabel(event)}</span>
           </div>
           <div className="font-number text-caption text-secondary mt-1">
-            {formatTradingMinute(eventTradingMinute(event))} · {formatPct(eventPcp(event))}
+            {formatTradingMinute(eventTradingMinute(event))} · {formatRatioPct(eventPcp(event))}
             {event.symbol ? ` · ${event.symbol}` : ""}
           </div>
         </div>
@@ -745,7 +745,7 @@ function EventDetail({
               >
                 <span className="text-primary">{stock.name}</span>
                 <span className={`font-number ${stock.pcp >= 0 ? "text-up" : "text-down"}`}>
-                  {formatPct(stock.pcp)}
+                  {formatRatioPct(stock.pcp)}
                 </span>
               </span>
             ))}

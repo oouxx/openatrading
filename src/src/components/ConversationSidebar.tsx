@@ -16,7 +16,8 @@ import {
 import { Search, Plus, Settings, Users, Star, Trash2 } from "lucide-react"
 import { useAppMode } from "@/contexts/useAppMode"
 import type { ChatSession } from "@/hooks/useChatThreads"
-import { paneKinds, useActiveLayout } from "@/stores/layoutStore"
+import { paneKinds } from "@/lib/layoutTypes"
+import { useActiveLayout } from "@/stores/layoutStore"
 import { cn } from "@/lib/utils"
 import { filterSessions } from "@/lib/session-filter"
 

@@ -17,8 +17,7 @@ use gpui::*;
 use gpui_kit::component::{ThemeMode, TitleBar};
 
 fn main() -> anyhow::Result<()> {
-    backend::load_env();
-    openatrading_core::init::bind_pi_rs_home();
+    openatrading_cli::cli::preflight();
     if let Err(e) = openatrading_core::init::ensure_initialized() {
         eprintln!("[desktop] 初始化 .atrading 失败: {e}");
     }

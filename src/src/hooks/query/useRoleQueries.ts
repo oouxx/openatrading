@@ -31,14 +31,21 @@ export function useRoleList() {
   })
 }
 
-export function useRolePositions(name: string) {
-  return useQuery({
+/** 持仓查询的 key/请求定义；侧边栏批量查询与单角色查询共用同一份 key。 */
+export function rolePositionsQueryOptions(name: string) {
+  return {
     queryKey: roleKeys.positions(name),
     queryFn: () => fetchJson<RolePosition[]>(`/api/roles/${name}/positions`),
+    enabled: !!name,
+  }
+}
+
+export function useRolePositions(name: string) {
+  return useQuery({
+    ...rolePositionsQueryOptions(name),
     staleTime: 10_000,
     refetchInterval: ROLE_LIVE_REFRESH_MS,
     refetchOnWindowFocus: true,
-    enabled: !!name,
   })
 }
 

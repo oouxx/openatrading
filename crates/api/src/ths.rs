@@ -8,14 +8,13 @@ use reqwest::Client;
 use serde_json::Value;
 use std::time::Duration;
 
-use crate::utils::compact_date;
+use crate::utils::{build_http_client, compact_date, BROWSER_USER_AGENT};
 
 const LIMIT_UP_URLS: [&str; 2] = [
     "https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool",
     "http://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool",
 ];
 const HOT_LIST_URL: &str = "https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock";
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const PAGE_LIMIT: u32 = 200;
 const MAX_PAGES: u32 = 20;
@@ -39,11 +38,7 @@ impl ThsClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
-                .user_agent(USER_AGENT)
-                .timeout(REQUEST_TIMEOUT)
-                .build()
-                .unwrap_or_else(|error| panic!("failed to build THS HTTP client: {error}")),
+            client: build_http_client(BROWSER_USER_AGENT, Some(REQUEST_TIMEOUT)),
         }
     }
 

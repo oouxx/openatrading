@@ -19,7 +19,9 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use serde_json::Value;
 
+use crate::format as fmt;
 use crate::theme::{self, palette};
+use crate::ui::streams::is_index_symbol;
 
 #[derive(Clone, Debug)]
 pub struct KlineCandle {
@@ -410,19 +412,19 @@ impl KlineChartView {
             .unwrap_or_else(|| "—".into());
         let open = candle
             .as_ref()
-            .map(|c| fmt_price(Some(c.open_or_close())))
+            .map(|c| fmt::fmt_price(Some(c.open_or_close())))
             .unwrap_or_else(|| "—".into());
         let high = candle
             .as_ref()
-            .map(|c| fmt_price(Some(c.high_or_close())))
+            .map(|c| fmt::fmt_price(Some(c.high_or_close())))
             .unwrap_or_else(|| "—".into());
         let low = candle
             .as_ref()
-            .map(|c| fmt_price(Some(c.low_or_close())))
+            .map(|c| fmt::fmt_price(Some(c.low_or_close())))
             .unwrap_or_else(|| "—".into());
         let close = candle
             .as_ref()
-            .map(|c| fmt_price(Some(c.close)))
+            .map(|c| fmt::fmt_price(Some(c.close)))
             .unwrap_or_else(|| "—".into());
         let volume = candle
             .as_ref()
@@ -494,13 +496,6 @@ fn ma_colors(dark: bool) -> [Hsla; 4] {
     }
 }
 
-fn fmt_price(value: Option<f64>) -> String {
-    match value {
-        Some(v) if v.is_finite() => format!("{v:.2}"),
-        _ => "—".into(),
-    }
-}
-
 fn fmt_volume(value: f64) -> String {
     if !value.is_finite() || value <= 0. {
         return "0".into();
@@ -512,18 +507,6 @@ fn fmt_volume(value: f64) -> String {
     } else {
         format!("{value:.0}")
     }
-}
-
-fn fmt_pct(value: f64) -> String {
-    format!("{}{:.2}%", if value > 0. { "+" } else { "" }, value)
-}
-
-fn is_index_symbol(symbol: &str) -> bool {
-    let code: String = symbol.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let suffix = symbol.rsplit('.').next().unwrap_or("").to_ascii_uppercase();
-    (suffix == "SS" && code.starts_with("000"))
-        || (suffix == "SZ" && code.starts_with("399"))
-        || code.starts_with("399")
 }
 
 fn limit_pct(symbol: &str) -> f64 {
@@ -1290,7 +1273,7 @@ fn paint_intraday(
         );
         labels.push(
             PlotText::new(
-                fmt_pct(pct),
+                fmt::fmt_pct(pct),
                 point(px(geom.left + geom.plot_w + 4.), px(y - 5.)),
                 if is_preclose { c.warning } else { c.muted_fg },
             )

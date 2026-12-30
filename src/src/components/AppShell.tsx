@@ -11,10 +11,12 @@ import { useWorkspaceShortcuts } from "@/hooks/useWorkspaceShortcuts"
 import { useThreadStore } from "@/stores/threadStore"
 import { useUiStore } from "@/stores/ui"
 import {
-  useActiveLayout,
-  useLayoutStore,
   type PaneLeaf,
   type WorkspaceLayout,
+} from "@/lib/layoutTypes"
+import {
+  useActiveLayout,
+  useLayoutStore,
 } from "@/stores/layoutStore"
 import { renderWorkspacePane } from "@/lib/paneRegistry"
 import SettingsSidebar from "./SettingsSidebar"

@@ -7,7 +7,13 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { DataError } from "@/components/data-state"
-import { formatCompactNumber, formatPct, pctClass } from "@/lib/format"
+import {
+  formatCompactNumber,
+  formatMoney,
+  formatPct,
+  formatSignedMoney,
+  pctClass,
+} from "@/lib/format"
 import {
   PNL_CALENDAR_STALE_MS,
   pnlCalendarQueryOptions,
@@ -131,14 +137,6 @@ function rangeOf(dim: Dimension, custom: { from: string; to: string }) {
     case "custom":
       return custom
   }
-}
-
-function money(value: number): string {
-  return value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
-function signedMoney(value: number): string {
-  return `${value >= 0 ? "+" : "-"}¥${money(Math.abs(value))}`
 }
 
 function metricValue(point: PnlCalendarPoint, metric: Metric): number {
@@ -401,8 +399,8 @@ function CurveChart({
             fill="transparent"
           >
             <title>{`${p.date}
-累计 ${signedMoney(p.cum_pnl)}（${formatPct(p.cum_pct)}）
-权益 ¥${money(p.equity)}`}</title>
+累计 ${formatSignedMoney(p.cum_pnl)}（${formatPct(p.cum_pct)}）
+权益 ¥${formatMoney(p.equity)}`}</title>
           </circle>
         ))}
     </svg>
@@ -497,7 +495,7 @@ function CalendarGrid({
             <div
               key={cell.date}
               className="hover:bg-hover flex flex-col items-center gap-0.5 rounded-md py-1"
-              title={`${cell.date}  当日盈亏 ${signedMoney(point.pnl)}（${formatPct(point.pct)}）\n累计 ${signedMoney(point.cum_pnl)}（${formatPct(point.cum_pct)}）\n权益 ¥${money(point.equity)}`}
+              title={`${cell.date}  当日盈亏 ${formatSignedMoney(point.pnl)}（${formatPct(point.pct)}）\n累计 ${formatSignedMoney(point.cum_pnl)}（${formatPct(point.cum_pct)}）\n权益 ¥${formatMoney(point.equity)}`}
             >
               {dayLabel}
               <span className={`text-micro tabular-nums ${metricClass(value, metric)}`}>
@@ -619,13 +617,13 @@ export function PnlPanel({ roleName }: { roleName: string }) {
                   <div
                     className={`text-body font-medium tabular-nums ${pctClass(summary.total_pnl)}`}
                   >
-                    {signedMoney(summary.total_pnl)}
+                    {formatSignedMoney(summary.total_pnl)}
                   </div>
                 </div>
                 <div>
                   <div className="text-tertiary text-micro">权益</div>
                   <div className="text-body text-primary font-medium tabular-nums">
-                    ¥{money(lastEquity)}
+                    ¥{formatMoney(lastEquity)}
                   </div>
                 </div>
               </div>

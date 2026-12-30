@@ -14,9 +14,9 @@ export function formatCompactNumber(value: number | null | undefined): string {
 }
 
 /** Format a decimal ratio (`0.0523`) as a signed percentage (`+5.23%`). */
-export function formatRatioPct(value: number): string {
+export function formatRatioPct(value: number, digits = 2): string {
   if (!Number.isFinite(value)) return "—"
-  return `${value >= 0 ? "+" : ""}${(value * 100).toFixed(2)}%`
+  return `${value >= 0 ? "+" : "-"}${(Math.abs(value) * 100).toFixed(digits)}%`
 }
 
 /**
@@ -64,4 +64,18 @@ export function formatRelativeTime(iso: string, now: Date = new Date()): string 
 /** 金额：千分位 + 两位小数（模拟盘记账全站统一这一个口径）。 */
 export function formatMoney(v: number): string {
   return v.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+/** 带正负号的金额（`+¥1,234.00` / `-¥1,234.00`）。 */
+export function formatSignedMoney(v: number): string {
+  return `${v >= 0 ? "+" : "-"}¥${formatMoney(Math.abs(v))}`
+}
+
+/** Unix 秒 → `HH:mm`（本地时间）；空值或非法值返回空串。 */
+export function formatClock(ts?: number | string | null): string {
+  if (!ts) return ""
+  const t = typeof ts === "string" ? parseInt(ts) : ts
+  if (!Number.isFinite(t) || t === 0) return ""
+  const d = new Date(t * 1000)
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }

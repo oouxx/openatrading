@@ -3,8 +3,7 @@
 //! # 架构
 //!
 //! - [`Channel`] trait：统一双向通信（发送 + 监听 + 回复 + 停止）
-//! - [`NotificationSender`] trait：单向推送（`Channel` 的子集，用于系统通知）
-//! - 装饰器：`CircuitBreakerChannel` / `PacedChannel` 叠加横切关注点
+//! - [`NotificationSender`] trait：单向推送（用于系统通知）
 //! - 各平台实现通过 feature gate 控制编译
 
 use anyhow::Result;
@@ -12,11 +11,8 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 pub mod adapter;
-pub mod circuit_breaker;
 pub mod event;
 pub mod listing;
-pub mod paced_channel;
-pub mod session;
 
 // Feature-gated platform implementations
 #[cfg(feature = "channel-discord")]
@@ -33,8 +29,7 @@ pub mod telegram;
 /// 统一消息通道：发送、监听、回复、停止。
 ///
 /// 一个 `Channel` 实现同时处理**出站**（`send` / `reply`）和**入站**
-/// （`listen`），与 zeroclaw 的 `Channel` trait 对齐。
-/// 装饰器（`CircuitBreakerChannel`、`PacedChannel`）可透明叠加。
+/// （`listen`）。
 #[async_trait]
 pub trait Channel: Send + Sync {
     /// 平台名称（用于日志／监控）。
@@ -73,7 +68,6 @@ pub trait Channel: Send + Sync {
 /// 单向通知发送（系统→用户）。
 ///
 /// 与 `Channel` 分离，供只需要推送、不需要监听的场景使用。
-/// 各平台实现同时 impl `Channel` 和 `NotificationSender`。
 #[async_trait]
 pub trait NotificationSender: Send + Sync {
     async fn send_text(&self, text: &str) -> Result<()>;
@@ -108,4 +102,19 @@ impl NotificationSender for StdoutChannel {
         println!("{}", "─".repeat(40));
         Ok(())
     }
+}
+
+/// 按平台单条消息上限切分文本。
+pub(crate) fn split_text_chunks(text: &str, max_len: usize) -> Vec<&str> {
+    if text.len() <= max_len {
+        return vec![text];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let end = (start + max_len).min(text.len());
+        chunks.push(&text[start..end]);
+        start = end;
+    }
+    chunks
 }

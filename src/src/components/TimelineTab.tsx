@@ -1,19 +1,12 @@
 import { ArrowDownRight, ArrowUpRight, Activity } from "lucide-react"
 import { useDapanAbnormal } from "@/hooks/query/useDapanAbnormal"
 import { DataEmpty, DataError, DataLoading } from "@/components/data-state"
+import { formatClock } from "@/lib/format"
 
 function TypeIcon({ type }: { type: number }) {
   if (type === 1) return <ArrowUpRight className="text-up size-4" aria-hidden />
   if (type === 2) return <ArrowDownRight className="text-down size-4" aria-hidden />
   return <Activity className="text-tertiary size-4" aria-hidden />
-}
-
-function formatTs(ts: number): string {
-  if (!ts) return ""
-  const d = new Date(ts * 1000)
-  const h = d.getHours().toString().padStart(2, "0")
-  const m = d.getMinutes().toString().padStart(2, "0")
-  return `${h}:${m}`
 }
 
 export default function TimelineTab() {
@@ -55,7 +48,7 @@ export default function TimelineTab() {
                 </span>
               </div>
               <span className="text-tertiary text-caption font-number shrink-0">
-                {formatTs(item.created_at)}
+                {formatClock(item.created_at)}
               </span>
             </div>
           ))}

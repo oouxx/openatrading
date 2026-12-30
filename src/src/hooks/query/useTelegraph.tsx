@@ -1,4 +1,4 @@
-import { useQuery, useInfiniteQuery } from "@tanstack/react-query"
+import { useInfiniteQuery } from "@tanstack/react-query"
 import { fetchJson } from "@/stores/data"
 import { telegraphKeys } from "./queryKeys"
 
@@ -11,16 +11,6 @@ export interface TelegraphItem {
   brief?: string
   title?: string
   content?: string
-}
-
-export function useTelegraph() {
-  return useQuery({
-    queryKey: telegraphKeys.all,
-    queryFn: () => fetchJson<TelegraphItem[]>("/api/telegraph"),
-    staleTime: 30 * 1000,
-    refetchInterval: 30 * 1000,
-    refetchIntervalInBackground: false,
-  })
 }
 
 export function useTelegraphInfinite() {

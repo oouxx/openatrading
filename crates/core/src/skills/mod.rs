@@ -78,7 +78,7 @@ pub fn validate_skill_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("name must not be empty".into());
     }
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
+    if !crate::utils::is_safe_path_segment(name) {
         return Err("name must not contain path separators or '..'".into());
     }
     Ok(())
@@ -104,19 +104,13 @@ pub struct SkillEntry {
 impl SkillEntry {
     /// Build from a pi-rs `Skill`, reading the body from disk.
     pub fn from_pi(skill: &Skill) -> Self {
-        use pi_coding_agent::core::source_info::SourceScope;
-        let scope = match skill.source_info.scope {
-            SourceScope::User => "user",
-            SourceScope::Project => "project",
-            SourceScope::Temporary => "temporary",
-        };
         Self {
             name: skill.name.clone(),
             description: skill.description.clone(),
             file_path: skill.file_path.clone(),
             base_dir: skill.base_dir.clone(),
             disable_model_invocation: skill.disable_model_invocation,
-            scope: scope.to_string(),
+            scope: skill_scope(skill).to_string(),
             content: read_skill_content(&skill.file_path).unwrap_or_default(),
         }
     }

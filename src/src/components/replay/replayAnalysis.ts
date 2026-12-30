@@ -92,11 +92,6 @@ export function formatTradingMinute(tradingMinute: number): string {
   return formatMinute(fromTradingMinute(tradingMinute))
 }
 
-export function formatPct(value: number, digits = 2): string {
-  const sign = value >= 0 ? "+" : "-"
-  return `${sign}${(Math.abs(value) * 100).toFixed(digits)}%`
-}
-
 export function eventName(event: ReplayEvent): string {
   const target = event.target?.trim() ?? ""
   // 上游的 target 对异动事件通常是数字 id，不适合当标题；只有非纯数字才兜底。

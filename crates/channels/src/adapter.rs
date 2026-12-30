@@ -37,23 +37,3 @@ pub type ChannelStream = (
     Vec<tokio::task::JoinHandle<()>>,
     CancellationToken,
 );
-
-/// 向后兼容的 `launch_adapters`。
-#[deprecated(note = "use launch_channels instead")]
-pub fn launch_adapters(
-    adapters: Vec<Arc<dyn Channel>>,
-    buffer: usize,
-) -> (
-    mpsc::Receiver<MessageEvent>,
-    Vec<Arc<dyn Channel>>,
-    Vec<tokio::task::JoinHandle<()>>,
-) {
-    let (rx, channels, handles, _cancel) = launch_channels(adapters, buffer);
-    (rx, channels, handles)
-}
-
-/// 向后兼容的 `MessageAdapter` trait 别名。
-#[deprecated(note = "use Channel trait directly")]
-pub trait MessageAdapter: Channel {}
-#[allow(deprecated)]
-impl<T: Channel + ?Sized> MessageAdapter for T {}

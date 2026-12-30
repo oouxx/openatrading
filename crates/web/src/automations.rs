@@ -14,11 +14,8 @@ use openatrading_core::automation::{
     AutomationHub, AutomationId, AutomationPatch, NewAutomation, RunListQuery,
 };
 
+use crate::error_response;
 use crate::AppState;
-
-fn error_response(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
-}
 
 /// GET /api/automations — 全部自动化任务(含下次运行时间)
 pub async fn list_automations(State(state): State<Arc<AppState>>) -> Response {

@@ -4,14 +4,16 @@
 
 use ahash::AHashMap;
 use anyhow::{bail, Context, Result};
-use chrono::NaiveDateTime;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::str::FromStr;
 use thiserror::Error;
 
-use crate::utils::{compact_date, now_ts, to_yahoo_symbol};
+use crate::utils::{
+    build_http_client, compact_date, is_st_name, json_f64, now_ts, to_yahoo_symbol,
+    BROWSER_USER_AGENT,
+};
 // ─── Errors ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Error)]
@@ -216,10 +218,7 @@ impl EastmoneyClient {
     /// Panics if the reqwest client cannot be built (should never happen).
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
-                .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
-                .build()
-                .unwrap_or_else(|e| panic!("failed to build reqwest client: {e}")),
+            client: build_http_client(BROWSER_USER_AGENT, None),
         }
     }
 
@@ -579,16 +578,15 @@ impl EastmoneyClient {
     /// # Errors
     /// Returns an error if the HTTP request fails or the response cannot be parsed.
     pub async fn search_stocks(&self, keyword: &str) -> Result<Vec<StockSearchItem>, LhbError> {
-        let url = "https://searchapi.eastmoney.com/api/suggest/get";
         let params = [
             ("input", keyword),
             ("type", "14"),
-            ("token", "D43BF722C8E33BDC906FB84D85E326E8"),
+            ("token", SEARCH_TOKEN),
             ("count", "12"),
         ];
         let resp = self
             .client
-            .get(url)
+            .get(BOARD_SEARCH_URL)
             .query(&params)
             .send()
             .await?
@@ -643,9 +641,7 @@ fn suggestion_symbol(code: &str, mkt_num: &str) -> Option<String> {
     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let p2 = &code[0..2];
-    let p3 = &code[0..3];
-    let exchange = if matches!(p2, "43" | "83" | "87" | "88") || p3 == "920" || p3 == "899" {
+    let exchange = if crate::utils::is_bj_code(code) {
         "BJ"
     } else {
         match mkt_num {
@@ -1167,28 +1163,6 @@ pub enum ReportCategory {
     /// 个股研报
     Stock,
 }
-
-/// 研报列表条目（非个股研报）
-///
-/// 东方财富列表接口返回 camelCase 字段（`orgName`/`publishDate`/`encodeUrl` 等），
-/// 与 Rust 字段的 snake_case 通过 `rename_all` 映射。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportItem {
-    #[serde(default)]
-    pub id: i64,
-    pub title: String,
-    pub author: Vec<String>,
-    pub org_name: String,
-    /// 东方财富字段名为 `orgSName`（非 camelCase 规则的 orgShortName）
-    #[serde(rename = "orgSName")]
-    pub org_short_name: String,
-    pub publish_date: String,
-    pub encode_url: String,
-    pub researcher: String,
-    pub industry_name: String,
-}
-
 /// 个股研报条目（含盈利预测）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1296,22 +1270,6 @@ impl EastmoneyClient {
             .collect();
         Ok(reports)
     }
-
-    /// 获取非个股研报列表。
-    pub async fn non_stock_reports(
-        &self,
-        category: ReportCategory,
-        page: u32,
-        size: u32,
-    ) -> Result<Vec<ReportItem>, LhbError> {
-        let items = self.reports(category, page, size).await?;
-        let reports: Vec<ReportItem> = items
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect();
-        Ok(reports)
-    }
-
     /// 获取研报详情（PDF 链接 + 摘要）。
     ///
     /// `info_code` 研报 infoCode（个股研报）或 encodeUrl（非个股研报）。
@@ -1473,8 +1431,6 @@ const BOARD_CHANGE_URL: &str = "https://push2ex.eastmoney.com/getAllBKChanges";
 const QUOTE_SNAPSHOT_URL: &str = "https://push2.eastmoney.com/api/qt/ulist.np/get";
 const REPORT_LIST_URL: &str = "https://reportapi.eastmoney.com/report/list";
 const REPORT_JG_URL: &str = "https://reportapi.eastmoney.com/report/jg";
-const TREND_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/trends2/get";
-const KLINE_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
 const FUND_FLOW_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get";
 const BOARD_SEARCH_URL: &str = "https://searchapi.eastmoney.com/api/suggest/get";
 const STOCK_BOARDS_URL: &str = "https://push2delay2.eastmoney.com/api/qt/slist/get";
@@ -1493,10 +1449,7 @@ const FUND_FLOW_LIST_MAX: usize = 100;
 const FUND_FLOW_STOCK_FS: &str = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23";
 const FUND_FLOW_STOCK_FIELDS: &str = "f2,f3,f12,f13,f14,f62,f66,f72,f78,f84,f184";
 const FUND_FLOW_UT: &str = "8dec03ba335b81bf4ebdf7b29ec27d15";
-const FUND_FLOW_BOARD_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f184";
 const STOCK_BOARD_FIELDS: &str = "f3,f12,f13,f14,f104,f105,f106,f128,f136,f140,f141";
-const BOARD_RANKING_FIELDS: &str = "f3,f12,f14,f62,f104,f105,f106,f128,f136,f184";
-const BOARD_RANKING_SAFE_FIELDS: &str = "f3,f12,f14,f104,f105,f106";
 const BOARD_CONSTITUENT_FIELDS: &str = "f2,f3,f4,f8,f9,f10,f12,f13,f14,f20,f21";
 const QUOTE_SNAPSHOT_FIELDS: &str = "f2,f3,f5,f6,f8,f9,f10,f12,f13,f14,f20,f21,f23,f26";
 const QUOTE_SNAPSHOT_CHUNK_SIZE: usize = 80;
@@ -1812,139 +1765,6 @@ impl FromStr for StockMarketFilter {
         }
     }
 }
-
-/// 分钟周期。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MinutePeriod {
-    One,
-    Five,
-    Fifteen,
-    Thirty,
-    Sixty,
-}
-
-impl MinutePeriod {
-    const fn as_klt(self) -> &'static str {
-        match self {
-            Self::One => "1",
-            Self::Five => "5",
-            Self::Fifteen => "15",
-            Self::Thirty => "30",
-            Self::Sixty => "60",
-        }
-    }
-}
-
-impl FromStr for MinutePeriod {
-    type Err = anyhow::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "1" | "1m" | "one" => Ok(Self::One),
-            "5" | "5m" | "five" => Ok(Self::Five),
-            "15" | "15m" | "fifteen" => Ok(Self::Fifteen),
-            "30" | "30m" | "thirty" => Ok(Self::Thirty),
-            "60" | "60m" | "sixty" => Ok(Self::Sixty),
-            other => bail!("不支持的分钟周期: {other}（可选 1/5/15/30/60）"),
-        }
-    }
-}
-
-/// 复权方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum Adjust {
-    #[default]
-    None,
-    Qfq,
-    Hfq,
-}
-
-impl Adjust {
-    const fn as_code(self) -> &'static str {
-        match self {
-            Self::None => "0",
-            Self::Qfq => "1",
-            Self::Hfq => "2",
-        }
-    }
-}
-
-/// 个股分钟 K 线。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MinuteCandle {
-    /// `YYYY-MM-DD HH:MM:SS`
-    pub time: String,
-    pub open: Option<f64>,
-    pub close: Option<f64>,
-    pub high: Option<f64>,
-    pub low: Option<f64>,
-    /// 成交量（手）。
-    pub volume: Option<f64>,
-    /// 成交额（元）。
-    pub amount: Option<f64>,
-    /// 均价，仅 1 分钟接口提供。
-    pub avg_price: Option<f64>,
-    pub change_percent: Option<f64>,
-    pub change_amount: Option<f64>,
-    pub amplitude: Option<f64>,
-    pub turnover_rate: Option<f64>,
-}
-
-/// 分钟 K 线请求（可选参数较多，使用 builder）。
-#[derive(Debug, Clone)]
-pub struct MinuteHistRequest {
-    pub symbol: String,
-    pub period: MinutePeriod,
-    pub adjust: Adjust,
-    pub start_time: Option<String>,
-    pub end_time: Option<String>,
-    /// 只保留最后 N 根 K 线；`None` 表示全部。
-    pub limit: Option<usize>,
-}
-
-impl MinuteHistRequest {
-    pub fn new(symbol: impl Into<String>) -> Self {
-        Self {
-            symbol: symbol.into(),
-            period: MinutePeriod::Five,
-            adjust: Adjust::None,
-            start_time: None,
-            end_time: None,
-            limit: None,
-        }
-    }
-
-    #[must_use]
-    pub fn period(mut self, period: MinutePeriod) -> Self {
-        self.period = period;
-        self
-    }
-
-    #[must_use]
-    pub fn adjust(mut self, adjust: Adjust) -> Self {
-        self.adjust = adjust;
-        self
-    }
-
-    #[must_use]
-    pub fn start_time(mut self, value: impl Into<String>) -> Self {
-        self.start_time = Some(value.into());
-        self
-    }
-
-    #[must_use]
-    pub fn end_time(mut self, value: impl Into<String>) -> Self {
-        self.end_time = Some(value.into());
-        self
-    }
-
-    #[must_use]
-    pub fn limit(mut self, limit: usize) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-}
-
 /// 个股单日资金流向。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FundFlowDay {
@@ -2011,16 +1831,6 @@ pub enum FundFlowBoardKind {
 }
 
 impl FundFlowBoardKind {
-    const fn fs(self) -> &'static str {
-        match self {
-            // 东财「行业资金流」页自己的口径：`m:90 s:4` 是一份**互不重叠**
-            // 的行业列表（128 个）；`m:90 t:2` 会把一级/二级/三级一起返回来
-            // （电子 / 半导体 / 半导体设备 同时出现，同一笔钱算三遍）。
-            Self::Industry => "m:90+s:4",
-            Self::Concept => "m:90+t:3",
-        }
-    }
-
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -2041,30 +1851,6 @@ impl FromStr for FundFlowBoardKind {
         }
     }
 }
-
-/// 板块涨幅榜分类（对应原「板块排行」的全部/概念/行业/风格）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BoardRankingKind {
-    All,
-    Concept,
-    Industry,
-    Style,
-}
-
-impl BoardRankingKind {
-    const fn fs(self) -> &'static str {
-        match self {
-            // 东财「领涨板块」首页同款口径：行业 + 概念 + 地域，合并排序。
-            Self::All => "m:90+s:4,m:90+t:3+f:!50,m:90+t:1+f:!50",
-            Self::Concept => "m:90+t:3+f:!50",
-            // `s:4` 是互不重叠的行业列表（`t:2` 会把一/二/三级行业混在一起）。
-            Self::Industry => "m:90+s:4",
-            // 东财没有独立的「风格板块」分组，风格板在概念列表里，先沿用概念口径。
-            Self::Style => "m:90+t:3+f:!50",
-        }
-    }
-}
-
 /// 个股资金流榜单条目（东财实时快照，金额单位元）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StockFundFlow {
@@ -2082,25 +1868,6 @@ pub struct StockFundFlow {
     pub medium_net: Option<f64>,
     pub small_net: Option<f64>,
 }
-
-/// 板块资金流榜单条目（金额单位元）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BoardFundFlow {
-    pub code: String,
-    pub name: String,
-    pub change_percent: Option<f64>,
-    pub main_net: Option<f64>,
-    pub main_net_ratio: Option<f64>,
-    pub rise_count: u32,
-    pub fall_count: u32,
-    pub stay_count: u32,
-    pub leading_stock: Option<String>,
-    pub leading_stock_pct: Option<f64>,
-    /// 领涨股的 Yahoo 风格代码（如 `603057.SS`），上游没给市场时为空。
-    #[serde(default)]
-    pub leading_stock_symbol: Option<String>,
-}
-
 /// 板块成分股（东财 clist `fs=b:BKxxxx`，涨跌幅单位为 %）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardConstituent {
@@ -2129,114 +1896,6 @@ pub struct StockBoard {
     pub leading_stock: Option<String>,
     pub leading_stock_pct: Option<f64>,
 }
-
-/// 板块 K 线周期。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum BoardPeriod {
-    #[default]
-    Day,
-    Week,
-    Month,
-}
-
-impl BoardPeriod {
-    const fn as_klt(self) -> &'static str {
-        match self {
-            Self::Day => "101",
-            Self::Week => "102",
-            Self::Month => "103",
-        }
-    }
-}
-
-impl FromStr for BoardPeriod {
-    type Err = anyhow::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "day" | "daily" | "日" | "日k" => Ok(Self::Day),
-            "week" | "weekly" | "周" | "周k" => Ok(Self::Week),
-            "month" | "monthly" | "月" | "月k" => Ok(Self::Month),
-            other => bail!("不支持的板块周期: {other}（可选 day/week/month）"),
-        }
-    }
-}
-
-/// 板块历史 K 线。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BoardKline {
-    pub date: String,
-    pub open: Option<f64>,
-    pub close: Option<f64>,
-    pub high: Option<f64>,
-    pub low: Option<f64>,
-    pub change_percent: Option<f64>,
-    pub change_amount: Option<f64>,
-    /// 成交量（手）。
-    pub volume: Option<f64>,
-    /// 成交额（元）。
-    pub amount: Option<f64>,
-    pub amplitude: Option<f64>,
-    pub turnover_rate: Option<f64>,
-}
-
-/// 板块历史 K 线请求。
-#[derive(Debug, Clone)]
-pub struct BoardKlineRequest {
-    /// 板块代码（`BKxxxx`）或板块名称。
-    pub board: String,
-    pub period: BoardPeriod,
-    pub adjust: Adjust,
-    /// `YYYYMMDD` 或 `YYYY-MM-DD`。
-    pub start_date: String,
-    /// `YYYYMMDD` 或 `YYYY-MM-DD`。
-    pub end_date: String,
-    /// 只保留最后 N 根 K 线；`None` 表示全部。
-    pub limit: Option<usize>,
-}
-
-impl BoardKlineRequest {
-    pub fn new(board: impl Into<String>) -> Self {
-        Self {
-            board: board.into(),
-            period: BoardPeriod::Day,
-            adjust: Adjust::None,
-            start_date: "19900101".to_string(),
-            end_date: "20500101".to_string(),
-            limit: None,
-        }
-    }
-
-    #[must_use]
-    pub fn period(mut self, period: BoardPeriod) -> Self {
-        self.period = period;
-        self
-    }
-
-    #[must_use]
-    pub fn adjust(mut self, adjust: Adjust) -> Self {
-        self.adjust = adjust;
-        self
-    }
-
-    #[must_use]
-    pub fn date_range(
-        mut self,
-        start_date: impl Into<String>,
-        end_date: impl Into<String>,
-    ) -> Self {
-        self.start_date = start_date.into();
-        self.end_date = end_date.into();
-        self
-    }
-
-    #[must_use]
-    pub fn limit(mut self, limit: usize) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-}
-
 impl EastmoneyClient {
     /// 获取全市场个股涨幅/跌幅榜。
     ///
@@ -2342,31 +2001,45 @@ impl EastmoneyClient {
     /// # Errors
     /// Returns an error if the date is invalid, the HTTP request fails, or the
     /// response cannot be parsed.
-    pub async fn limit_up_pool(&self, date: &str) -> Result<Vec<LimitUpStock>> {
-        let date = compact_date(date)?;
+    /// 股票池接口的公共请求骨架：同一套 `ut/dpt/Pageindex/pagesize/sort/date` 查询参数。
+    async fn pool_rows(
+        &self,
+        url: &str,
+        date: &str,
+        pagesize: &str,
+        sort: &str,
+        what: &str,
+    ) -> Result<Vec<Value>> {
         let response: Value = self
             .client
-            .get(ZT_POOL_URL)
+            .get(url)
             .query(&[
                 ("ut", UT),
                 ("dpt", "wz.ztzt"),
                 ("Pageindex", "0"),
-                ("pagesize", "10000"),
-                ("sort", "fbt:asc"),
-                ("date", date.as_str()),
+                ("pagesize", pagesize),
+                ("sort", sort),
+                ("date", date),
             ])
             .timeout(POOL_REQUEST_TIMEOUT)
             .send()
             .await
-            .context("涨停股池请求失败")?
+            .with_context(|| format!("{what}请求失败"))?
             .json()
             .await
-            .context("涨停股池响应不是合法 JSON")?;
+            .with_context(|| format!("{what}响应不是合法 JSON"))?;
+        Ok(response["data"]["pool"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
 
-        let Some(pool) = response["data"]["pool"].as_array() else {
-            return Ok(Vec::new());
-        };
-        Ok(pool.iter().filter_map(parse_limit_up_row).collect())
+    pub async fn limit_up_pool(&self, date: &str) -> Result<Vec<LimitUpStock>> {
+        let date = compact_date(date)?;
+        let rows = self
+            .pool_rows(ZT_POOL_URL, &date, "10000", "fbt:asc", "涨停股池")
+            .await?;
+        Ok(rows.iter().filter_map(parse_limit_up_row).collect())
     }
 
     /// 炸板股池（曾涨停但当前未封住）。
@@ -2378,29 +2051,10 @@ impl EastmoneyClient {
     /// response cannot be parsed.
     pub async fn broken_board_pool(&self, date: &str) -> Result<Vec<BrokenBoardStock>> {
         let date = compact_date(date)?;
-        let response: Value = self
-            .client
-            .get(ZB_POOL_URL)
-            .query(&[
-                ("ut", UT),
-                ("dpt", "wz.ztzt"),
-                ("Pageindex", "0"),
-                ("pagesize", "5000"),
-                ("sort", "fbt:asc"),
-                ("date", date.as_str()),
-            ])
-            .timeout(POOL_REQUEST_TIMEOUT)
-            .send()
-            .await
-            .context("炸板股池请求失败")?
-            .json()
-            .await
-            .context("炸板股池响应不是合法 JSON")?;
-
-        let Some(pool) = response["data"]["pool"].as_array() else {
-            return Ok(Vec::new());
-        };
-        Ok(pool.iter().filter_map(parse_broken_board_row).collect())
+        let rows = self
+            .pool_rows(ZB_POOL_URL, &date, "5000", "fbt:asc", "炸板股池")
+            .await?;
+        Ok(rows.iter().filter_map(parse_broken_board_row).collect())
     }
 
     /// 跌停股池。
@@ -2412,29 +2066,10 @@ impl EastmoneyClient {
     /// response cannot be parsed.
     pub async fn limit_down_pool(&self, date: &str) -> Result<Vec<LimitDownStock>> {
         let date = compact_date(date)?;
-        let response: Value = self
-            .client
-            .get(DT_POOL_URL)
-            .query(&[
-                ("ut", UT),
-                ("dpt", "wz.ztzt"),
-                ("Pageindex", "0"),
-                ("pagesize", "10000"),
-                ("sort", "fund:asc"),
-                ("date", date.as_str()),
-            ])
-            .timeout(POOL_REQUEST_TIMEOUT)
-            .send()
-            .await
-            .context("跌停股池请求失败")?
-            .json()
-            .await
-            .context("跌停股池响应不是合法 JSON")?;
-
-        let Some(pool) = response["data"]["pool"].as_array() else {
-            return Ok(Vec::new());
-        };
-        Ok(pool.iter().filter_map(parse_limit_down_row).collect())
+        let rows = self
+            .pool_rows(DT_POOL_URL, &date, "10000", "fund:asc", "跌停股池")
+            .await?;
+        Ok(rows.iter().filter_map(parse_limit_down_row).collect())
     }
 
     /// 昨日涨停股池（昨日封板、今日表现）。
@@ -2446,29 +2081,16 @@ impl EastmoneyClient {
     /// response cannot be parsed.
     pub async fn yesterday_limit_up_pool(&self, date: &str) -> Result<Vec<YesterdayLimitUpStock>> {
         let date = compact_date(date)?;
-        let response: Value = self
-            .client
-            .get(YESTERDAY_ZT_POOL_URL)
-            .query(&[
-                ("ut", UT),
-                ("dpt", "wz.ztzt"),
-                ("Pageindex", "0"),
-                ("pagesize", "5000"),
-                ("sort", "zs:desc"),
-                ("date", date.as_str()),
-            ])
-            .timeout(POOL_REQUEST_TIMEOUT)
-            .send()
-            .await
-            .context("昨日涨停股池请求失败")?
-            .json()
-            .await
-            .context("昨日涨停股池响应不是合法 JSON")?;
-
-        let Some(pool) = response["data"]["pool"].as_array() else {
-            return Ok(Vec::new());
-        };
-        Ok(pool
+        let rows = self
+            .pool_rows(
+                YESTERDAY_ZT_POOL_URL,
+                &date,
+                "5000",
+                "zs:desc",
+                "昨日涨停股池",
+            )
+            .await?;
+        Ok(rows
             .iter()
             .filter_map(parse_yesterday_limit_up_row)
             .collect())
@@ -2481,29 +2103,10 @@ impl EastmoneyClient {
     /// response cannot be parsed.
     pub async fn strong_stock_pool(&self, date: &str) -> Result<Vec<StrongStock>> {
         let date = compact_date(date)?;
-        let response: Value = self
-            .client
-            .get(QS_POOL_URL)
-            .query(&[
-                ("ut", UT),
-                ("dpt", "wz.ztzt"),
-                ("Pageindex", "0"),
-                ("pagesize", "5000"),
-                ("sort", "zdp:desc"),
-                ("date", date.as_str()),
-            ])
-            .timeout(POOL_REQUEST_TIMEOUT)
-            .send()
-            .await
-            .context("强势股池请求失败")?
-            .json()
-            .await
-            .context("强势股池响应不是合法 JSON")?;
-
-        let Some(pool) = response["data"]["pool"].as_array() else {
-            return Ok(Vec::new());
-        };
-        Ok(pool.iter().filter_map(parse_strong_stock_row).collect())
+        let rows = self
+            .pool_rows(QS_POOL_URL, &date, "5000", "zdp:desc", "强势股池")
+            .await?;
+        Ok(rows.iter().filter_map(parse_strong_stock_row).collect())
     }
 
     /// 批量个股实时快照（东财 `ulist.np/get`）。
@@ -2617,50 +2220,6 @@ impl EastmoneyClient {
         };
         Ok(rows.iter().filter_map(parse_board_change_row).collect())
     }
-
-    /// 个股分钟 K 线。
-    ///
-    /// 1 分钟周期返回均价；5/15/30/60 分钟周期返回涨跌幅、振幅、换手率等字段。
-    ///
-    /// # Errors
-    /// Returns an error if the symbol is invalid, the HTTP request fails, or
-    /// the response cannot be parsed.
-    pub async fn minute_kline(&self, request: &MinuteHistRequest) -> Result<Vec<MinuteCandle>> {
-        let secid = stock_secid(&request.symbol)?;
-        let mut candles = if request.period == MinutePeriod::One {
-            self.fetch_one_minute(&secid).await?
-        } else {
-            self.fetch_minute_kline(&secid, request.period, request.adjust)
-                .await?
-        };
-
-        let start = request
-            .start_time
-            .as_deref()
-            .map(normalize_range_start)
-            .transpose()?;
-        let end = request
-            .end_time
-            .as_deref()
-            .map(normalize_range_end)
-            .transpose()?;
-        candles.retain(|candle| {
-            start
-                .as_deref()
-                .map_or(true, |start| candle.time.as_str() >= start)
-                && end
-                    .as_deref()
-                    .map_or(true, |end| candle.time.as_str() <= end)
-        });
-
-        if let Some(limit) = request.limit {
-            if candles.len() > limit {
-                candles.drain(..candles.len() - limit);
-            }
-        }
-        Ok(candles)
-    }
-
     /// 个股资金流向（按日）。
     ///
     /// # Errors
@@ -2721,31 +2280,6 @@ impl EastmoneyClient {
             .await?;
         Ok(rows.iter().filter_map(parse_stock_fund_flow_row).collect())
     }
-
-    /// 板块内个股资金流排行（`board` 支持板块名或 `BK` 代码）。
-    ///
-    /// # Errors
-    /// `limit` 不在 1..=100 内、板块无法解析、请求失败或响应无法解析时返回错误。
-    pub async fn board_constituent_fund_flow(
-        &self,
-        board: &str,
-        order: FundFlowOrder,
-        limit: usize,
-    ) -> Result<Vec<StockFundFlow>> {
-        ensure_fund_flow_limit(limit)?;
-        let code = self.resolve_board_code(board).await?;
-        let rows = self
-            .fund_flow_clist(
-                &format!("b:{code}"),
-                order.po(),
-                limit,
-                FUND_FLOW_STOCK_FIELDS,
-                "板块成分股资金流排行",
-            )
-            .await?;
-        Ok(rows.iter().filter_map(parse_stock_fund_flow_row).collect())
-    }
-
     /// 个股所属板块（行业/概念/地域/风格合并，按涨跌幅从高到低）。
     ///
     /// # Errors
@@ -2810,64 +2344,6 @@ impl EastmoneyClient {
         });
         Ok(boards)
     }
-
-    /// 板块涨幅/跌幅排行（东财板块列表按 `f3` 排序）。
-    ///
-    /// # Errors
-    /// `limit` 不在 1..=100 内、请求失败或响应无法解析时返回错误。
-    pub async fn board_rankings(
-        &self,
-        kind: BoardRankingKind,
-        order: StockRankingOrder,
-        limit: usize,
-    ) -> Result<Vec<BoardFundFlow>> {
-        ensure_fund_flow_limit(limit)?;
-        let rows = match self
-            .clist_rows(
-                kind.fs(),
-                "f3",
-                order.sort_order(),
-                limit,
-                BOARD_RANKING_FIELDS,
-                // f62/f184/f128/f136 这些资金流/领涨股字段必须用资金流页面 token，
-                // 用行情榜 UT 会被东财直接掐连接（表现为请求 0 响应）。
-                FUND_FLOW_UT,
-                "板块排行",
-            )
-            .await
-        {
-            Ok(rows) => rows,
-            Err(rich_error) => {
-                // f62 通道被限流/掐连接时，退回到不带资金流与领涨股的纯板块字段；
-                // 涨跌幅榜本身仍然可用，避免整块面板进退避。
-                self.clist_rows(
-                    kind.fs(),
-                    "f3",
-                    order.sort_order(),
-                    limit,
-                    BOARD_RANKING_SAFE_FIELDS,
-                    UT,
-                    "板块排行",
-                )
-                .await
-                .map_err(|safe_error| {
-                    anyhow::anyhow!("{rich_error}; 简化字段回退也失败: {safe_error}")
-                })?
-            }
-        };
-        let mut items: Vec<BoardFundFlow> = rows
-            .iter()
-            .filter(|row| {
-                row["f12"]
-                    .as_str()
-                    .is_some_and(|code| code.starts_with("BK"))
-            })
-            .filter_map(parse_board_fund_flow_row)
-            .collect();
-        items.truncate(limit);
-        Ok(items)
-    }
-
     /// 板块成分股（按涨跌幅从高到低）。
     ///
     /// # Errors
@@ -2897,77 +2373,6 @@ impl EastmoneyClient {
             .filter_map(parse_board_constituent_row)
             .collect())
     }
-
-    /// 板块资金流排行。
-    ///
-    /// # Errors
-    /// `limit` 不在 1..=100 内、请求失败或响应无法解析时返回错误。
-    pub async fn board_fund_flow_ranking(
-        &self,
-        kind: FundFlowBoardKind,
-        order: FundFlowOrder,
-        limit: usize,
-    ) -> Result<Vec<BoardFundFlow>> {
-        ensure_fund_flow_limit(limit)?;
-        let rows = self
-            .fund_flow_clist(
-                kind.fs(),
-                order.po(),
-                limit,
-                FUND_FLOW_BOARD_FIELDS,
-                "板块资金流排行",
-            )
-            .await?;
-        let mut items: Vec<BoardFundFlow> =
-            rows.iter().filter_map(parse_board_fund_flow_row).collect();
-        items.truncate(limit);
-        Ok(items)
-    }
-
-    /// 板块资金流日线（`board` 支持板块名或 `BK` 代码）。
-    ///
-    /// 分时资金流接口（`fflow/kline`，`klt=1`）近段时间对未登录请求返回空 `klines`，
-    /// 这里改用日线口径（`klt=101`），和个股 `individual_fund_flow` 同一套字段。
-    ///
-    /// # Errors
-    /// 板块无法解析、请求失败或响应无法解析时返回错误。
-    pub async fn board_fund_flow_history(&self, board: &str) -> Result<Vec<FundFlowDay>> {
-        let code = self.resolve_board_code(board).await?;
-        self.fund_flow_daykline(&format!("90.{code}")).await
-    }
-
-    async fn fund_flow_daykline(&self, secid: &str) -> Result<Vec<FundFlowDay>> {
-        let cache_buster = now_ts().to_string();
-        let response: Value = self
-            .client
-            .get(FUND_FLOW_URL)
-            .query(&[
-                ("lmt", "0"),
-                ("klt", "101"),
-                ("secid", secid),
-                ("fields1", "f1,f2,f3,f7"),
-                (
-                    "fields2",
-                    "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65",
-                ),
-                ("ut", "b2884a393a59ad64002292a3e90d46a5"),
-                ("_", cache_buster.as_str()),
-            ])
-            .send()
-            .await
-            .context("板块资金流请求失败")?
-            .json()
-            .await
-            .context("板块资金流响应不是合法 JSON")?;
-        let klines = response["data"]["klines"]
-            .as_array()
-            .context("板块资金流缺少 data.klines")?;
-        Ok(klines
-            .iter()
-            .filter_map(|line| line.as_str().and_then(parse_fund_flow_line))
-            .collect())
-    }
-
     /// 东财 clist 通用拉取。
     ///
     /// 同一条连接被上游掐掉（`peer closed connection`）在这家很常见，
@@ -3055,180 +2460,6 @@ impl EastmoneyClient {
             serde_json::from_str(&response).with_context(|| format!("{what}响应不是合法 JSON"))?;
         Ok(collect_diff_rows(&response["data"]))
     }
-
-    /// 概念板块历史 K 线。
-    ///
-    /// `board` 可以是板块名称（如 `绿色电力`）或 `BK` 代码。
-    ///
-    /// # Errors
-    /// Returns an error if the board cannot be resolved, the date is invalid,
-    /// the HTTP request fails, or the response cannot be parsed.
-    pub async fn concept_kline(&self, request: &BoardKlineRequest) -> Result<Vec<BoardKline>> {
-        self.board_kline(request).await
-    }
-
-    /// 行业板块历史 K 线。
-    ///
-    /// `board` 可以是板块名称（如 `小金属`）或 `BK` 代码。
-    ///
-    /// # Errors
-    /// Returns an error if the board cannot be resolved, the date is invalid,
-    /// the HTTP request fails, or the response cannot be parsed.
-    pub async fn industry_kline(&self, request: &BoardKlineRequest) -> Result<Vec<BoardKline>> {
-        self.board_kline(request).await
-    }
-
-    async fn fetch_one_minute(&self, secid: &str) -> Result<Vec<MinuteCandle>> {
-        let response: Value = self
-            .client
-            .get(TREND_URL)
-            .query(&[
-                ("fields1", "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13"),
-                ("fields2", "f51,f52,f53,f54,f55,f56,f57,f58"),
-                ("ut", UT),
-                ("ndays", "5"),
-                ("iscr", "0"),
-                ("secid", secid),
-            ])
-            .send()
-            .await
-            .context("分钟行情请求失败")?
-            .json()
-            .await
-            .context("分钟行情响应不是合法 JSON")?;
-
-        let trends = response["data"]["trends"]
-            .as_array()
-            .context("分钟行情缺少 data.trends")?;
-        Ok(trends
-            .iter()
-            .filter_map(|line| line.as_str().and_then(parse_one_minute_line))
-            .collect())
-    }
-
-    async fn fetch_minute_kline(
-        &self,
-        secid: &str,
-        period: MinutePeriod,
-        adjust: Adjust,
-    ) -> Result<Vec<MinuteCandle>> {
-        let response: Value = self
-            .client
-            .get(KLINE_URL)
-            .query(&[
-                ("fields1", "f1,f2,f3,f4,f5,f6"),
-                ("fields2", "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"),
-                ("ut", UT),
-                ("klt", period.as_klt()),
-                ("fqt", adjust.as_code()),
-                ("secid", secid),
-                ("beg", "0"),
-                ("end", "20500000"),
-            ])
-            .send()
-            .await
-            .context("分钟 K 线请求失败")?
-            .json()
-            .await
-            .context("分钟 K 线响应不是合法 JSON")?;
-
-        let klines = response["data"]["klines"]
-            .as_array()
-            .context("分钟 K 线缺少 data.klines")?;
-        Ok(klines
-            .iter()
-            .filter_map(|line| line.as_str().and_then(parse_minute_kline_line))
-            .collect())
-    }
-
-    async fn board_kline(&self, request: &BoardKlineRequest) -> Result<Vec<BoardKline>> {
-        let board_code = self.resolve_board_code(&request.board).await?;
-        let secid = format!("90.{board_code}");
-        let start = compact_date(&request.start_date)?;
-        let end = compact_date(&request.end_date)?;
-        let response: Value = self
-            .client
-            .get(KLINE_URL)
-            .query(&[
-                ("secid", secid.as_str()),
-                ("fields1", "f1,f2,f3,f4,f5,f6"),
-                ("fields2", "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"),
-                ("klt", request.period.as_klt()),
-                ("fqt", request.adjust.as_code()),
-                ("beg", start.as_str()),
-                ("end", end.as_str()),
-                ("smplmt", "10000"),
-                ("lmt", "1000000"),
-            ])
-            .send()
-            .await
-            .context("板块 K 线请求失败")?
-            .json()
-            .await
-            .context("板块 K 线响应不是合法 JSON")?;
-
-        let klines = response["data"]["klines"]
-            .as_array()
-            .context("板块 K 线缺少 data.klines")?;
-        let mut candles: Vec<BoardKline> = klines
-            .iter()
-            .filter_map(|line| line.as_str().and_then(parse_board_kline_line))
-            .collect();
-        if let Some(limit) = request.limit {
-            if candles.len() > limit {
-                candles.drain(..candles.len() - limit);
-            }
-        }
-        Ok(candles)
-    }
-
-    async fn resolve_board_code(&self, board: &str) -> Result<String> {
-        let board = board.trim();
-        if board.is_empty() {
-            bail!("板块名称或代码不能为空");
-        }
-        let upper = board.to_ascii_uppercase();
-        if let Some(rest) = upper.strip_prefix("BK") {
-            if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Ok(upper);
-            }
-        }
-
-        let response: Value = self
-            .client
-            .get(BOARD_SEARCH_URL)
-            .query(&[
-                ("input", board),
-                ("type", "14"),
-                ("token", SEARCH_TOKEN),
-                ("count", "20"),
-            ])
-            .send()
-            .await
-            .context("板块搜索请求失败")?
-            .json()
-            .await
-            .context("板块搜索响应不是合法 JSON")?;
-        let rows = response["QuotationCodeTable"]["Data"]
-            .as_array()
-            .context("板块搜索缺少 QuotationCodeTable.Data")?;
-
-        for row in rows {
-            let Some(code) = row["Code"].as_str() else {
-                continue;
-            };
-            let Some(name) = row["Name"].as_str() else {
-                continue;
-            };
-            if row["Classify"].as_str().is_some_and(|value| value == "BK")
-                && code.to_ascii_uppercase().starts_with("BK")
-                && name == board
-            {
-                return Ok(code.to_ascii_uppercase());
-            }
-        }
-        bail!("未找到板块: {board}（可改用 BK 代码）")
-    }
 }
 
 // ─── Parsing helpers ─────────────────────────────────────────────────────────
@@ -3274,22 +2505,10 @@ fn market_symbol_from_row(row: &Value) -> Option<String> {
     market_suffix(code, market).map(|suffix| format!("{code}.{suffix}"))
 }
 
-fn is_st_name(name: &str) -> bool {
-    name.to_ascii_uppercase().contains("ST")
-}
-
 fn market_suffix(code: &str, market: Option<u64>) -> Option<&'static str> {
     match market {
         Some(1) => Some("SS"),
-        Some(0)
-            if code.starts_with("83")
-                || code.starts_with("43")
-                || code.starts_with("87")
-                || code.starts_with("88")
-                || code.starts_with("920") =>
-        {
-            Some("BJ")
-        }
+        Some(0) if crate::utils::is_bj_code(code) => Some("BJ"),
         Some(0) => Some("SZ"),
         _ => None,
     }
@@ -3501,49 +2720,6 @@ fn parse_limit_up_stats(value: &Value) -> Option<LimitUpStats> {
         count: u32::try_from(value["ct"].as_u64()?).ok()?,
     })
 }
-
-fn parse_one_minute_line(line: &str) -> Option<MinuteCandle> {
-    let parts: Vec<&str> = line.split(',').collect();
-    if parts.len() < 8 {
-        return None;
-    }
-    Some(MinuteCandle {
-        time: normalize_minute_time(parts[0]),
-        open: parse_number(parts[1]),
-        close: parse_number(parts[2]),
-        high: parse_number(parts[3]),
-        low: parse_number(parts[4]),
-        volume: parse_number(parts[5]),
-        amount: parse_number(parts[6]),
-        avg_price: parse_number(parts[7]),
-        change_percent: None,
-        change_amount: None,
-        amplitude: None,
-        turnover_rate: None,
-    })
-}
-
-fn parse_minute_kline_line(line: &str) -> Option<MinuteCandle> {
-    let parts: Vec<&str> = line.split(',').collect();
-    if parts.len() < 11 {
-        return None;
-    }
-    Some(MinuteCandle {
-        time: normalize_minute_time(parts[0]),
-        open: parse_number(parts[1]),
-        close: parse_number(parts[2]),
-        high: parse_number(parts[3]),
-        low: parse_number(parts[4]),
-        volume: parse_number(parts[5]),
-        amount: parse_number(parts[6]),
-        avg_price: None,
-        change_percent: parse_number(parts[8]),
-        change_amount: parse_number(parts[9]),
-        amplitude: parse_number(parts[7]),
-        turnover_rate: parse_number(parts[10]),
-    })
-}
-
 fn parse_fund_flow_line(line: &str) -> Option<FundFlowDay> {
     let parts: Vec<&str> = line.split(',').collect();
     if parts.len() < 13 {
@@ -3649,67 +2825,14 @@ fn normalize_board_code(board: &str) -> Result<String> {
     }
     Ok(upper)
 }
-
-fn parse_board_fund_flow_row(row: &Value) -> Option<BoardFundFlow> {
-    Some(BoardFundFlow {
-        code: row["f12"].as_str()?.to_string(),
-        name: row["f14"].as_str()?.to_string(),
-        change_percent: json_f64(row, "f3"),
-        main_net: json_f64(row, "f62"),
-        main_net_ratio: json_f64(row, "f184"),
-        rise_count: json_u32(row, "f104").unwrap_or_default(),
-        fall_count: json_u32(row, "f105").unwrap_or_default(),
-        stay_count: json_u32(row, "f106").unwrap_or_default(),
-        leading_stock: row["f128"]
-            .as_str()
-            .map(str::to_string)
-            .filter(|name| !name.is_empty() && name != "-"),
-        leading_stock_pct: json_f64(row, "f136"),
-        leading_stock_symbol: row["f140"]
-            .as_str()
-            .filter(|code| !code.is_empty() && *code != "-")
-            .and_then(|code| {
-                market_suffix(code, row["f141"].as_u64()).map(|suffix| format!("{code}.{suffix}"))
-            }),
-    })
-}
-
 fn ensure_fund_flow_limit(limit: usize) -> Result<()> {
     if !(1..=FUND_FLOW_LIST_MAX).contains(&limit) {
         bail!("资金流榜单数量必须在 1 到 {FUND_FLOW_LIST_MAX} 之间");
     }
     Ok(())
 }
-fn parse_board_kline_line(line: &str) -> Option<BoardKline> {
-    let parts: Vec<&str> = line.split(',').collect();
-    if parts.len() < 11 {
-        return None;
-    }
-    Some(BoardKline {
-        date: parts[0].to_string(),
-        open: parse_number(parts[1]),
-        close: parse_number(parts[2]),
-        high: parse_number(parts[3]),
-        low: parse_number(parts[4]),
-        volume: parse_number(parts[5]),
-        amount: parse_number(parts[6]),
-        amplitude: parse_number(parts[7]),
-        change_percent: parse_number(parts[8]),
-        change_amount: parse_number(parts[9]),
-        turnover_rate: parse_number(parts[10]),
-    })
-}
-
 fn parse_number(value: &str) -> Option<f64> {
     value.trim().parse().ok()
-}
-
-fn json_f64(value: &Value, key: &str) -> Option<f64> {
-    value.get(key).and_then(|value| {
-        value
-            .as_f64()
-            .or_else(|| value.as_str().and_then(parse_number))
-    })
 }
 
 fn json_u64(value: &Value, key: &str) -> Option<u64> {
@@ -3743,43 +2866,6 @@ fn stock_secid(symbol: &str) -> Result<String> {
     };
     Ok(format!("{market}.{code}"))
 }
-
-fn normalize_minute_time(value: &str) -> String {
-    let value = value.trim();
-    if value.len() == 16 {
-        format!("{value}:00")
-    } else {
-        value.to_string()
-    }
-}
-
-fn normalize_range_start(value: &str) -> Result<String> {
-    normalize_range(value, false)
-}
-
-fn normalize_range_end(value: &str) -> Result<String> {
-    normalize_range(value, true)
-}
-
-fn normalize_range(value: &str, end: bool) -> Result<String> {
-    let value = value.trim();
-    if value.len() == 10 {
-        return Ok(format!(
-            "{value} {}",
-            if end { "23:59:59" } else { "00:00:00" }
-        ));
-    }
-    if value.len() == 16 {
-        return Ok(format!("{value}:{}", if end { "59" } else { "00" }));
-    }
-    if value.len() == 19 {
-        NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
-            .with_context(|| format!("非法时间: {value}"))?;
-        return Ok(value.to_string());
-    }
-    bail!("时间格式应为 YYYY-MM-DD、YYYY-MM-DD HH:MM 或 YYYY-MM-DD HH:MM:SS: {value}")
-}
-
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -3976,34 +3062,6 @@ mod market_tests {
         assert_eq!(board_change.event_types.len(), 2);
         assert_eq!(board_change.event_types[0].event_type, "火箭发射");
     }
-
-    #[test]
-    fn parses_one_minute_line() {
-        let candle = parse_one_minute_line(
-            "2026-10-21 09:31,1330.88,1323.36,1331.98,1323.33,721,95668150.00,1328.633",
-        )
-        .unwrap_or_else(|| panic!("line should parse"));
-        assert_eq!(candle.time, "2026-10-21 09:31:00");
-        assert_eq!(candle.open, Some(1330.88));
-        assert_eq!(candle.close, Some(1323.36));
-        assert_eq!(candle.volume, Some(721.0));
-        assert_eq!(candle.avg_price, Some(1328.633));
-    }
-
-    #[test]
-    fn parses_five_minute_line() {
-        let candle = parse_minute_kline_line(
-            "2026-08-31 09:35,1297.99,1297.01,1305.00,1293.70,2046,265829477.00,0.87,-0.03,-0.39,0.02",
-        )
-        .unwrap_or_else(|| panic!("line should parse"));
-        assert_eq!(candle.time, "2026-08-31 09:35:00");
-        assert_eq!(candle.close, Some(1297.01));
-        assert_eq!(candle.amplitude, Some(0.87));
-        assert_eq!(candle.change_percent, Some(-0.03));
-        assert_eq!(candle.turnover_rate, Some(0.02));
-        assert_eq!(candle.avg_price, None);
-    }
-
     #[test]
     fn parses_fund_flow_line() {
         let row = parse_fund_flow_line(
@@ -4016,21 +3074,8 @@ mod market_tests {
         assert_eq!(row.main_net_ratio, Some(-0.74));
         assert_eq!(row.close, Some(1381.48));
     }
-
     #[test]
-    fn parses_board_kline_line() {
-        let row = parse_board_kline_line(
-            "2026-01-05,1097.74,1103.80,1108.63,1081.81,19318555,44360341030.00,2.47,1.77,19.17,3.02",
-        )
-        .unwrap_or_else(|| panic!("line should parse"));
-        assert_eq!(row.date, "2026-01-05");
-        assert_eq!(row.close, Some(1103.80));
-        assert_eq!(row.amount, Some(44_360_341_030.0));
-        assert_eq!(row.change_percent, Some(1.77));
-    }
-
-    #[test]
-    fn parses_fund_flow_points_and_rank_rows() {
+    fn parses_stock_fund_flow_rank_row() {
         let stock = parse_stock_fund_flow_row(&serde_json::json!({
             "f2": 24.39, "f3": 5.53, "f12": "300859", "f13": 0, "f14": "西域旅游",
             "f62": 213000000.0, "f66": 90000000.0, "f72": 123000000.0,
@@ -4040,20 +3085,6 @@ mod market_tests {
         assert_eq!(stock.symbol, "300859.SZ");
         assert_eq!(stock.main_net, Some(213_000_000.0));
         assert_eq!(stock.main_net_ratio, Some(12.4));
-
-        let board = parse_board_fund_flow_row(&serde_json::json!({
-            "f3": 2.11, "f12": "BK0475", "f14": "银行Ⅱ", "f62": -556000000.0,
-            "f104": 3, "f105": 38, "f106": 1, "f128": "-", "f136": "-", "f184": -6.1
-        }))
-        .unwrap_or_else(|| panic!("row should parse"));
-        assert_eq!(board.code, "BK0475");
-        assert_eq!(board.main_net, Some(-556_000_000.0));
-        assert_eq!(
-            (board.rise_count, board.fall_count, board.stay_count),
-            (3, 38, 1)
-        );
-        assert_eq!(board.leading_stock, None);
-        assert_eq!(board.leading_stock_pct, None);
     }
 
     #[test]
@@ -4113,23 +3144,6 @@ mod market_tests {
         assert_eq!(format_seal_time(Some(0)), None);
         assert_eq!(format_seal_time(None), None);
     }
-
-    #[test]
-    fn normalizes_time_ranges() {
-        assert_eq!(
-            normalize_range_start("2026-10-21").unwrap_or_default(),
-            "2026-10-21 00:00:00"
-        );
-        assert_eq!(
-            normalize_range_end("2026-10-21").unwrap_or_default(),
-            "2026-10-21 23:59:59"
-        );
-        assert_eq!(
-            normalize_range_start("2026-10-21 09:30").unwrap_or_default(),
-            "2026-10-21 09:30:00"
-        );
-    }
-
     #[test]
     fn infers_stock_secid() {
         assert_eq!(stock_secid("600519.SS").unwrap_or_default(), "1.600519");
@@ -4348,48 +3362,14 @@ mod market_tests {
 
     #[tokio::test]
     #[ignore = "integration test, requires network"]
-    async fn integration_minute_and_fund_flow() {
+    async fn integration_individual_fund_flow() {
         let client = EastmoneyClient::new();
-        let request = MinuteHistRequest::new("600519.SS")
-            .period(MinutePeriod::One)
-            .limit(10);
-        let candles = client
-            .minute_kline(&request)
-            .await
-            .unwrap_or_else(|error| panic!("minute request failed: {error}"));
-        assert!(!candles.is_empty());
-        assert!(candles[0].avg_price.is_some());
-
         let flow = client
             .individual_fund_flow("600519")
             .await
             .unwrap_or_else(|error| panic!("fund flow request failed: {error}"));
         assert!(!flow.is_empty());
     }
-
-    #[tokio::test]
-    #[ignore = "integration test, requires network"]
-    async fn integration_board_kline() {
-        let client = EastmoneyClient::new();
-        let request = BoardKlineRequest::new("绿色电力")
-            .date_range("20260101", "20261021")
-            .limit(20);
-        let concept_rows = client
-            .concept_kline(&request)
-            .await
-            .unwrap_or_else(|error| panic!("concept board request failed: {error}"));
-        assert!(!concept_rows.is_empty());
-
-        let request = BoardKlineRequest::new("小金属")
-            .date_range("20260101", "20261021")
-            .limit(20);
-        let industry_rows = client
-            .industry_kline(&request)
-            .await
-            .unwrap_or_else(|error| panic!("industry board request failed: {error}"));
-        assert!(!industry_rows.is_empty());
-    }
-
     #[tokio::test]
     #[ignore = "integration test, requires network"]
     async fn integration_reports_pagination_and_categories() {

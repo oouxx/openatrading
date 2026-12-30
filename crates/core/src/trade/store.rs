@@ -57,10 +57,7 @@ impl TradeStore {
     /// # Errors
     /// 数据库无法打开或建表失败时返回错误。
     pub fn open(db_path: &Path) -> Result<Self> {
-        let conn = Connection::open(db_path)?;
-        // busy_timeout:memory / trade / automation 三处各持一个连接写同一个库，
-        // 没有它会直接拿到 SQLITE_BUSY。
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        let conn = crate::utils::db::open_connection(db_path)?;
         Self::migrate(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -109,9 +106,7 @@ impl TradeStore {
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
-        self.conn
-            .lock()
-            .map_err(|e| OrderError::Store(format!("数据库锁已中毒: {e}")))
+        crate::utils::db::lock_conn(&self.conn).map_err(|e| OrderError::Store(e.to_string()))
     }
 
     /// 读取某角色的持仓（按代码排序）。

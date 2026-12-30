@@ -161,14 +161,6 @@ fn value_to_string(v: Option<&Value>) -> String {
     }
 }
 
-fn parse_arguments(v: Option<&Value>) -> String {
-    match v {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
 fn start_turn_if_idle(turns: &mut Vec<Turn>) {
     let is_idle = turns
         .last()
@@ -523,7 +515,7 @@ pub fn apply_event(turns: &mut Vec<Turn>, event: &Value) -> bool {
                     if let Some(tc) = sub.get("toolCall") {
                         let id = tc.get("id").and_then(Value::as_str).unwrap_or("");
                         let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
-                        let args = parse_arguments(tc.get("arguments"));
+                        let args = value_to_string(tc.get("arguments"));
                         finalize_toolcall(turns, id, name, &args);
                     }
                 }
@@ -792,7 +784,7 @@ pub fn history_to_turns(messages: &[Value]) -> Vec<Turn> {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        let input = parse_arguments(b.get("input"));
+                        let input = value_to_string(b.get("input"));
                         let result = b.get("result").and_then(Value::as_str).map(str::to_string);
                         let is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                         turn.blocks.push(Block::ToolCall(ToolCallBlock {

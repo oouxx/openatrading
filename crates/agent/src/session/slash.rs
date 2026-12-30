@@ -55,17 +55,13 @@ pub async fn handle_slash_command(
             Err(e) => Err(format!("Compaction failed: {e}")),
         },
         "session" => {
-            let sid = session.get_session_id();
             let name = session.get_session_name().unwrap_or_default();
-            let mgr = session.get_session_manager();
-            let msg_count = mgr.get_entries().len();
-            let file = mgr
-                .get_session_file()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            drop(mgr);
+            let stats = session.get_session_stats();
             Ok(format!(
-                "Session: {name} ({sid})\nMessages: {msg_count}\nFile: {file}"
+                "Session: {name} ({})\nMessages: {}\nFile: {}",
+                stats.session_id,
+                stats.total_messages,
+                stats.session_file.unwrap_or_default(),
             ))
         }
         "help" | "?" => {

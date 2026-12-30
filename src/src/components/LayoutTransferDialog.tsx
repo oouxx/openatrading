@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react"
+import { useCopyToClipboard } from "@/hooks/useCopyToClipboard"
 import { Check, ClipboardCopy, Download, Upload } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -129,19 +130,12 @@ function ExportPanel({ onClose }: { onClose: () => void }) {
   const customLayouts = useMemo(() => layouts.filter((layout) => !layout.builtin), [layouts])
   const active = layouts.find((layout) => layout.id === activeId)
   const [scope, setScope] = useState<"current" | "all">("current")
-  const [copied, setCopied] = useState(false)
+  const { copied, copy: copyText } = useCopyToClipboard(1500)
 
   const json = useMemo(() => {
     const targets = scope === "all" ? customLayouts : active ? [active] : []
     return JSON.stringify(serializeLayouts(targets), null, 2)
   }, [scope, customLayouts, active])
-
-  const copy = () => {
-    void navigator.clipboard?.writeText(json).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    })
-  }
 
   const download = () => {
     const blob = new Blob([json], { type: "application/json" })
@@ -193,7 +187,7 @@ function ExportPanel({ onClose }: { onClose: () => void }) {
           <Download />
           下载 .json
         </Button>
-        <Button size="sm" onClick={copy}>
+        <Button size="sm" onClick={() => copyText(json)}>
           {copied ? <Check /> : <ClipboardCopy />}
           {copied ? "已复制" : "复制"}
         </Button>

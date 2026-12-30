@@ -32,6 +32,11 @@ pub use quote::{ApiQuoteSource, Quote, QuoteSource};
 pub use service::{PnlCalendarRequest, TradeService};
 pub use store::{OrderOutcome, PlaceOrderCtx, TradeStore};
 
+/// 成交流水时间戳的前 10 位（`YYYY-MM-DD`）。
+pub(crate) fn day_of(timestamp: &str) -> String {
+    timestamp.chars().take(10).collect()
+}
+
 /// 交易账户的错误类型。
 ///
 /// 刻意把「调用方输入有误」与「存储失败」分开：前者应映射为 HTTP 400 并把
@@ -56,8 +61,6 @@ pub enum OrderError {
     },
     /// 买入所需金额超过可用现金。
     InsufficientCash { available: f64, required: f64 },
-    /// 角色不存在（仅用于读取路径；下单会自动建账）。
-    UnknownRole(String),
     /// 存储层失败。
     Store(String),
 }
@@ -97,7 +100,6 @@ impl std::fmt::Display for OrderError {
                 f,
                 "可用现金不足：可用 {available:.2} 元，本次买入需要 {required:.2} 元"
             ),
-            Self::UnknownRole(v) => write!(f, "角色不存在: {v}"),
             Self::Store(msg) => write!(f, "交易数据读写失败: {msg}"),
         }
     }

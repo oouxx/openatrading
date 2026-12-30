@@ -11,7 +11,8 @@ use openatrading_core::api::eastmoney::{
     FundFlowBoardKind, FundFlowOrder, StockMarketFilter, StockRankingOrder, StockRankingPage,
     StockRankingRequest,
 };
-use openatrading_core::api::tencent::{tencent_stock_symbol, BoardKind, TencentBoard};
+use openatrading_core::api::tencent::{BoardKind, TencentBoard};
+use openatrading_core::api::utils::parse_prefixed_symbol;
 use openatrading_core::api::xuangubao::{PlateLeaderStock, PlateLeaderStocks, PlateRankType};
 use serde::Serialize;
 
@@ -52,7 +53,7 @@ fn annotate_stock_ranking_freshness(mut value: serde_json::Value) -> serde_json:
         if !object.contains_key("generated_at") {
             object.insert(
                 "generated_at".to_string(),
-                serde_json::Value::from(openatrading_core::utils::time::beijing_now().timestamp()),
+                serde_json::Value::from(openatrading_core::api::utils::beijing_now().timestamp()),
             );
         }
     }
@@ -221,7 +222,7 @@ pub async fn get_overview_data(state: &Arc<AppState>) -> Result<serde_json::Valu
             );
 
             let resp = crate::web::OverviewResponse {
-                date: openatrading_core::utils::time::beijing_now()
+                date: openatrading_core::api::utils::beijing_now()
                     .format("%Y-%m-%d %H:%M")
                     .to_string(),
                 rise_count: overview.rise_count,
@@ -325,14 +326,12 @@ pub async fn get_yesterday_limit_up_data(
 
 /// GET /api/index-quotes
 pub async fn get_index_quotes_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_cached(
         &state.cache,
         "index_quotes",
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
+            let client = state.ctx.api.xuangubao.clone();
             let data = client
                 .fetch_market_real(&["000001.SS", "399001.SZ", "399006.SZ"])
                 .await
@@ -451,16 +450,15 @@ fn finish_sentiment_history(
 pub async fn get_sentiment_history_data(
     state: &Arc<AppState>,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_cached(
         &state.cache,
         "sentiment_history",
         // 10 日历史是日频数据，用 60 秒快照即可。
         CachePolicy::snapshot(),
         || async {
-            let client = XuanguBaoClient::new();
-            let trading_days = XuanguBaoClient::last_n_trading_days(SENTIMENT_HISTORY_DAYS);
+            let client = state.ctx.api.xuangubao.clone();
+            let trading_days =
+                openatrading_core::api::utils::last_n_trading_days_iso(SENTIMENT_HISTORY_DAYS);
             // 并行请求 + 单日超时，避免逐日串行把整个接口拖到上百秒。
             let results = futures::future::join_all(trading_days.iter().map(|date| {
                 let client = client.clone();
@@ -557,7 +555,7 @@ fn plate_rank_item_from_tencent(board: TencentBoard) -> Option<PlateRankItem> {
                 symbol: board
                     .leading_stock_code
                     .as_deref()
-                    .and_then(tencent_stock_symbol)
+                    .and_then(parse_prefixed_symbol)
                     .map(|(symbol, _)| symbol)
                     .unwrap_or_default(),
                 stock_chi_name: name,
@@ -614,7 +612,7 @@ pub async fn get_plate_rankings_data(
             let rankings = build_plate_rankings(
                 plates,
                 PLATE_RANKING_LIMIT,
-                openatrading_core::utils::time::beijing_now().timestamp(),
+                openatrading_core::api::utils::beijing_now().timestamp(),
             );
             serde_json::to_value(rankings).map_err(|error| {
                 openatrading_core::log::error!("板块排行序列化失败: {error}");
@@ -687,7 +685,7 @@ fn ensure_fund_flow_limit(limit: usize) -> Result<(), String> {
 }
 
 fn fund_flow_generated_at() -> i64 {
-    openatrading_core::utils::time::beijing_now().timestamp()
+    openatrading_core::api::utils::beijing_now().timestamp()
 }
 
 /// 资金流榜单上游偶发掐连接：统一走带 single-flight 的 stale-if-error 缓存，
@@ -884,14 +882,12 @@ pub async fn get_market_trend_data(
     state: &Arc<AppState>,
     symbol: &str,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     get_or_fetch_json_cached(
         &state.cache,
         &format!("market_trend_{symbol}"),
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
+            let client = state.ctx.api.xuangubao.clone();
             let data = client
                 .fetch_market_trend(symbol)
                 .await
@@ -919,7 +915,7 @@ pub async fn get_plates_by_any_stock_data(
         &state.cache,
         &format!("plates_by_any_stock_{symbol}"),
         // 板块涨幅跟着盘面走：和盘口同档 3 秒，前端也是 3 秒一轮
-        CachePolicy::tick(),
+        CachePolicy::order_book(),
         || async {
             let data = state
                 .ctx
@@ -943,7 +939,7 @@ pub async fn get_kline_data(
     period: &str,
     count: u32,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::{KlinePeriod, XuanguBaoClient};
+    use openatrading_core::api::xuangubao::KlinePeriod;
 
     let kline_period = match period {
         "week" => KlinePeriod::Week,
@@ -953,7 +949,7 @@ pub async fn get_kline_data(
     };
     let cache_key = format!("kline_{symbol}_{period}_{count}");
     get_or_fetch_json_cached(&state.cache, &cache_key, CachePolicy::daily(), || async {
-        let client = XuanguBaoClient::new();
+        let client = state.ctx.api.xuangubao.clone();
         let data = client
             .fetch_kline(symbol, kline_period, count)
             .await
@@ -968,15 +964,13 @@ pub async fn get_realtime_data(
     state: &Arc<AppState>,
     symbol: &str,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-
     let cache_key = format!("realtime_{symbol}");
     get_or_fetch_json_cached(
         &state.cache,
         &cache_key,
         CachePolicy::realtime(),
         || async {
-            let client = XuanguBaoClient::new();
+            let client = state.ctx.api.xuangubao.clone();
             let data = client
                 .fetch_realtime(symbol)
                 .await
@@ -1127,7 +1121,7 @@ pub async fn get_role_pnl_calendar_data(
 ) -> Result<serde_json::Value, (StatusCode, String)> {
     use openatrading_core::trade::{Granularity, PnlCalendarRequest};
 
-    let today = openatrading_core::utils::time::beijing_now()
+    let today = openatrading_core::api::utils::beijing_now()
         .format("%Y-%m-%d")
         .to_string();
     let to = to.map_or(today.clone(), str::to_string);
@@ -1301,7 +1295,7 @@ fn validate_replay_date(date: &str) -> Result<(), String> {
     if !is_iso_date(date) {
         return Err(format!("非法交易日: {date}"));
     }
-    let today = openatrading_core::utils::time::beijing_now()
+    let today = openatrading_core::api::utils::beijing_now()
         .format("%Y-%m-%d")
         .to_string();
     if date > today.as_str() {
@@ -1320,10 +1314,11 @@ pub async fn get_replay_events_data(
 }
 
 /// GET /api/replay/snapshots
-pub async fn get_replay_snapshots_data() -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-    let client = XuanguBaoClient::new();
-    let events = client
+pub async fn get_replay_snapshots_data(state: &Arc<AppState>) -> Result<serde_json::Value, String> {
+    let events = state
+        .ctx
+        .api
+        .xuangubao
         .fetch_all_day_events(0.03)
         .await
         .map_err(|e| e.to_string())?;
@@ -1333,12 +1328,14 @@ pub async fn get_replay_snapshots_data() -> Result<serde_json::Value, String> {
 
 /// GET /api/replay/news
 pub async fn get_replay_news_data(
+    state: &Arc<AppState>,
     tailmark: Option<i64>,
     msg_id_mark: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::xuangubao::XuanguBaoClient;
-    let client = XuanguBaoClient::new();
-    let (items, next_tail, next_msg) = client
+    let (items, next_tail, next_msg) = state
+        .ctx
+        .api
+        .xuangubao
         .fetch_news_stream(tailmark, msg_id_mark.as_deref())
         .await
         .map_err(|e| e.to_string())?;
@@ -1667,13 +1664,20 @@ pub async fn get_dragon_tiger_stock_seat_data(
 // ── Search ────────────────────────────────────────────────────────────────
 
 /// GET /api/search-stocks?q=keyword
-pub async fn search_stocks_data(q: &str) -> Result<serde_json::Value, String> {
-    use openatrading_core::api::eastmoney::LhbClient;
+pub async fn search_stocks_data(
+    state: &Arc<AppState>,
+    q: &str,
+) -> Result<serde_json::Value, String> {
     if q.is_empty() {
         return Err("missing q".to_string());
     }
-    let client = LhbClient::new();
-    let items = client.search_stocks(q).await.map_err(|e| e.to_string())?;
+    let items = state
+        .ctx
+        .api
+        .eastmoney
+        .search_stocks(q)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(serde_json::to_value(items).unwrap_or_default())
 }
 
@@ -1911,64 +1915,9 @@ pub async fn get_session_messages_data(
     _state: &Arc<AppState>,
     id: &str,
 ) -> Result<serde_json::Value, String> {
-    use crate::chat;
-    use openatrading_core::log;
-
-    // File parsing is synchronous; offload it so we don't stall the executor.
-    let id = id.to_string();
-    let messages =
-        match tokio::task::spawn_blocking(move || chat::read_messages_from_disk(&id)).await {
-            Ok(m) => m,
-            Err(join_err) => {
-                log::error!("get_session_messages_data: read task failed: {join_err}");
-                Vec::new()
-            }
-        };
-    let session_messages = chat::messages_to_session_messages_cached(&messages);
-    Ok(serde_json::to_value(session_messages).unwrap_or_default())
+    let messages = crate::chat::session_messages(id).await;
+    Ok(serde_json::to_value(messages).unwrap_or_default())
 }
-
-/// POST /api/ai/sessions — create a new session
-pub async fn create_session_data(
-    state: &Arc<AppState>,
-    _name: Option<&str>,
-    session_id: Option<&str>,
-    _message: &str,
-) -> Result<serde_json::Value, String> {
-    let cwd = std::env::current_dir()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-
-    let sid = state
-        .ctx
-        .pool
-        .create_session_with_id(&cwd, session_id)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // Ask the actor to flush the session JSONL to disk so list_sessions can
-    // find it, and return its metadata.
-    let (session_file, session_name) = match state.ctx.pool.get_session(&sid).await {
-        Some(handle) => match handle.flush_to_disk().await {
-            Ok((file, name)) => (file, name),
-            Err(e) => {
-                openatrading_core::log::error!("create_session_data: flush failed: {e}");
-                (None, None)
-            }
-        },
-        None => (None, None),
-    };
-
-    Ok(serde_json::json!({
-        "success": true,
-        "id": sid,
-        "name": session_name,
-        "path": session_file.map(|p| p.to_string_lossy().to_string()),
-        "message_count": 0,
-    }))
-}
-
 /// DELETE /api/ai/sessions/:id — delete a saved session
 pub async fn delete_session_data(
     state: &Arc<AppState>,
@@ -1993,6 +1942,37 @@ pub async fn delete_session_data(
     } else {
         Err("not found".to_string())
     }
+}
+
+/// PATCH /api/ai/sessions/:id — 重命名会话。
+///
+/// 会话名以 pi-rs 的 `session_info` 记录为准（`session_index` 与
+/// `get_session_name` 都只读这一条），所以追加一条 `session_info` 记录，而不是
+/// 改 header 里的 `name`。活跃会话走 actor，避免与它持有的写者状态竞争。
+pub async fn rename_session_data(
+    state: &Arc<AppState>,
+    id: &str,
+    name: &str,
+) -> Result<serde_json::Value, String> {
+    use pi_coding_agent::core::session_manager::SessionManager;
+
+    if let Some(handle) = state.ctx.pool.get_session(id).await {
+        handle.slash("name", name).await?;
+        return Ok(serde_json::json!({"ok": true}));
+    }
+
+    let path = crate::chat::find_session_file(id)
+        .filter(|path| path.exists())
+        .ok_or_else(|| "not found".to_string())?;
+    let name = name.to_string();
+    tokio::task::spawn_blocking(move || {
+        let path = path.to_string_lossy().to_string();
+        let mut mgr = SessionManager::open(&path, None, None);
+        mgr.append_session_info(&name);
+        Ok(serde_json::json!({"ok": true}))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// GET /api/ai/sessions/:id/tool-results/:tool_call_id — fetch full tool result content
