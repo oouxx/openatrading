@@ -326,6 +326,16 @@ jobs:
             *) echo "::warning::前端 :80 -> $code，检查 frontend 容器日志" ;;
           esac
 
+          for path in /app /app/app.js /app/wasm/openatrading_desktop.js; do
+            web_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:8080${path}" || true)
+            [ "$web_code" = "200" ] || {
+              echo "::error::gateway ${path} -> $web_code（web 静态资源未随镜像生效）"
+              docker exec openatrading-gateway-1 sh -c 'ls -la "$OPENATRADING_WEB_DIR" 2>&1 | head -20' || true
+              exit 1
+            }
+            echo "web ${path} -> 200 ✅"
+          done
+
       - name: 清理旧镜像（保留当前 + 上一版）
         if: success()
         shell: bash
