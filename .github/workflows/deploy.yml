@@ -60,11 +60,10 @@ jobs:
           set -euo pipefail
           gw='{"name":"gateway","dockerfile":"Dockerfile","suffix":""}'
           fe='{"name":"frontend","dockerfile":"Dockerfile.frontend","suffix":"-frontend"}'
-          ak='{"name":"akshare-mcp","dockerfile":"docker/akshare-mcp/Dockerfile","suffix":"-akshare-mcp"}'
           case "$SERVICE" in
-            gateway) m="[$gw]";               t="gateway" ;;
-            web)     m="[$gw,$fe]";            t="gateway frontend" ;;
-            all)     m="[$gw,$fe,$ak]";       t="gateway frontend akshare-mcp" ;;
+            gateway) m="[$gw]";       t="gateway" ;;
+            web)     m="[$gw,$fe]";    t="gateway frontend" ;;
+            all)     m="[$gw,$fe]";    t="gateway frontend" ;;
             *) echo "::error::未知 service: $SERVICE"; exit 1 ;;
           esac
           echo "matrix=$m"   >> "$GITHUB_OUTPUT"
@@ -258,8 +257,6 @@ jobs:
               volumes:
                 - ${ATRADING_DOWNLOADS_DIR}:/app/downloads
                 - ${ATRADING_CERTS_DIR}:/etc/ssl/cloudflare:ro
-            akshare-mcp:
-              image: ${base}-akshare-mcp:${IMAGE_TAG}
           EOF
 
           args=(-f "$COMPOSE_BASE" -f "$COMPOSE_CI")
@@ -341,10 +338,10 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          # 每次部署都会 pull 三个新 tag，不清理的话每天几十次部署能吃掉几十 GB。
+          # 每次部署都会 pull 新 tag，不清理的话每天几十次部署能吃掉几十 GB。
           # 保留「当前」和「上一版」用于回滚，其余 sha-* 删掉。
           current="sha-${GITHUB_SHA:0:7}"
-          for repo in "$REGISTRY/$IMAGE_NAME" "$REGISTRY/$IMAGE_NAME-frontend" "$REGISTRY/$IMAGE_NAME-akshare-mcp"; do
+          for repo in "$REGISTRY/$IMAGE_NAME" "$REGISTRY/$IMAGE_NAME-frontend"; do
             tags=$(docker images --format '{{.Repository}}:{{.Tag}}' "$repo" 2>/dev/null | grep ':sha-' || true)
             [ -n "$tags" ] || continue
             keep="$current"

@@ -32,13 +32,3 @@ services:
       - /root/certs:/etc/ssl/cloudflare:ro
       - ./install.sh:/app/install.sh
     restart: unless-stopped
-
-  akshare-mcp:
-    # CI 部署时只 pull 不 build，所以必须有 image:（本地开发仍走 build:）
-    image: ghcr.io/oouxx/openatrading-akshare-mcp:latest
-    build:
-      context: .
-      dockerfile: docker/akshare-mcp/Dockerfile
-    ports:
-      - "8081:8081"
-    restart: unless-stopped

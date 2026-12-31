@@ -303,7 +303,7 @@ telegram_bot  = false          # 桌面端内置 Telegram 交互 bot（复用 [s
 ```json
 {
   "mcpServers": {
-    "akshare": { "url": "http://localhost:8081/mcp" },
+    "remote":  { "url": "http://localhost:9000/mcp" },
     "legacy":  { "type": "sse", "url": "https://example.com/sse" },
     "fs":      { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
     "off":     { "command": "some-server", "enabled": false }
