@@ -1,6 +1,9 @@
 //! 通用展示辅助：组合 gpui-kit 的 Empty / Tag / Spinner 等组件，
 //! 只保留项目的布局常量与文案口径，不重复实现组件外观。
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     px, ClickEvent, DragMoveEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent,
@@ -124,15 +127,37 @@ impl TableCols {
         content: impl IntoElement + 'static,
     ) -> TableHead {
         let width = self.w(ix);
-        let head = TableHead::new().child(content).text_size(px(11.));
+        let head = TableHead::new().text_size(px(11.));
         if width > 0. {
-            head.w(px(width))
-                .min_w(px(width))
-                .text_right()
-                .relative()
-                .child(self.handle(ix, width, c, weak))
+            let base_width = Rc::new(Cell::new(width));
+            let head = head.child(content).w(px(width)).min_w(px(width));
+            let head = if self.defaults.get(ix).is_some_and(|default| *default > 0.) {
+                head.text_right()
+            } else {
+                head
+            };
+            head.relative().child(self.handle(ix, base_width, c, weak))
         } else {
-            head.min_w(px(MIN_FLEX_COL_WIDTH))
+            let measured = Rc::new(Cell::new(MIN_FLEX_COL_WIDTH));
+            let measured_for_content = Rc::clone(&measured);
+            // TableHead.small() 左右各 6px padding；prepaint 读到的是内容宽度，补回 padding
+            // 才接近列宽，拖动时不会跳一下。
+            let content = div()
+                .w_full()
+                .min_w_0()
+                .on_children_prepainted(move |bounds, _, _| {
+                    if let Some(bound) = bounds.first() {
+                        let width = bound.size.width.as_f32() + 12.;
+                        if width > 0. {
+                            measured_for_content.set(width);
+                        }
+                    }
+                })
+                .child(div().w_full().min_w_0().child(content));
+            head.child(content)
+                .min_w(px(MIN_FLEX_COL_WIDTH))
+                .relative()
+                .child(self.handle(ix, measured, c, weak))
         }
     }
 
@@ -162,7 +187,7 @@ impl TableCols {
     fn handle<W: 'static>(
         &self,
         ix: usize,
-        width: f32,
+        base_width: Rc<Cell<f32>>,
         c: Palette,
         weak: WeakEntity<W>,
     ) -> impl IntoElement {
@@ -183,6 +208,7 @@ impl TableCols {
             .on_mouse_down(
                 MouseButton::Left,
                 move |e: &MouseDownEvent, _window, _cx| {
+                    let width = base_width.get().max(MIN_FLEX_COL_WIDTH);
                     table_cols::begin_drag(e.position.x, width);
                 },
             )
@@ -296,9 +322,16 @@ pub fn cell_stacked(
     extra: Option<String>,
     color: Hsla,
     muted: Hsla,
+    width: f32,
 ) -> TableCell {
     let subtitle: SharedString = subtitle.into();
-    TableCell::new().min_w(px(MIN_FLEX_COL_WIDTH)).child(
+    let cell = TableCell::new();
+    let cell = if width > 0. {
+        cell.w(px(width)).min_w(px(width))
+    } else {
+        cell.min_w(px(MIN_FLEX_COL_WIDTH))
+    };
+    cell.child(
         v_flex()
             .min_w_0()
             .gap(px(1.))

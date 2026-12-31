@@ -26,7 +26,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
     tab::{Tab, TabBar},
-    table::{TableCell, TableRow},
+    table::TableRow,
     tooltip::Tooltip,
     v_flex, Disableable as _, Sizable as _, StyledExt as _,
 };
@@ -41,7 +41,6 @@ use crate::theme::{palette, Palette};
 use crate::ui::common;
 use crate::ui::stock_detail::StockDetailView;
 use crate::ui::streams::normalize_symbol;
-use crate::ui::table_cols;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TabKey {
@@ -1138,6 +1137,7 @@ impl MarketView {
                 } else {
                     Some(reason)
                 },
+                cols.w(0),
                 cols.w(1),
                 vec![
                     (format::fmt_price(price), c.pct(pct), cols.w(2)),
@@ -1682,6 +1682,7 @@ impl MarketView {
                                 &item.name,
                                 &item.symbol,
                                 None,
+                                ladder_cols.w(0),
                                 ladder_cols.w(1),
                                 vec![
                                     (board_text, pct_color, ladder_cols.w(2)),
@@ -1771,6 +1772,7 @@ impl MarketView {
                         &item.name,
                         &item.symbol,
                         None,
+                        first_cols.w(0),
                         first_cols.w(1),
                         vec![
                             (format::fmt_price(item.price), c.fg, first_cols.w(2)),
@@ -2232,6 +2234,7 @@ impl MarketView {
                 &name,
                 &symbol,
                 None,
+                cols.w(0),
                 cols.w(1),
                 vec![
                     (
@@ -2360,7 +2363,7 @@ impl MarketView {
             let leader = s(item, "leading_stock").to_string();
             let leader_pct = num(item, "leading_stock_pct");
             let cells = vec![
-                common::cell_stacked(name, String::new(), None, c.fg, c.muted_fg),
+                common::cell_stacked(name, String::new(), None, c.fg, c.muted_fg, cols.w(0)),
                 common::cell_text(format::fmt_pct_opt(pct), c.pct(pct), cols.w(1), true),
                 common::cell_text(
                     format::fmt_yuan_compact(net.unwrap_or(0.)),
@@ -2609,6 +2612,7 @@ impl MarketView {
                 &name,
                 &symbol_display,
                 None,
+                cols.w(0),
                 cols.w(1),
                 vec![
                     (format::fmt_price(num(item, "price")), c.pct(pct), cols.w(2)),
@@ -3745,21 +3749,19 @@ impl MarketView {
                 common::cell_box(cols.w(1)).child(common::chip(kind_label, kind_color, c.muted)),
                 {
                     let title_tip = title.clone();
-                    TableCell::new()
-                        .min_w(px(table_cols::MIN_FLEX_COL_WIDTH))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("timeline-title-{idx}")))
-                                .w_full()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(c.fg)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(title_tip.clone()).build(window, cx)
-                                })
-                                .child(title),
-                        )
+                    common::cell_box(cols.w(2)).child(
+                        div()
+                            .id(SharedString::from(format!("timeline-title-{idx}")))
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(c.fg)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(title_tip.clone()).build(window, cx)
+                            })
+                            .child(title),
+                    )
                 },
                 common::cell_text(
                     if plate.is_empty() {
@@ -6265,7 +6267,7 @@ fn dragon_row(
     let mut cells = vec![common::cell_clickable(
         SharedString::from(format!("lhb-{idx}-name")),
         first_content,
-        0.0,
+        cols.w(0),
         false,
         make_handler(),
     )];
@@ -6333,7 +6335,7 @@ fn stock_flow_row(
         common::cell_clickable(
             SharedString::from(format!("flow-{idx}-name")),
             name_content,
-            0.0,
+            cols.w(0),
             false,
             make_handler(),
         ),
@@ -6374,6 +6376,7 @@ fn stock_row(
     name: &str,
     code_display: &str,
     subtitle: Option<String>,
+    name_width: f32,
     code_width: f32,
     cells: Vec<(String, Hsla, f32)>,
     c: Palette,
@@ -6410,7 +6413,7 @@ fn stock_row(
         common::cell_clickable(
             SharedString::from(format!("{prefix}-{idx}-name")),
             name_content,
-            0.0,
+            name_width,
             false,
             make_handler(),
         ),

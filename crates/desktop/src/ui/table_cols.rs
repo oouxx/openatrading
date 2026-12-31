@@ -11,10 +11,10 @@ use gpui::{div, Context, IntoElement, Pixels, Render, Window};
 use crate::prefs::UiPrefs;
 
 /// 定宽列的下限：再窄数字就放不下了。
-const MIN_COL_WIDTH: f32 = 48.;
+const MIN_COL_WIDTH: f32 = 36.;
 const MAX_COL_WIDTH: f32 = 420.;
 /// 弹性列（默认宽 0）的下限，防止名字被拖到只剩一个字。
-pub const MIN_FLEX_COL_WIDTH: f32 = 96.;
+pub const MIN_FLEX_COL_WIDTH: f32 = 48.;
 
 thread_local! {
     static WIDTHS: RefCell<Option<HashMap<String, Vec<f32>>>> = const { RefCell::new(None) };

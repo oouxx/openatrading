@@ -666,7 +666,7 @@ impl WatchlistView {
                         .truncate()
                         .text_xs()
                         .child(item.name.clone()),
-                    0.0,
+                    cols.w(0),
                     false,
                     make_handler(),
                 ),

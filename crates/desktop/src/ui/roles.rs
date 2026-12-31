@@ -1333,7 +1333,7 @@ impl RolesView {
                     common::cell_clickable(
                         SharedString::from(format!("pos-{idx}-name")),
                         div().text_xs().child(name),
-                        0.0,
+                        cols.w(0),
                         false,
                         make_handler(),
                     ),
@@ -1452,6 +1452,7 @@ impl RolesView {
                         None,
                         c.fg,
                         c.muted_fg,
+                        cols.w(1),
                     ),
                     common::cell_text(js(t, "symbol").to_string(), c.muted_fg, cols.w(2), false),
                     common::cell_text(
@@ -1545,6 +1546,7 @@ impl RolesView {
                         None,
                         c.fg,
                         c.muted_fg,
+                        cols.w(1),
                     ),
                     common::cell_text(js(h, "symbol").to_string(), c.muted_fg, cols.w(2), false),
                     common::cell_box(cols.w(3)).child(
