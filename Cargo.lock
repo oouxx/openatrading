@@ -6333,7 +6333,7 @@ dependencies = [
 
 [[package]]
 name = "openatrading-agent"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "futures",
  "lru 0.12.5",
@@ -6350,7 +6350,7 @@ dependencies = [
 
 [[package]]
 name = "openatrading-api"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -6372,7 +6372,7 @@ dependencies = [
 
 [[package]]
 name = "openatrading-channels"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6389,7 +6389,7 @@ dependencies = [
 
 [[package]]
 name = "openatrading-cli"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6413,7 +6413,7 @@ dependencies = [
 
 [[package]]
 name = "openatrading-core"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -6448,7 +6448,7 @@ dependencies = [
 
 [[package]]
 name = "openatrading-desktop"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6486,7 +6486,7 @@ dependencies = [
 
 [[package]]
 name = "openatrading-extension"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6503,14 +6503,14 @@ dependencies = [
 
 [[package]]
 name = "openatrading-protocol"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "openatrading-web"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "anyhow",
  "async-stream",
