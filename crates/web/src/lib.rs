@@ -83,6 +83,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(static_web::root))
         .route("/app", get(static_web::index))
+        .route("/app/", get(static_web::index))
         .route("/app/*path", get(static_web::asset))
         .route("/api/overview", get(web::get_overview))
         .route("/api/search-stocks", get(web::search_stocks))

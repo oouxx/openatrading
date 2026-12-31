@@ -31,6 +31,13 @@ fn web_application() -> Application {
     Application::with_platform(platform).with_http_client(http_client)
 }
 
+fn asset_endpoint() -> String {
+    web_sys::window()
+        .and_then(|window| window.location().origin().ok())
+        .map(|origin| format!("{origin}/app"))
+        .unwrap_or_else(|| "/app".to_owned())
+}
+
 /// 由页面加载器在 wasm 初始化后调用。
 #[allow(clippy::incompatible_msrv)]
 #[wasm_bindgen]
@@ -43,7 +50,7 @@ pub fn run(api_base: Option<String>) -> Result<(), JsValue> {
     let initial_theme = prefs.theme.clone();
     let backend = Arc::new(Backend::for_origin(api_base.unwrap_or_default()));
 
-    let app = web_application().with_assets(Assets::new("/app"));
+    let app = web_application().with_assets(Assets::new(asset_endpoint()));
     let launch = move |cx: &mut App| {
         gpui_kit::init(cx);
         gpui_kit::component::set_locale("zh-CN");
