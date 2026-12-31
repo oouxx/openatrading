@@ -71,6 +71,7 @@ install:
 	$(SUDO) cp -R .install-app/openatrading.app "$(APP_PATH)"
 	rm -rf .install-app
 	@/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$(APP_PATH)/Contents/Info.plist" | sed 's/^/  /'
+	@printf "  git: %s\n" "$$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 	@echo "✓ 已安装到 $(APP_PATH)"
 
 # 卸掉桌面端和（如果还在的）CLI 二进制
