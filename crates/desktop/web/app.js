@@ -55,19 +55,36 @@ function correctDevicePixelContentBoxSize() {
   });
 }
 
+async function fetchJson(url, init) {
+  const resp = await fetch(url, init);
+  const text = await resp.text();
+  if (!resp.ok) {
+    if (resp.status === 401) throw new Error("密码错误");
+    const hint =
+      !API_BASE && resp.status === 404
+        ? "（请检查 OPENATRADING_API_BASE_URL 是否已在 Vercel 环境变量中配置并重新部署）"
+        : "";
+    throw new Error(`请求失败 (HTTP ${resp.status}): ${url}${hint}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`接口返回不是有效 JSON: ${url}`);
+  }
+}
+
 async function unlockGate() {
-  const gateResp = await fetch(`${API_BASE}/api/app/gate`).then((r) => r.json());
+  const gateResp = await fetchJson(`${API_BASE}/api/app/gate`);
   if (!gateResp.required) return true;
   if (sessionStorage.getItem(GATE_KEY) === "1") return true;
 
   const urlSecret = new URLSearchParams(window.location.search).get("secret");
   const tryUnlock = async (secret) => {
-    const resp = await fetch(`${API_BASE}/api/app/unlock`, {
+    await fetchJson(`${API_BASE}/api/app/unlock`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ secret }),
     });
-    if (!resp.ok) throw new Error("密码错误");
   };
   if (urlSecret) {
     try {
