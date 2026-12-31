@@ -5,6 +5,7 @@ const gateError = document.getElementById("gate-error");
 const gateSubmit = document.getElementById("gate-submit");
 const GATE_KEY = "openatrading-gate-unlocked";
 const API_BASE = (window.__OPENATRADING_API_BASE__ || "").replace(/\/$/, "");
+const BUILD_ID = new URL(import.meta.url).searchParams.get("v") || Date.now().toString(36);
 
 function showError(message) {
   if (!loadingEl) return;
@@ -128,8 +129,9 @@ async function init() {
   try {
     const allowed = await unlockGate();
     if (!allowed) return;
-    const wasm = await import("/app/wasm/openatrading_desktop.js");
-    await wasm.default();
+    const assetQuery = `?v=${encodeURIComponent(BUILD_ID)}`;
+    const wasm = await import(`/app/wasm/openatrading_desktop.js${assetQuery}`);
+    await wasm.default(`/app/wasm/openatrading_desktop_bg.wasm${assetQuery}`);
     await wasm.run(API_BASE || undefined);
     loadingEl?.classList.add("hidden");
   } catch (error) {

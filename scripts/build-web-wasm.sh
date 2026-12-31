@@ -29,13 +29,21 @@ rm -f "$OUT_DIR/wasm"/*
 echo "→ 生成 wasm-bindgen 绑定"
 wasm-bindgen "$WASM_PATH" --out-dir "$OUT_DIR/wasm" --target web --no-typescript
 
-cp crates/desktop/web/index.html "$OUT_DIR/index.html"
 cp crates/desktop/web/app.js "$OUT_DIR/app.js"
 API_BASE="${OPENATRADING_API_BASE_URL:-}"
 API_BASE="${API_BASE%/}"
 cat > "$OUT_DIR/config.js" <<EOF
 window.__OPENATRADING_API_BASE__ = "${API_BASE}";
 EOF
+
+# Build id versions the JS/wasm URLs so CDN/browser caches from an older deploy
+# cannot mix old glue with new wasm imports.
+if command -v sha256sum >/dev/null 2>&1; then
+  BUILD_ID="$(cat crates/desktop/web/app.js "$OUT_DIR/config.js" "$OUT_DIR/wasm/openatrading_desktop.js" "$OUT_DIR/wasm/openatrading_desktop_bg.wasm" | sha256sum | cut -c1-12)"
+else
+  BUILD_ID="$(cat crates/desktop/web/app.js "$OUT_DIR/config.js" "$OUT_DIR/wasm/openatrading_desktop.js" "$OUT_DIR/wasm/openatrading_desktop_bg.wasm" | shasum -a 256 | cut -c1-12)"
+fi
+sed "s/__BUILD_ID__/${BUILD_ID}/g" crates/desktop/web/index.html > "$OUT_DIR/index.html"
 
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 ICONS_DIR="$(find "$CARGO_HOME_DIR/registry/src" -maxdepth 5 -path '*/gpui-kit-assets-*/assets/icons' -type d 2>/dev/null | sort -V | tail -1 || true)"
